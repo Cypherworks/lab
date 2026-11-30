@@ -16,7 +16,7 @@
         - alert-rules.yml
       evaluation_interval: 30s
       tests:
-        - name: a failing service and resolver fire after a minute
+        - name: a failing service and resolver fire after five minutes
           interval: 30s
           input_series:
             - series: 'probe_success{job="service-health",instance="auth"}'
@@ -24,9 +24,9 @@
             - series: 'probe_success{job="dns",instance="pi-dns-1"}'
               values: '0x20'
           alert_rule_test:
-            - eval_time: 30s
+            - eval_time: 4m
               alertname: ServiceDown
-            - eval_time: 90s
+            - eval_time: 5m30s
               alertname: ServiceDown
               exp_alerts:
                 - exp_labels:
@@ -35,25 +35,25 @@
                     instance: auth
                   exp_annotations:
                     summary: "Service down: service-health / auth"
-                    description: "Health probe failing for a minute."
+                    description: "Health probe failing for five minutes."
                 - exp_labels:
                     severity: critical
                     job: dns
                     instance: pi-dns-1
                   exp_annotations:
                     summary: "Service down: dns / pi-dns-1"
-                    description: "Health probe failing for a minute."
-        - name: passing services stay quiet, and two failed probes don't fire
+                    description: "Health probe failing for five minutes."
+        - name: passing services stay quiet, and four minutes of failed probes don't fire
           interval: 30s
           input_series:
             - series: 'probe_success{job="service-health",instance="vaultwarden"}'
               values: '1x20'
             - series: 'probe_success{job="dns",instance="pi-dns-2"}'
-              values: '1 1 0 0 1x16'
+              values: '1 1 0x7 1x12'
           alert_rule_test:
-            - eval_time: 90s
+            - eval_time: 4m
               alertname: ServiceDown
-            - eval_time: 5m
+            - eval_time: 7m
               alertname: ServiceDown
         - name: cert and packet loss probes aren't service health
           interval: 30s
