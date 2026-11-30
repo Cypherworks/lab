@@ -7,10 +7,11 @@
 {{- end }}
 
 {{ define "lab.title" -}}
-{{ if eq .Status "resolved" }}Resolved: {{ end }}{{ template "lab.redact" (or .CommonAnnotations.summary .CommonLabels.alertname) }}
+{{ if eq .Status "resolved" }}Resolved: {{ end }}{{ template "lab.redact" (or .CommonAnnotations.summary .CommonLabels.alertname) }}{{ if gt (len .Alerts) 1 }} ({{ len .Alerts }}){{ end }}
 {{- end }}
 
 {{ define "lab.message" -}}
-{{ template "lab.redact" .CommonAnnotations.description }}
+{{ if eq (len .Alerts) 1 }}{{ template "lab.redact" .CommonAnnotations.description }}{{ else }}{{ range .Alerts }}{{ template "lab.redact" .Annotations.summary }}
+{{ end }}{{ end }}
 {{- end }}
 {% endraw %}

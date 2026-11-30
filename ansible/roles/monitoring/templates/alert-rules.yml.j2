@@ -26,36 +26,36 @@ groups:
 
       - alert: TargetDown
         expr: up == 0
-        for: 1m
+        for: 5m
         labels:
           severity: critical
         annotations:
           summary: "Target down: {{ '{{ $labels.job }} / {{ $labels.instance }}' }}"
-          description: "No metrics scraped for a minute."
+          description: "No metrics scraped for five minutes."
 
       # `up` only proves blackbox answered, so TargetDown can't see these.
       - alert: ServiceDown
         expr: probe_success{job=~"service-health|dns"} == 0
-        for: 1m
+        for: 5m
         labels:
           severity: critical
         annotations:
           summary: "Service down: {{ '{{ $labels.job }} / {{ $labels.instance }}' }}"
-          description: "Health probe failing for a minute."
+          description: "Health probe failing for five minutes."
 {% if monitoring_incus_instances %}
 
       # Incus drops every series of a stopped instance, so look for none. An
       # instance whose last reporting node is unscraped is TargetDown's to raise.
       - alert: InstanceNotRunning
         expr: '{% for name in monitoring_incus_instances %}(absent(incus_procs_total{name="{{ name }}"}) unless on() (last_over_time(incus_procs_total{name="{{ name }}"}[1h]) and on(instance) up{job="incus"} == 0)){{ " or " if not loop.last }}{% endfor %}'
-        for: 1m
+        for: 5m
         labels:
           severity: critical
-          # Alertmanager groups and the kiosk lists alerts by instance.
+          # The kiosk lists alerts by instance.
           instance: "{{ '{{ $labels.name }}' }}"
         annotations:
           summary: "Instance not running: {{ '{{ $labels.name }}' }}"
-          description: "Incus has reported nothing for it for a minute."
+          description: "Incus has reported nothing for it for five minutes."
 {% endif %}
 
       - alert: DiskFilling
@@ -130,7 +130,7 @@ groups:
       # A pushed source has no scrape to fail, so watch its push timestamp.
       - alert: PushedMetricsStale
         expr: (time() - max({{ source.metric }}) > {{ monitoring_pushed_metrics_stale_seconds }}) or absent({{ source.metric }})
-        for: 2m
+        for: 5m
         labels:
           severity: warning
           instance: "{{ source.name }}"

@@ -34,9 +34,17 @@
         annotations:
           summary: "Target down: blackbox-https / https://grafana.example.co.uk"
           description: "No metrics from 198.51.100.7:9100 or app-1.lab.example.co.uk."
+      - labels: {alertname: TargetDown, instance: "node-tc2", severity: critical}
+        annotations:
+          summary: "Target down: node / node-tc2"
+          description: "No metrics scraped for five minutes."
       - labels: {alertname: DiskFilling, instance: "pg-1", severity: warning}
         annotations:
           summary: "Disk filling on pg-1 (/var)"
+          description: "Over 85% used."
+      - labels: {alertname: DiskFilling, instance: "pg-2", severity: warning}
+        annotations:
+          summary: "Disk filling on pg-2 (/var)"
           description: "Over 85% used."
       - labels: {alertname: Watchdog, severity: none}
         annotations:
@@ -179,8 +187,10 @@
 
     - name: Assert each alert went to the right place
       vars:
-        _critical: "sent: {{ _sent | selectattr('path', 'equalto', '/discord-critical') | map(attribute='body') | join(' ') }}"
-        _warning: "sent: {{ _sent | selectattr('path', 'equalto', '/discord-warning') | map(attribute='body') | join(' ') }}"
+        _critical_posts: "{{ _sent | selectattr('path', 'equalto', '/discord-critical') | list }}"
+        _warning_posts: "{{ _sent | selectattr('path', 'equalto', '/discord-warning') | list }}"
+        _critical: "sent: {{ _critical_posts | map(attribute='body') | join(' ') }}"
+        _warning: "sent: {{ _warning_posts | map(attribute='body') | join(' ') }}"
         _heartbeats: "{{ _sent | selectattr('path', 'equalto', '/heartbeat') | list }}"
         _elsewhere: "{{ _sent | map(attribute='path') | reject('in', ['/discord-critical', '/discord-warning', '/heartbeat']) | list }}"
         _discord: "{{ _critical }} {{ _warning }}"
@@ -189,7 +199,11 @@
           - _vmalert.rc == 0
           - _am_uid.stdout == monitoring_alertmanager_uid | string
           - "'Target down: blackbox-https / grafana' in _critical"
+          - "'Target down: node / node-tc2' in _critical"
+          - _critical_posts | length == 1
           - "'Disk filling on pg-1' in _warning"
+          - "'Disk filling on pg-2' in _warning"
+          - _warning_posts | length == 2
           - "'Disk filling' not in _critical"
           - "'example.co.uk' not in _discord"
           - "'198.51' not in _discord"

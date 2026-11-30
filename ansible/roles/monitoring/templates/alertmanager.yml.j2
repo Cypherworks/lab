@@ -18,7 +18,7 @@ route:
   receiver: warning
   group_by: [alertname, instance]
   group_wait: 10s
-  # A group holds one alert, so this only holds back its resolve and repeats.
+  # How soon a group's changes, its resolve and alerts joining it, go out.
   group_interval: 30s
   repeat_interval: {{ monitoring_alertmanager_repeat_interval }}
   routes:
@@ -31,6 +31,8 @@ route:
 {% endif %}
     - matchers: ['severity="critical"']
       receiver: critical
+      # One outage takes many targets down at once: one post per alert name.
+      group_by: [alertname]
     - matchers: ['severity="warning"']
       receiver: warning
       group_wait: {{ monitoring_alertmanager_warning_wait }}

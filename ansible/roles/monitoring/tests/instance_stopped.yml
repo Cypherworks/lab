@@ -17,15 +17,15 @@
         - alert-rules.yml
       evaluation_interval: 30s
       tests:
-        - name: a listed instance with no metrics fires after a minute
+        - name: a listed instance with no metrics fires after five minutes
           interval: 1m
           input_series:
             - series: 'incus_procs_total{instance="node-1",name="web-1"}'
               values: '5x10'
           alert_rule_test:
-            - eval_time: 30s
+            - eval_time: 4m
               alertname: InstanceNotRunning
-            - eval_time: 90s
+            - eval_time: 5m30s
               alertname: InstanceNotRunning
               exp_alerts:
                 - exp_labels:
@@ -34,7 +34,7 @@
                     instance: db-1
                   exp_annotations:
                     summary: "Instance not running: db-1"
-                    description: "Incus has reported nothing for it for a minute."
+                    description: "Incus has reported nothing for it for five minutes."
         - name: every listed instance running stays quiet
           interval: 1m
           input_series:
@@ -49,11 +49,11 @@
           interval: 1m
           input_series:
             - series: 'incus_procs_total{instance="node-1",name="web-1"}'
-              values: '5x10'
+              values: '5x22'
             - series: 'incus_procs_total{instance="node-2",name="db-1"}'
-              values: '3 3 _x10 3x5'
+              values: '3 3 _x15 3x5'
           alert_rule_test:
-            - eval_time: 10m
+            - eval_time: 14m
               alertname: InstanceNotRunning
               exp_alerts:
                 - exp_labels:
@@ -62,8 +62,8 @@
                     instance: db-1
                   exp_annotations:
                     summary: "Instance not running: db-1"
-                    description: "Incus has reported nothing for it for a minute."
-            - eval_time: 13m
+                    description: "Incus has reported nothing for it for five minutes."
+            - eval_time: 19m
               alertname: InstanceNotRunning
         - name: instances on a node whose Incus stops answering stay quiet
           interval: 1m
@@ -85,15 +85,15 @@
           interval: 1m
           input_series:
             - series: 'up{job="incus",instance="node-1"}'
-              values: '1 1 0x10'
+              values: '1 1 0x15'
             - series: 'up{job="incus",instance="node-2"}'
-              values: '1x12'
+              values: '1x17'
             - series: 'incus_procs_total{instance="node-1",name="web-1"}'
-              values: '5 5 _x10'
+              values: '5 5 _x15'
             - series: 'incus_procs_total{instance="node-2",name="db-1"}'
-              values: '3 3 _x10'
+              values: '3 3 _x15'
           alert_rule_test:
-            - eval_time: 10m
+            - eval_time: 14m
               alertname: InstanceNotRunning
               exp_alerts:
                 - exp_labels:
@@ -102,7 +102,7 @@
                     instance: db-1
                   exp_annotations:
                     summary: "Instance not running: db-1"
-                    description: "Incus has reported nothing for it for a minute."
+                    description: "Incus has reported nothing for it for five minutes."
   tasks:
     - name: Read the role's defaults
       ansible.builtin.include_vars:
