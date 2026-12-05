@@ -2,6 +2,7 @@
    ${GO2RTC_<NAME>_URL}, which go2rtc expands from its env at load time. #}
 api:
   listen: ":{{ go2rtc_api_port }}"
+  allow_paths: {{ go2rtc_api_allow_paths | to_json }}
 {% if go2rtc_username %}
   username: ${GO2RTC_USERNAME}
   password: ${GO2RTC_PASSWORD}

@@ -9,6 +9,7 @@
         go2rtc_streams: "{{ _case.vars.go2rtc_streams }}"
         go2rtc_username: "{{ _case.vars.go2rtc_username | default('') }}"
         go2rtc_password: "{{ _case.vars.go2rtc_password | default('') }}"
+        go2rtc_api_allow_paths: "{{ _case.vars.go2rtc_api_allow_paths | default(['/']) }}"
 
     - name: Fail, as the checks let the bad input through
       ansible.builtin.fail:

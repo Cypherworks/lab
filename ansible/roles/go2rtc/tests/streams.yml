@@ -2,9 +2,10 @@
 # Renders the role's go2rtc config and env from a stream list and checks them:
 # each stream's source reaches go2rtc only as an env placeholder, transcoded
 # streams serve only the re-encoded picture, the frame rate limit and each
-# stream's filter reach its own ffmpeg, and a filter needs transcoding. Then
-# feeds bad input to the role's checks and asserts each fails with a message
-# naming the stream, never its source. No Docker. From ansible/:
+# stream's filter reach its own ffmpeg, a filter needs transcoding, and the
+# API serves only the allowed paths. Then feeds bad input to the role's checks
+# and asserts each fails with a message naming the stream, never its source.
+# No Docker. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/go2rtc/tests/streams.yml
 - name: Verify the go2rtc streams
@@ -50,6 +51,10 @@
         message: "Video filters can't hold spaces or '#': front"
       - vars: {go2rtc_streams: [{name: front, url: rtsp://192.0.2.10/x}], go2rtc_username: viewer, go2rtc_password: ""}
         message: go2rtc_username and go2rtc_password are set together or not at all
+      - vars: {go2rtc_streams: [{name: front, url: rtsp://192.0.2.10/x}], go2rtc_api_allow_paths: []}
+        message: go2rtc_api_allow_paths needs at least one path
+      - vars: {go2rtc_streams: [{name: front, url: rtsp://192.0.2.10/x}], go2rtc_api_allow_paths: [/, api/ws]}
+        message: "API paths must start with /: api/ws"
   # Play vars, below the task vars each case sets (include_vars would win).
   vars_files:
     - ../defaults/main.yml
@@ -107,6 +112,7 @@
             go2rtc_streams: "{{ _plain }}"
             go2rtc_username: viewer
             go2rtc_password: viewer-secret
+            go2rtc_api_allow_paths: [/, /api/ws, /api/streams]
 
         - name: Assert viewers get each camera directly without transcoding
           vars:
@@ -117,6 +123,8 @@
               - _config.streams.front == ['${GO2RTC_FRONT_URL}']
               - _config.streams.yard_cam == ['${GO2RTC_YARD_CAM_URL}']
               - _config.api.listen == ':1984'
+              # Only the player, MSE and frames: not streams, config or restart.
+              - _config.api.allow_paths == ['/', '/api/ws', '/api/frame.jpeg']
               - "'username' not in _config.api"
               - "'ffmpeg' not in _config"
             fail_msg: "{{ _config | to_json }}"
@@ -188,7 +196,7 @@
               - "'GO2RTC_USERNAME=viewer' in _env_auth.splitlines()"
               - "'GO2RTC_PASSWORD=viewer-secret' in _env_auth.splitlines()"
               - "'GO2RTC_USERNAME' not in _env"
-              - "(_auth | from_yaml).api == {'listen': ':1984', 'username': '${GO2RTC_USERNAME}', 'password': '${GO2RTC_PASSWORD}'}"
+              - "(_auth | from_yaml).api == {'listen': ':1984', 'allow_paths': ['/', '/api/ws', '/api/streams'], 'username': '${GO2RTC_USERNAME}', 'password': '${GO2RTC_PASSWORD}'}"
               - "'secret' not in _configs"
             fail_msg: "{{ _configs }}"
 

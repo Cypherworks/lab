@@ -2,12 +2,14 @@
 # Boots systemd in a privileged Debian 13 container with its own dockerd and
 # converges the role, with its docker dependency, on two streams fed by
 # ffmpeg's test pattern: one transcoded with a frame rate limit and a filter,
-# one passed through. Checks go2rtc serves both and a JPEG frame of each, the
-# transcode runs with the filter and rate, the source only ever sits in the
-# root-only env and the API masks it, a second run changes nothing, a changed
-# stream restarts go2rtc onto it, and a stream with no source fails the run
-# without printing the other's. Needs Docker, community.docker, and internet
-# for the images and Docker's apt repo. From ansible/:
+# one passed through. Checks go2rtc serves a JPEG frame of each, its player
+# and MSE, and refuses the API that adds streams or rewrites its config, the
+# source only ever sits in the root-only env, a second run changes nothing, a
+# changed stream and wider API paths restart go2rtc onto them, the transcode
+# runs with the filter and rate, the API masks sources, and a stream with no
+# source fails the run without printing the other's. Needs Docker,
+# community.docker, and internet for the images and Docker's apt repo.
+# From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
 #     roles/go2rtc/tests/converge.yml
@@ -45,6 +47,34 @@
       {{ _in_target }} python3 -c "import sys, urllib.request;
       d = urllib.request.urlopen('http://127.0.0.1:1984' + sys.argv[1], timeout=30).read();
       print(d[:2].hex() + ' ' + str(len(d)))"
+    # Each request's status, then the MSE websocket's handshake status.
+    _probe: |
+      import base64, os, socket, urllib.error, urllib.request
+      for method, path in [
+              ('GET', '/video-stream.js'),
+              ('GET', '/api/streams'),
+              ('PUT', '/api/streams?name=probe&src=rtsp://192.0.2.1/x'),
+              ('GET', '/api/config'),
+              ('POST', '/api/config'),
+              ('POST', '/api/restart'),
+              ('POST', '/api/exit')]:
+          req = urllib.request.Request(
+              'http://127.0.0.1:1984' + path, method=method,
+              data=None if method == 'GET' else b'x: 1')
+          try:
+              code = urllib.request.urlopen(req, timeout=10).status
+          except urllib.error.HTTPError as e:
+              code = e.code
+          print(method, path, code)
+      s = socket.create_connection(('127.0.0.1', 1984), timeout=10)
+      s.sendall(b'GET /api/ws?src=pattern HTTP/1.1\r\nHost: 127.0.0.1\r\n'
+                b'Upgrade: websocket\r\nConnection: Upgrade\r\n'
+                b'Sec-WebSocket-Key: ' + base64.b64encode(os.urandom(16)) + b'\r\n'
+                b'Sec-WebSocket-Version: 13\r\n\r\n')
+      print('WS /api/ws', s.recv(64).split(b' ')[1].decode())
+    _read_streams: >-
+      import urllib.request;
+      print(urllib.request.urlopen('http://127.0.0.1:1984/api/streams', timeout=10).read().decode())
   tasks:
     - name: Clear what a failed run left behind for debugging
       ansible.builtin.command: docker rm -f {{ _target }}
@@ -88,16 +118,6 @@
       register: _run_first
       changed_when: true
 
-    - name: Read the streams go2rtc serves
-      ansible.builtin.command:
-        argv: [docker, exec, "{{ _target }}", python3, -c,
-               "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:1984/api/streams', timeout=10).read().decode())"]
-      register: _served
-      until: _served.rc == 0
-      retries: 20
-      delay: 3
-      changed_when: false
-
     - name: Fetch a frame of each stream
       ansible.builtin.command: "{{ _fetch }} /api/frame.jpeg?src={{ item }}"
       register: _frames
@@ -106,6 +126,12 @@
       delay: 3
       changed_when: false
       loop: [pattern, direct]
+
+    - name: Probe the paths go2rtc serves
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", python3, -c, "{{ _probe }}"]
+      register: _paths
+      changed_when: false
 
     - name: Read the files and their modes
       ansible.builtin.shell: |
@@ -116,23 +142,26 @@
       register: _files
       changed_when: false
 
-    - name: Assert both streams play and the source stays in the env
-      vars:
-        _streams_json: "{{ _served.stdout | from_json }}"
+    - name: Assert both streams play, the API is shut and the source stays in the env
       ansible.builtin.assert:
         that:
-          - _streams_json.keys() | sort == ['direct', 'pattern', 'pattern_source']
           # The transcode is pattern's only producer: a frame went through it.
           - _frames.results | map(attribute='stdout') | map('split') | map('first') | unique == ['ffd8']
-          - _streams_json.pattern.producers[0].url is search('#raw=-r 5#raw=-vf drawbox=x=0:y=0:w=40:h=20')
-          # go2rtc's API masks a source it expanded from the env.
-          - _streams_json.direct.producers[0].url == '***'
-          - _streams_json.pattern_source.producers[0].url == '***'
+          # A path go2rtc doesn't register falls through to its file server.
+          - _paths.stdout_lines == [
+              'GET /video-stream.js 200',
+              'GET /api/streams 404',
+              'PUT /api/streams?name=probe&src=rtsp://192.0.2.1/x 404',
+              'GET /api/config 404',
+              'POST /api/config 404',
+              'POST /api/restart 404',
+              'POST /api/exit 404',
+              'WS /api/ws 101']
           - "_files.stdout is search('(?m)^env: 600 root$')"
           - "_files.stdout is search('(?m)^sources: /opt/go2rtc/go2rtc.yaml:0 /opt/go2rtc/compose.yaml:0$')"
           - "_files.stdout is search('(?m)^env sources: 2$')"
         fail_msg: >-
-          streams={{ _served.stdout[:400] }}
+          paths={{ _paths.stdout_lines }}
           frames={{ _frames.results | map(attribute='stdout') | list }}
           files={{ _files.stdout }}
           converge={{ _run_first.stdout[-600:] }}
@@ -143,17 +172,20 @@
       register: _run_again
       changed_when: false
 
-    - name: Converge with the pass-through stream renamed
+    - name: Converge with a stream renamed and the streams API let through
+      vars:
+        _renamed:
+          go2rtc_streams: "{{ [_streams[0], {'name': 'renamed', 'url': _pattern}] }}"
+          go2rtc_api_allow_paths: [/, /api/ws, /api/frame.jpeg, /api/streams]
       ansible.builtin.command: >-
-        {{ _converge_cmd }} -e '{{ _run_vars | combine({"go2rtc_streams": [_streams[0], {"name": "renamed", "url": _pattern}]}) | to_json }}'
+        {{ _converge_cmd }} -e '{{ _run_vars | combine(_renamed) | to_json }}'
       environment: "{{ _converge_env }}"
       register: _run_renamed
       changed_when: true
 
     - name: Read the streams go2rtc serves after the rename
       ansible.builtin.command:
-        argv: [docker, exec, "{{ _target }}", python3, -c,
-               "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:1984/api/streams', timeout=10).read().decode())"]
+        argv: [docker, exec, "{{ _target }}", python3, -c, "{{ _read_streams }}"]
       register: _served_renamed
       until: _served_renamed.rc == 0
       retries: 20
@@ -169,10 +201,16 @@
       failed_when: false
 
     - name: Assert reruns are clean, a change lands and a blank source fails
+      vars:
+        _renamed_json: "{{ _served_renamed.stdout | from_json }}"
       ansible.builtin.assert:
         that:
           - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
-          - (_served_renamed.stdout | from_json).keys() | sort == ['pattern', 'pattern_source', 'renamed']
+          - _renamed_json.keys() | sort == ['pattern', 'pattern_source', 'renamed']
+          - _renamed_json.pattern.producers[0].url is search('#raw=-r 5#raw=-vf drawbox=x=0:y=0:w=40:h=20')
+          # go2rtc's API masks a source it expanded from the env.
+          - _renamed_json.renamed.producers[0].url == '***'
+          - _renamed_json.pattern_source.producers[0].url == '***'
           - _run_blank.rc != 0
           - _run_blank.stdout is search('Streams with no source. blank')
           - _run_blank.stdout is not search('lavfi')

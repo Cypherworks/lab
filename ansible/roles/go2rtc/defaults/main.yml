@@ -12,6 +12,10 @@ go2rtc_image: "alexxit/go2rtc:1.9.14"
 # go2rtc's HTTP port (API, MSE, HLS, its player pages).
 go2rtc_api_port: 1984
 
+# The only HTTP paths go2rtc serves: its player files, MSE and frames. Left
+# out, its API adds streams, rewrites its config, restarts or stops it.
+go2rtc_api_allow_paths: [/, /api/ws, /api/frame.jpeg]
+
 # One entry per stream: {name, url, transcode, video_filter}. See the README.
 go2rtc_streams: []
 

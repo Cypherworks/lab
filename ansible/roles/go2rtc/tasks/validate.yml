@@ -52,6 +52,21 @@
         fail_msg: "Video filters can't hold spaces or '#': {{ _bad_filters | join(', ') }}"
         quiet: true
 
+- name: Check there is an API path
+  ansible.builtin.assert:
+    that: go2rtc_api_allow_paths | length > 0
+    fail_msg: go2rtc_api_allow_paths needs at least one path
+    quiet: true
+
+# go2rtc compares the full path, so one without the / never matches.
+- name: Check the API paths are full paths
+  vars:
+    _bad_paths: "{{ go2rtc_api_allow_paths | reject('match', '/') | list }}"
+  ansible.builtin.assert:
+    that: _bad_paths | length == 0
+    fail_msg: "API paths must start with /: {{ _bad_paths | join(', ') }}"
+    quiet: true
+
 - name: Check Basic auth is all or nothing
   ansible.builtin.assert:
     that: (go2rtc_username | length > 0) == (go2rtc_password | length > 0)
