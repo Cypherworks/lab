@@ -25,15 +25,40 @@
   ansible.builtin.set_fact:
     openbao_initialized: "{{ (openbao_status.stdout | from_json).initialized }}"
 
-# Another fresh host would start its own cluster, so it waits to join instead.
+# Status only, unverified: a forged reply blocks init or mimics a down peer.
+- name: Ask the raft peers whether a cluster already exists
+  ansible.builtin.uri:
+    url: "{{ item }}/v1/sys/health"
+    validate_certs: false
+    timeout: 5
+  register: openbao_peer_health
+  changed_when: false
+  failed_when: false
+  loop: "{{ openbao_retry_join }}"
+  when:
+    - not openbao_initialized
+    - inventory_hostname == openbao_init_host
+
+# Any answer but 501 (uninitialised) or none at all means a cluster exists.
+- name: Record whether a peer already serves a cluster
+  ansible.builtin.set_fact:
+    openbao_peer_cluster_exists: >-
+      {{ openbao_peer_health.results | default([]) | selectattr('status', 'defined')
+         | map(attribute='status') | select('gt', 0) | reject('==', 501) | list | length > 0 }}
+
+# A rebuilt init host joins a live cluster instead of starting a second one.
 - name: Record whether this run initialises a fresh cluster
   ansible.builtin.set_fact:
-    openbao_initialising: "{{ not openbao_initialized and inventory_hostname == openbao_init_host }}"
+    openbao_initialising: >-
+      {{ not openbao_initialized and inventory_hostname == openbao_init_host
+         and not openbao_peer_cluster_exists }}
 
 - name: Refuse to restore on a host that may not initialise
   ansible.builtin.assert:
     that: openbao_initialized or openbao_initialising or openbao_restore_snapshot | length == 0
-    fail_msg: "{{ inventory_hostname }}: only openbao_init_host {{ openbao_init_host }} may restore a snapshot."
+    fail_msg: >-
+      {{ inventory_hostname }}: only openbao_init_host {{ openbao_init_host }}
+      may restore a snapshot, and only while no raft peer serves a cluster.
 
 # Restore mode only ever applies to a fresh node, never over live data.
 - name: Record whether this run restores a snapshot
@@ -103,12 +128,12 @@
   changed_when: true
   no_log: true
 
+# Set every run, so a later include of the role never reuses a revoked one.
 - name: Capture the bootstrap root token (this run only, in memory)
   ansible.builtin.set_fact:
-    openbao_bootstrap_root_token: "{{ (openbao_init.stdout | from_json).root_token }}"
-  when:
-    - openbao_initialising
-    - not openbao_restoring
+    openbao_bootstrap_root_token: >-
+      {{ (openbao_init.stdout | from_json).root_token
+         if openbao_initialising and not openbao_restoring else '' }}
   no_log: true
 
 # Recovery keys under the recovery CMK: host can encrypt, never decrypt.

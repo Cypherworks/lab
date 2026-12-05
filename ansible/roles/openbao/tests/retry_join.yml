@@ -5,8 +5,12 @@
 # followers join the init host by verifying its cert against the CA and the
 # shared server name, unseal by KMS and get their own listener certs. One is
 # active and two stand by, and killing the active one elects a survivor, so
-# all three vote. The killed one comes back as a standby. A host trusting the
-# wrong CA never joins and fails the run saying so. Needs Docker, the
+# all three vote. The killed one comes back as a standby. The init host,
+# rebuilt on empty storage, rejoins the live cluster instead of starting its
+# own, and leaves the recovery keys in SSM alone. Members converge one at a
+# time, and a play converging two at once is refused before it changes
+# anything. A host trusting the wrong CA never joins and fails the run
+# saying so. Needs Docker, the
 # community.docker collection, and internet for images, debs and pip. From
 # ansible/:
 #
@@ -152,6 +156,7 @@
 
 - name: Converge the followers, which join by retry_join
   hosts: openbao-join-2:openbao-join-3
+  serial: 1
   gather_facts: false
   vars:
     <<: *bao
@@ -253,6 +258,92 @@
           - >-
             _rejoined_codes.stdout_lines.index('200')
             != _default_codes.stdout_lines.index('200')
+
+- name: Rebuild the init host on empty storage while the others run
+  hosts: openbao-join-1
+  gather_facts: false
+  vars:
+    <<: *bao
+    openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+    _env:
+      BAO_ADDR: https://127.0.0.1:8200
+      BAO_SKIP_VERIFY: "true"
+  tasks:
+    - name: Read the live cluster's id from a survivor
+      delegate_to: openbao-join-2
+      environment: "{{ _env }}"
+      ansible.builtin.command: bao status -format=json
+      register: _live_status
+      changed_when: false
+
+    - name: Read the recovery keys' version before the rebuild
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_before
+      changed_when: false
+
+    - name: Stop the init host
+      ansible.builtin.systemd_service:
+        name: openbao
+        state: stopped
+
+    - name: Lose its raft storage, as a rebuilt instance would
+      ansible.builtin.command: find /opt/openbao/data -mindepth 1 -delete
+      changed_when: true
+
+    - name: Converge the rebuilt init host
+      ansible.builtin.include_role:
+        name: openbao
+
+    - name: Read the rebuilt host's status
+      environment: "{{ _env }}"
+      ansible.builtin.command: bao status -format=json
+      register: _rebuilt_status
+      changed_when: false
+
+    - name: Read the recovery keys' version after the rebuild
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_after
+      changed_when: false
+
+    - name: Assert it rejoined the live cluster and kept the recovery keys
+      ansible.builtin.assert:
+        that:
+          - not (_rebuilt_status.stdout | from_json).sealed
+          - >-
+            (_rebuilt_status.stdout | from_json).cluster_id
+            == (_live_status.stdout | from_json).cluster_id
+          - _recovery_after.stdout == _recovery_before.stdout
+
+- name: Converge two members at once
+  hosts: openbao-join-2:openbao-join-3
+  gather_facts: false
+  vars:
+    <<: *bao
+    openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+  tasks:
+    - name: Ask the role to converge both in one batch
+      block:
+        - name: Converge both members together
+          ansible.builtin.include_role:
+            name: openbao
+
+        - name: The batch should not have been accepted
+          ansible.builtin.set_fact:
+            _batch_refusal: ""
+      rescue:
+        - name: Keep the refusal
+          ansible.builtin.set_fact:
+            _batch_refusal: "{{ ansible_failed_result.msg }}"
+
+    - name: Assert the batch was refused for converging members together
+      ansible.builtin.assert:
+        that: _batch_refusal is search('Converge OpenBao raft members one at a time')
 
 - name: Converge a host that trusts the wrong CA
   hosts: join_strangers
