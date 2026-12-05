@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build Caddy with the Route53 DNS module and caddy-l4 at pinned versions, in
-# a digest-pinned builder image, for linux/amd64. The caddy-release workflow
-# runs it on a caddy-v* tag; run it locally to reproduce or check a release.
+# a digest-pinned builder image, for linux. The caddy-release workflow runs
+# it on a caddy-v* tag; run it locally to reproduce or check a release.
 # It replaces caddyserver.com's download API, which builds whatever the
 # plugins' code is that day and can refuse a build outright.
 #
@@ -10,8 +10,10 @@
 #   ./build-caddy.sh --verify <binary>   check a binary carries the pins
 #   ./build-caddy.sh --release-tag       print the release tag for the pins
 #
-#   --out  created if missing; must be empty. The build checks its own
-#          binary as --verify does before writing the checksum.
+#   --out   created if missing; must be empty. The build checks its own
+#           binary as --verify does before writing the checksum.
+#   --arch  amd64 (the default, which releases carry) or arm64, for --out
+#           and --verify, so an arm64 Docker host can run what it built.
 #
 # To bump a version, edit the pins below, run this, then tag the commit with
 # the new --release-tag. Exit 1 if the build or the check fails, 2 on usage
@@ -27,17 +29,19 @@ builder_image=caddy@sha256:cda07fe9d82728c7ac44d844306d435e98131423dc7b114f05a8a
 
 die() { echo "error: $*" >&2; exit 2; }
 
-mode="" target=""
+mode="" target="" arch=amd64
 while [ $# -gt 0 ]; do
   case "$1" in
     --out)         mode=out; target="${2:-}"; shift 2 ;;
     --verify)      mode=verify; target="${2:-}"; shift 2 ;;
+    --arch)        arch="${2:-}"; shift 2 ;;
     --release-tag) mode=tag; shift ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac
 done
 [ -n "$mode" ] || die "give --out, --verify or --release-tag"
+case "$arch" in amd64|arm64) ;; *) die "unsupported --arch: $arch" ;; esac
 
 if [ "$mode" = tag ]; then
   echo "caddy-${caddy_version}-route53-${route53_version}-l4-${l4_version}"
@@ -59,7 +63,7 @@ verify() {
   for want in "dep github.com/caddyserver/caddy/v2 $caddy_version" \
               "dep github.com/caddy-dns/route53 $route53_version" \
               "dep github.com/mholt/caddy-l4 $l4_version" \
-              "build GOOS=linux" "build GOARCH=amd64"; do
+              "build GOOS=linux" "build GOARCH=$arch"; do
     if ! grep -qxF "$want" <<<"$info"; then
       echo "error: $1 lacks: $want" >&2
       missing=1
@@ -80,9 +84,10 @@ mkdir -p "$target"
 out="$(cd "$target" && pwd)"
 log="$(mktemp "${TMPDIR:-/tmp}/build-caddy.XXXXXX")"
 
-echo "building caddy $caddy_version (route53 $route53_version, l4 $l4_version)"
+echo "building caddy $caddy_version for $arch" \
+  "(route53 $route53_version, l4 $l4_version)"
 # No setcap: a mounted dir can't hold it, and systemd grants the capability.
-if ! docker run --rm -e GOOS=linux -e GOARCH=amd64 -e XCADDY_SETCAP=0 \
+if ! docker run --rm -e GOOS=linux -e GOARCH="$arch" -e XCADDY_SETCAP=0 \
     -v "$out:/out" \
     "$builder_image" xcaddy build "$caddy_version" \
     --with "github.com/caddy-dns/route53@$route53_version" \
