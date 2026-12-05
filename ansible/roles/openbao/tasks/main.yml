@@ -1,4 +1,13 @@
 ---
+# Members restart and write cluster state, so a parallel batch races itself.
+- name: Refuse to converge several raft members at once
+  ansible.builtin.assert:
+    that: ansible_play_batch | length == 1
+    fail_msg: >-
+      Converge OpenBao raft members one at a time (serial: 1): this batch
+      holds {{ ansible_play_batch | join(', ') }}.
+  when: openbao_retry_join | length > 0
+
 - name: Install OpenBao and confirm it's running
   ansible.builtin.include_tasks: install.yml
 
@@ -8,7 +17,7 @@
   when: openbao_auto_init | bool
 
 # Mgmt token: provisioner AppRole if its creds are set, else bootstrap root.
-# Skipped on a first-init run (bootstrap root defined) — the AppRole auth method
+# Skipped on a first-init run (bootstrap root set) — the AppRole auth method
 # isn't enabled until provisioner.yml below, so an AppRole login can't work yet.
 - name: Log in with the provisioner AppRole
   environment:
@@ -26,7 +35,7 @@
   changed_when: false
   no_log: true
   when:
-    - openbao_bootstrap_root_token is not defined
+    - openbao_bootstrap_root_token | default('') | length == 0
     - openbao_provisioner_role_id | length > 0
     - openbao_provisioner_secret_id | length > 0
 
@@ -35,7 +44,7 @@
     openbao_mgmt_token: >-
       {{ openbao_provisioner_login.stdout
          if (openbao_provisioner_login is not skipped)
-         else (openbao_bootstrap_root_token | default(openbao_root_token)) }}
+         else ((openbao_bootstrap_root_token | default('')) or openbao_root_token) }}
   no_log: true
 
 # Provisioner AppRole + policy — the non-root identity everything below authenticates
@@ -49,7 +58,7 @@
   ansible.builtin.include_tasks: finalize_init.yml
   when:
     - openbao_auto_init | bool
-    - openbao_bootstrap_root_token is defined
+    - openbao_bootstrap_root_token | default('') | length > 0
 
 # The file audit device is declared in openbao.hcl and enabled at boot, so everything
 # the reconcile writes below is already logged. Verify it's live and set up rotation.
@@ -103,6 +112,6 @@
   ansible.builtin.command: bao token revoke -self
   when:
     - openbao_auto_init | bool
-    - openbao_bootstrap_root_token is defined
+    - openbao_bootstrap_root_token | default('') | length > 0
   changed_when: true
   no_log: true

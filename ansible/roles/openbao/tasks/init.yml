@@ -25,20 +25,83 @@
   ansible.builtin.set_fact:
     openbao_initialized: "{{ (openbao_status.stdout | from_json).initialized }}"
 
-# Another fresh host would start its own cluster, so it waits to join instead.
+# Verified as retry_join is: the peers' CA, under the shared server name.
+- name: Ask the raft peers whether a cluster already exists
+  environment:
+    BAO_ADDR: "{{ item }}"
+    BAO_CACERT: "{{ openbao_retry_join_ca_file }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_retry_join_tls_servername }}"
+  ansible.builtin.command: bao status -format=json
+  register: openbao_peer_status
+  changed_when: false
+  failed_when: false
+  loop: "{{ openbao_retry_join }}"
+  when:
+    - not openbao_initialized
+    - inventory_hostname == openbao_init_host
+    - openbao_retry_join_ca_pem | length > 0
+
+# A verified peer reporting itself initialised means a cluster exists.
+- name: Record whether a peer already serves a cluster
+  ansible.builtin.set_fact:
+    openbao_peer_cluster_exists: >-
+      {{ openbao_peer_status.results | default([]) | selectattr('stdout', 'defined')
+         | map(attribute='stdout') | select('match', '[{]') | map('from_json')
+         | selectattr('initialized') | list | length > 0 }}
+
+# A rebuilt init host joins a live cluster instead of starting a second one.
 - name: Record whether this run initialises a fresh cluster
   ansible.builtin.set_fact:
-    openbao_initialising: "{{ not openbao_initialized and inventory_hostname == openbao_init_host }}"
+    openbao_initialising: >-
+      {{ not openbao_initialized and inventory_hostname == openbao_init_host
+         and not openbao_peer_cluster_exists }}
 
 - name: Refuse to restore on a host that may not initialise
   ansible.builtin.assert:
     that: openbao_initialized or openbao_initialising or openbao_restore_snapshot | length == 0
-    fail_msg: "{{ inventory_hostname }}: only openbao_init_host {{ openbao_init_host }} may restore a snapshot."
+    fail_msg: >-
+      {{ inventory_hostname }}: only openbao_init_host {{ openbao_init_host }}
+      may restore a snapshot, and only while no raft peer serves a cluster.
 
 # Restore mode only ever applies to a fresh node, never over live data.
 - name: Record whether this run restores a snapshot
   ansible.builtin.set_fact:
     openbao_restoring: "{{ openbao_initialising and (openbao_restore_snapshot | length > 0) }}"
+
+# A peer joins by retry_join and reports itself uninitialised until it has.
+- name: Join the raft cluster before carrying on
+  when:
+    - not openbao_initialized
+    - not openbao_initialising
+    - openbao_retry_join | length > 0
+  vars:
+    openbao_join_state: "{{ (openbao_join_status.stdout | default('', true) or '{}') | from_json }}"
+    openbao_joined: "{{ (openbao_join_state.initialized | default(false)) and not (openbao_join_state.sealed | default(true)) }}"
+  block:
+    - name: Wait for this host to join and unseal
+      environment:
+        BAO_ADDR: "{{ openbao_api_addr }}"
+        BAO_SKIP_VERIFY: "true"
+      ansible.builtin.command: bao status -format=json
+      register: openbao_join_status
+      until: openbao_joined
+      retries: "{{ openbao_running_retries }}"
+      delay: "{{ openbao_running_delay }}"
+      changed_when: false
+      failed_when: false
+
+    - name: Fail unless this host joined
+      ansible.builtin.assert:
+        that: openbao_joined
+        fail_msg: >-
+          {{ inventory_hostname }} did not join the raft cluster at
+          {{ openbao_retry_join | join(', ') }}. Check that
+          openbao_retry_join_ca_pem signed the peers' listener certs and that
+          they carry {{ openbao_retry_join_tls_servername }}.
+
+    - name: Carry on as an initialised member
+      ansible.builtin.set_fact:
+        openbao_initialized: true
 
 # Checked before init: a missing file must not leave a half-built node.
 - name: Check the snapshot to restore is on the host
@@ -68,12 +131,12 @@
   changed_when: true
   no_log: true
 
+# Set every run, so a later include of the role never reuses a revoked one.
 - name: Capture the bootstrap root token (this run only, in memory)
   ansible.builtin.set_fact:
-    openbao_bootstrap_root_token: "{{ (openbao_init.stdout | from_json).root_token }}"
-  when:
-    - openbao_initialising
-    - not openbao_restoring
+    openbao_bootstrap_root_token: >-
+      {{ (openbao_init.stdout | from_json).root_token
+         if openbao_initialising and not openbao_restoring else '' }}
   no_log: true
 
 # Recovery keys under the recovery CMK: host can encrypt, never decrypt.

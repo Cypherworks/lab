@@ -1,0 +1,464 @@
+---
+# Builds a three-node OpenBao raft cluster through retry_join, on systemd in
+# privileged throwaway containers with moto standing in for AWS KMS and SSM.
+# Each member serves a listener cert from the cluster's own PKI. Proves the
+# followers join the init host by verifying its cert against the CA and the
+# shared server name, unseal by KMS and get their own listener certs. One is
+# active and two stand by, and killing the active one elects a survivor, so
+# all three vote. The killed one comes back as a standby. The init host,
+# rebuilt on empty storage, rejoins the live cluster instead of starting its
+# own, and leaves the recovery keys in SSM alone. Members converge one at a
+# time, and a play converging two at once is refused before it changes
+# anything. A host trusting the wrong CA never joins and fails the run
+# saying so. With two members down, the survivor has no leader to join, yet
+# an init host still finds it initialised and starts no cluster of its own.
+# Needs Docker, the
+# community.docker collection, and internet for images, debs and pip. From
+# ansible/:
+#
+#   ANSIBLE_ROLES_PATH=$PWD/roles ansible-playbook -i localhost, \
+#     roles/openbao/tests/retry_join.yml
+- name: Boot a fake AWS and four systemd hosts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: openbao-join-test
+    _aws: openbao-join-aws
+    _hosts: [openbao-join-1, openbao-join-2, openbao-join-3, openbao-join-stranger]
+    _make_key: >-
+      import boto3;
+      print(boto3.client('kms', endpoint_url='http://127.0.0.1:5000',
+      region_name='eu-west-2', aws_access_key_id='fake',
+      aws_secret_access_key='fake').create_key()['KeyMetadata']['KeyId'])
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _hosts | join(' ') }} {{ _aws }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create {{ _net }}
+      changed_when: true
+
+    - name: Start moto as KMS and SSM
+      ansible.builtin.command: >-
+        docker run -d --name {{ _aws }} --network {{ _net }} python:3.13-alpine
+        sh -c "pip install -q 'moto[server]' && exec moto_server -H 0.0.0.0 -p 5000"
+      changed_when: true
+
+    - name: Create the unseal and recovery keys
+      ansible.builtin.command: docker exec {{ _aws }} python3 -c "{{ _make_key }}"
+      register: _keys
+      until: _keys.rc == 0
+      retries: 40
+      delay: 3
+      changed_when: true
+      loop: [unseal, recovery]
+
+    - name: Boot systemd on Debian 13, as the service containers run
+      ansible.builtin.command: >-
+        docker run -d --name {{ item }} --privileged --cgroupns=host
+        --tmpfs /run --tmpfs /run/lock --network {{ _net }} debian:13 sh -c
+        'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv
+        python3 python3-apt ca-certificates jq && exec /lib/systemd/systemd'
+      changed_when: true
+      loop: "{{ _hosts }}"
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: docker exec {{ item }} systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+      loop: "{{ _hosts }}"
+
+    - name: Read the architecture
+      ansible.builtin.command: docker exec {{ _hosts[0] }} dpkg --print-architecture
+      register: _arch
+      changed_when: false
+
+    - name: Target the containers
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: "{{ 'join_strangers' if item.endswith('stranger') else 'join_members' }}"
+        ansible_connection: community.docker.docker
+        ansible_become: false
+        ansible_python_interpreter: /usr/bin/python3
+        openbao_arch: "{{ _arch.stdout }}"
+        openbao_kms_key_id: "{{ _keys.results[0].stdout }}"
+        openbao_recovery_kms_key_id: "{{ _keys.results[1].stdout }}"
+        openbao_kms_endpoint: "http://{{ _aws }}:5000"
+        openbao_aws_cli_env:
+          AWS_ACCESS_KEY_ID: fake-access
+          AWS_SECRET_ACCESS_KEY: fake-secret
+          AWS_DEFAULT_REGION: eu-west-2
+          AWS_ENDPOINT_URL: "http://{{ _aws }}:5000"
+      loop: "{{ _hosts }}"
+
+- name: Converge the init host, which starts the cluster
+  hosts: openbao-join-1
+  gather_facts: false
+  vars: &bao
+    _members: [openbao-join-1, openbao-join-2, openbao-join-3]
+    openbao_init_host: openbao-join-1
+    openbao_api_addr: "https://{{ inventory_hostname }}:8200"
+    openbao_cluster_addr: "https://{{ inventory_hostname }}:8201"
+    openbao_retry_join: >-
+      {{ _members | reject('==', inventory_hostname)
+         | map('regex_replace', '^', 'https://')
+         | map('regex_replace', '$', ':8200') | list }}
+    openbao_aws_region: eu-west-2
+    openbao_aws_access_key_id: fake-access
+    openbao_aws_secret_access_key: fake-secret
+    openbao_deb_sha256_by_arch:
+      amd64: 42bd0890a8e2060e5f29410ea828ee047aa2de21028045731a0516d5a532928c
+      arm64: f9f40f906aaf673f536e59e45be3f485408b36cdb75697e89bb5201b8545dc46
+    openbao_kms_plugin_binary_by_arch:
+      amd64: openbao-plugin-kms-aws_linux_amd64_v1
+      arm64: openbao-plugin-kms-aws_linux_arm64_v8
+    openbao_kms_plugin_sha256_by_arch:
+      amd64: f00ebed7fa1cbec080e0fed908e167125bc14b266df7e4af845f82aa4650ed4e
+      arm64: 8f173d8590d3df52c3501dd3af79b5f90fbc8ae4386b04abb706ca8b82a55b23
+    openbao_deb_sha256: "{{ openbao_deb_sha256_by_arch[openbao_arch] }}"
+    openbao_kms_plugin_binary: "{{ openbao_kms_plugin_binary_by_arch[openbao_arch] }}"
+    openbao_kms_plugin_sha256: "{{ openbao_kms_plugin_sha256_by_arch[openbao_arch] }}"
+    openbao_auto_init: true
+    openbao_ssm_recovery_param: /openbao/recovery-keys
+    openbao_ssm_provisioner_param: /openbao/provisioner-creds
+    openbao_pki_root_common_name: Join Test Root CA
+    openbao_pki_roles:
+      - { name: member, allowed_domains: example.test, max_ttl: 720h }
+    openbao_listener_cert_role: member
+    openbao_listener_common_name: bao.example.test
+    openbao_listener_ip_sans: 127.0.0.1
+  tasks:
+    - name: Converge the init host
+      ansible.builtin.include_role:
+        name: openbao
+
+- name: Read the cluster's CA once the init host is back on its own cert
+  hosts: openbao-join-1
+  gather_facts: false
+  tasks:
+    - name: Read the PKI root
+      environment:
+        BAO_ADDR: https://127.0.0.1:8200
+        BAO_SKIP_VERIFY: "true"
+      ansible.builtin.command: bao read -field=certificate pki/cert/ca
+      register: _cluster_ca
+      until: _cluster_ca.rc == 0
+      retries: 20
+      delay: 3
+      changed_when: false
+
+- name: Converge the followers, which join by retry_join
+  hosts: openbao-join-2:openbao-join-3
+  serial: 1
+  gather_facts: false
+  vars:
+    <<: *bao
+    openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+  tasks:
+    - name: Converge the followers
+      ansible.builtin.include_role:
+        name: openbao
+
+- name: Check the cluster, then fail its leader over
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _members: [openbao-join-1, openbao-join-2, openbao-join-3]
+    # http.client returns any status without raising, unlike urllib.
+    _health: >-
+      import http.client, ssl, sys;
+      c = http.client.HTTPSConnection('127.0.0.1', 8200,
+      context=ssl._create_unverified_context(), timeout=5);
+      c.request('GET', '/v1/sys/health' + sys.argv[1]);
+      print(c.getresponse().status)
+    _codes: >-
+      for h in {{ _members | join(' ') }}; do
+      docker exec $h python3 -c "{{ _health }}" "$QUERY" 2>/dev/null || echo 0; done
+  tasks:
+    - name: Wait for one active member and two standbys
+      ansible.builtin.shell: "{{ _codes }}"  # noqa command-instead-of-shell
+      environment:
+        QUERY: ""
+      register: _default_codes
+      until: _default_codes.stdout_lines | sort == ['200', '429', '429']
+      retries: 30
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Read every member's health with standbys counted as healthy
+      ansible.builtin.shell: "{{ _codes }}"  # noqa command-instead-of-shell
+      environment:
+        QUERY: "?standbyok=true"
+      register: _standbyok_codes
+      changed_when: false
+
+    - name: Look for each member's CA-issued listener cert
+      ansible.builtin.command: docker exec {{ item }} test -f /opt/openbao/tls/.ca-issued
+      register: _issued
+      changed_when: false
+      failed_when: false
+      loop: "{{ _members }}"
+
+    - name: Assert one leads, two stand by, and all serve CA-issued certs
+      ansible.builtin.assert:
+        that:
+          - _default_codes.stdout_lines | sort == ['200', '429', '429']
+          - _standbyok_codes.stdout_lines == ['200', '200', '200']
+          - _issued.results | map(attribute='rc') | list == [0, 0, 0]
+
+    - name: Stop the active member
+      vars:
+        _active: "{{ _members[_default_codes.stdout_lines.index('200')] }}"
+      ansible.builtin.command: docker exec {{ _active }} systemctl stop openbao
+      changed_when: true
+
+    - name: Wait for a survivor to take over
+      ansible.builtin.shell: "{{ _codes }}"  # noqa command-instead-of-shell
+      environment:
+        QUERY: ""
+      register: _failover_codes
+      until: _failover_codes.stdout_lines | sort == ['0', '200', '429']
+      retries: 30
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Start the old leader again
+      vars:
+        _stopped: "{{ _members[_default_codes.stdout_lines.index('200')] }}"
+      ansible.builtin.command: docker exec {{ _stopped }} systemctl start openbao
+      changed_when: true
+
+    - name: Wait for the old leader to come back as a standby
+      ansible.builtin.shell: "{{ _codes }}"  # noqa command-instead-of-shell
+      environment:
+        QUERY: ""
+      register: _rejoined_codes
+      until: _rejoined_codes.stdout_lines | sort == ['200', '429', '429']
+      retries: 30
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Assert a survivor took over and the old leader rejoined
+      ansible.builtin.assert:
+        that:
+          - _failover_codes.stdout_lines | sort == ['0', '200', '429']
+          - _rejoined_codes.stdout_lines | sort == ['200', '429', '429']
+          - >-
+            _rejoined_codes.stdout_lines.index('200')
+            != _default_codes.stdout_lines.index('200')
+
+- name: Rebuild the init host on empty storage while the others run
+  hosts: openbao-join-1
+  gather_facts: false
+  vars:
+    <<: *bao
+    openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+    _env:
+      BAO_ADDR: https://127.0.0.1:8200
+      BAO_SKIP_VERIFY: "true"
+  tasks:
+    - name: Read the live cluster's id from a survivor
+      delegate_to: openbao-join-2
+      environment: "{{ _env }}"
+      ansible.builtin.command: bao status -format=json
+      register: _live_status
+      changed_when: false
+
+    - name: Read the recovery keys' version before the rebuild
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_before
+      changed_when: false
+
+    - name: Stop the init host
+      ansible.builtin.systemd_service:
+        name: openbao
+        state: stopped
+
+    - name: Lose its raft storage, as a rebuilt instance would
+      ansible.builtin.command: find /opt/openbao/data -mindepth 1 -delete
+      changed_when: true
+
+    - name: Converge the rebuilt init host
+      ansible.builtin.include_role:
+        name: openbao
+
+    - name: Read the rebuilt host's status
+      environment: "{{ _env }}"
+      ansible.builtin.command: bao status -format=json
+      register: _rebuilt_status
+      changed_when: false
+
+    - name: Read the recovery keys' version after the rebuild
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_after
+      changed_when: false
+
+    - name: Assert it rejoined the live cluster and kept the recovery keys
+      ansible.builtin.assert:
+        that:
+          - not (_rebuilt_status.stdout | from_json).sealed
+          - >-
+            (_rebuilt_status.stdout | from_json).cluster_id
+            == (_live_status.stdout | from_json).cluster_id
+          - _recovery_after.stdout == _recovery_before.stdout
+
+- name: Converge two members at once
+  hosts: openbao-join-2:openbao-join-3
+  gather_facts: false
+  vars:
+    <<: *bao
+    openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+  tasks:
+    - name: Ask the role to converge both in one batch
+      block:
+        - name: Converge both members together
+          ansible.builtin.include_role:
+            name: openbao
+
+        - name: The batch should not have been accepted
+          ansible.builtin.set_fact:
+            _batch_refusal: ""
+      rescue:
+        - name: Keep the refusal
+          ansible.builtin.set_fact:
+            _batch_refusal: "{{ ansible_failed_result.msg }}"
+
+    - name: Assert the batch was refused for converging members together
+      ansible.builtin.assert:
+        that: _batch_refusal is search('Converge OpenBao raft members one at a time')
+
+- name: Converge a host that trusts the wrong CA
+  hosts: join_strangers
+  gather_facts: false
+  vars:
+    <<: *bao
+    openbao_running_retries: 6
+  tasks:
+    - name: Read a public root that never signed the cluster's certs
+      ansible.builtin.slurp:
+        src: /etc/ssl/certs/ISRG_Root_X1.pem
+      register: _wrong_ca
+
+    - name: Ask it to join
+      block:
+        - name: Converge with the wrong CA
+          ansible.builtin.include_role:
+            name: openbao
+          vars:
+            openbao_retry_join_ca_pem: "{{ _wrong_ca.content | b64decode }}"
+
+        - name: The join should not have been accepted
+          ansible.builtin.set_fact:
+            _join_refusal: ""
+      rescue:
+        - name: Keep the refusal
+          ansible.builtin.set_fact:
+            _join_refusal: "{{ ansible_failed_result.msg }}"
+
+    - name: Read the stranger's status
+      environment:
+        BAO_ADDR: "https://{{ inventory_hostname }}:8200"
+        BAO_SKIP_VERIFY: "true"
+      ansible.builtin.command: bao status -format=json
+      register: _stranger_status
+      changed_when: false
+      failed_when: _stranger_status.rc not in [0, 2]
+
+    - name: Assert it stayed out of the cluster and the run said why
+      ansible.builtin.assert:
+        that:
+          - not (_stranger_status.stdout | from_json).initialized
+          - _join_refusal is search('openbao-join-stranger did not join the raft cluster')
+
+    - name: Read the recovery keys' version before the stranger tries to init
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_before_stranger
+      changed_when: false
+
+    - name: Stop two members, so the survivor has no leader to join
+      delegate_to: "{{ item }}"
+      ansible.builtin.systemd_service:
+        name: openbao
+        state: stopped
+      loop: [openbao-join-1, openbao-join-2]
+
+    - name: Ask it to start a cluster as an init host while a peer still lives
+      block:
+        - name: Converge as an init host with the right CA
+          ansible.builtin.include_role:
+            name: openbao
+          vars:
+            openbao_init_host: "{{ inventory_hostname }}"
+            openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+
+        - name: The init should not have been attempted
+          ansible.builtin.set_fact:
+            _init_refusal: ""
+      rescue:
+        - name: Keep the refusal
+          ansible.builtin.set_fact:
+            _init_refusal: "{{ ansible_failed_result.msg }}"
+
+    - name: Read the stranger's status after it was asked to init
+      environment:
+        BAO_ADDR: "https://{{ inventory_hostname }}:8200"
+        BAO_SKIP_VERIFY: "true"
+      ansible.builtin.command: bao status -format=json
+      register: _stranger_init_status
+      changed_when: false
+      failed_when: _stranger_init_status.rc not in [0, 2]
+
+    - name: Read the recovery keys' version after
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_after_stranger
+      changed_when: false
+
+    - name: Assert it found the surviving peer and started no cluster of its own
+      ansible.builtin.assert:
+        that:
+          - not (_stranger_init_status.stdout | from_json).initialized
+          - _init_refusal is search('openbao-join-stranger did not join the raft cluster')
+          - _recovery_after_stranger.stdout == _recovery_before_stranger.stdout
+
+- name: Remove the containers
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Remove the hosts and the fake AWS
+      ansible.builtin.command: >-
+        docker rm -f openbao-join-1 openbao-join-2 openbao-join-3
+        openbao-join-stranger openbao-join-aws
+      changed_when: true
+
+    - name: Remove the network
+      ansible.builtin.command: docker network rm openbao-join-test
+      changed_when: true
