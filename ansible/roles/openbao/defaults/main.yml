@@ -46,6 +46,14 @@ openbao_api_addr: ""        # e.g. https://<instance-ip>:8200
 openbao_cluster_addr: ""    # e.g. https://<instance-ip>:8201
 openbao_node_id: "{{ inventory_hostname }}"
 
+# Raft peers a fresh node joins (https://<peer>:8200). Empty: no joining.
+openbao_retry_join: []
+# CA that signed the peers' listener certs (PEM). Empty: system roots.
+openbao_retry_join_ca_pem: ""
+openbao_retry_join_ca_file: "{{ openbao_tls_dir }}/retry-join-ca.pem"
+# Name checked on a peer's cert: a DNS SAN that every member's cert holds.
+openbao_retry_join_tls_servername: "{{ openbao_listener_common_name }}"
+
 openbao_ui: true
 
 # mlock needs CAP_IPC_LOCK, which the unprivileged LXC container doesn't grant, so

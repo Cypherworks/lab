@@ -1,4 +1,4 @@
-{# Managed by the openbao role. Single-node integrated raft; awskms auto-unseal;
+{# Managed by the openbao role. Integrated raft, joining peers by retry_join; awskms auto-unseal;
    TLS listener on the package's self-signed bootstrap cert (swap for a PKI-issued
    cert once the CA exists). AWS creds come from the EnvironmentFile, not here. #}
 ui            = {{ openbao_ui | string | lower }}
@@ -7,6 +7,18 @@ disable_mlock = {{ openbao_disable_mlock | string | lower }}
 storage "raft" {
   path    = "{{ openbao_data_dir }}"
   node_id = "{{ openbao_node_id }}"
+{% for leader in openbao_retry_join %}
+
+  retry_join {
+    leader_api_addr = "{{ leader }}"
+{% if openbao_retry_join_ca_pem %}
+    leader_ca_cert_file = "{{ openbao_retry_join_ca_file }}"
+{% endif %}
+{% if openbao_retry_join_tls_servername %}
+    leader_tls_servername = "{{ openbao_retry_join_tls_servername }}"
+{% endif %}
+  }
+{% endfor %}
 }
 
 listener "tcp" {

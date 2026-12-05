@@ -40,6 +40,41 @@
   ansible.builtin.set_fact:
     openbao_restoring: "{{ openbao_initialising and (openbao_restore_snapshot | length > 0) }}"
 
+# A peer joins by retry_join and reports itself uninitialised until it has.
+- name: Join the raft cluster before carrying on
+  when:
+    - not openbao_initialized
+    - not openbao_initialising
+    - openbao_retry_join | length > 0
+  vars:
+    openbao_join_state: "{{ (openbao_join_status.stdout | default('', true) or '{}') | from_json }}"
+    openbao_joined: "{{ (openbao_join_state.initialized | default(false)) and not (openbao_join_state.sealed | default(true)) }}"
+  block:
+    - name: Wait for this host to join and unseal
+      environment:
+        BAO_ADDR: "{{ openbao_api_addr }}"
+        BAO_SKIP_VERIFY: "true"
+      ansible.builtin.command: bao status -format=json
+      register: openbao_join_status
+      until: openbao_joined
+      retries: "{{ openbao_running_retries }}"
+      delay: "{{ openbao_running_delay }}"
+      changed_when: false
+      failed_when: false
+
+    - name: Fail unless this host joined
+      ansible.builtin.assert:
+        that: openbao_joined
+        fail_msg: >-
+          {{ inventory_hostname }} did not join the raft cluster at
+          {{ openbao_retry_join | join(', ') }}. Check that
+          openbao_retry_join_ca_pem signed the peers' listener certs and that
+          they carry {{ openbao_retry_join_tls_servername }}.
+
+    - name: Carry on as an initialised member
+      ansible.builtin.set_fact:
+        openbao_initialized: true
+
 # Checked before init: a missing file must not leave a half-built node.
 - name: Check the snapshot to restore is on the host
   ansible.builtin.stat:

@@ -61,6 +61,18 @@
     name: openbao
     selection: hold
 
+# The config names this file, so it is in place before a restart reads it.
+- name: Install the CA that raft peers' listener certs chain to
+  become: true
+  ansible.builtin.copy:
+    content: "{{ openbao_retry_join_ca_pem | trim }}\n"
+    dest: "{{ openbao_retry_join_ca_file }}"
+    owner: root
+    group: openbao
+    mode: "0644"
+  when: openbao_retry_join_ca_pem | length > 0
+  notify: Restart openbao
+
 - name: Render the OpenBao auto-unseal credentials (systemd EnvironmentFile)
   become: true
   ansible.builtin.template:
