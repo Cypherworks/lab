@@ -105,6 +105,18 @@ groups:
         annotations:
           summary: "TLS cert probe not reporting"
           description: "Fewer targets reporting a cert than configured, so an expiry could go unseen."
+{% if monitoring_blackbox_verify_certs %}
+
+      # A site that's down fails both probes, and the site's own alert covers it.
+      - alert: CertUntrusted
+        expr: label_replace(probe_success{job="blackbox-https-verified"} == 0 unless on (instance) probe_success{job="blackbox-https"} == 0, "host", "$1", "instance", "(?:https://)?([^.]+).*")
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "TLS cert untrusted: {{ '{{ $labels.host }}' }}"
+          description: "The site answers, but a browser would refuse its cert: wrong name, expired or an unknown issuer."
+{% endif %}
 {% endif %}
 
       # Certs on disk from openbao_cert renew only when their play runs.

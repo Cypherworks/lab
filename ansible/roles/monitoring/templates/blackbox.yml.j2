@@ -13,6 +13,16 @@ modules:
       tls_config:
         insecure_skip_verify: true
 {% endif %}
+{% if monitoring_blackbox_targets and monitoring_blackbox_verify_certs %}
+  # The same GET, failing on a cert a browser wouldn't trust.
+  https_2xx_verified:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      fail_if_not_ssl: true
+      preferred_ip_protocol: "ip4"
+{% endif %}
 {% if monitoring_blackbox_service_targets | selectattr('url', 'match', 'http://') | list %}
   # A plain http health URL inside the lab, such as a service behind Caddy.
   http_2xx:

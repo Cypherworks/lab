@@ -95,6 +95,27 @@ scrape_configs:
         target_label: instance
       - target_label: __address__
         replacement: blackbox:9115
+{% if monitoring_blackbox_verify_certs %}
+  # Its cert series are dropped, as blackbox-https already reports them.
+  - job_name: blackbox-https-verified
+    scrape_interval: {{ monitoring_blackbox_verify_interval }}
+    metrics_path: /probe
+    params:
+      module: [https_2xx_verified]
+    static_configs:
+      - targets: {{ monitoring_blackbox_targets | to_json }}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: probe_ssl_.*
+        action: drop
+{% endif %}
 {% endif %}
 {% if monitoring_blackbox_icmp_targets %}
   # blackbox_exporter pings each target once per scrape, so a failed probe is

@@ -77,6 +77,33 @@
                   exp_annotations:
                     summary: "TLS cert probe not reporting"
                     description: "Fewer targets reporting a cert than configured, so an expiry could go unseen."
+        - name: a cert a browser refuses fires, and a site that's down doesn't
+          interval: 1m
+          input_series:
+            - series: 'probe_success{job="blackbox-https", instance="https://bad.example.test"}'
+              values: '1+0x180'
+            - series: 'probe_success{job="blackbox-https-verified", instance="https://bad.example.test"}'
+              values: '0+0x180'
+            - series: 'probe_success{job="blackbox-https", instance="https://down.example.test"}'
+              values: '0+0x180'
+            - series: 'probe_success{job="blackbox-https-verified", instance="https://down.example.test"}'
+              values: '0+0x180'
+            - series: 'probe_success{job="blackbox-https", instance="https://fine.example.test"}'
+              values: '1+0x180'
+            - series: 'probe_success{job="blackbox-https-verified", instance="https://fine.example.test"}'
+              values: '1+0x180'
+          alert_rule_test:
+            - eval_time: 2h
+              alertname: CertUntrusted
+              exp_alerts:
+                - exp_labels:
+                    severity: warning
+                    job: blackbox-https-verified
+                    instance: https://bad.example.test
+                    host: bad
+                  exp_annotations:
+                    summary: "TLS cert untrusted: bad"
+                    description: "The site answers, but a browser would refuse its cert: wrong name, expired or an unknown issuer."
         - name: a cert file inside its renewal window fires, and one outside doesn't
           interval: 1m
           input_series:
@@ -103,6 +130,7 @@
     - name: Point the role at two URLs and a node
       ansible.builtin.set_fact:
         monitoring_blackbox_targets: ["https://soon.example.test", "https://fine.example.test"]
+        monitoring_blackbox_verify_certs: true
         monitoring_blackbox_node_tls_targets:
           - { target: "192.0.2.1:443", instance: node-1 }
 
