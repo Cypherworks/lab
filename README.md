@@ -138,6 +138,7 @@ All modules require Terraform `>= 1.10` and provider `filipowm/unifi` `1.0.0`.
 | [`provision-poller.sh`](scripts/provision-poller.sh) | Wait for freshly-flashed hosts to answer SSH and run a smoke check. |
 | [`bao-ssh-sign.sh`](scripts/bao-ssh-sign.sh) | Sign an SSH public key with the OpenBao SSH CA for short-lived, identity-locked access. |
 | [`check-sops-encrypted.sh`](scripts/check-sops-encrypted.sh) | Pre-commit guard that fails if a file that should be SOPS-encrypted is staged in plaintext. |
+| [`build-caddy.sh`](scripts/build-caddy.sh) | Build Caddy with the Route53 DNS module and caddy-l4 at pinned versions, or check a binary carries them. The `caddy-release` workflow runs it on a `caddy-v*` tag and publishes the binary and its sha256. Tested by `scripts/tests/test-build-caddy.sh`. |
 | [`check-sni-host-binding.sh`](scripts/check-sni-host-binding.sh) | Probe an HTTPS ingress from outside and fail unless a Host that doesn't match the TLS SNI gets 421. |
 
 ## Using this in your own environment
