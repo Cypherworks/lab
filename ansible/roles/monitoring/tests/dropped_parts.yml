@@ -1,9 +1,10 @@
 ---
-# Checks the role ships neither ntfy nor the Lab Overview dashboard, and
-# clears both from a host that has them. From ansible/:
+# Checks the role ships neither ntfy, the Lab Overview dashboard nor go2rtc
+# (now its own role), and clears them from a host that has them. From
+# ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/dropped_parts.yml
-- name: Verify ntfy and Lab Overview are gone
+- name: Verify ntfy, Lab Overview and go2rtc are gone
   hosts: localhost
   connection: local
   gather_facts: false
@@ -33,14 +34,14 @@
             mode: "0644"
           loop: [compose.yaml, alertmanager.yml]
 
-        - name: Find any ntfy or Lab Overview templates in the role
+        - name: Find any ntfy, Lab Overview or go2rtc templates in the role
           ansible.builtin.find:
             paths: "{{ _role }}/templates"
-            patterns: ["ntfy*", "lab-overview*"]
+            patterns: ["ntfy*", "lab-overview*", "go2rtc*"]
             recurse: true
           register: _leftovers
 
-        - name: Assert neither ships, and a host that has them is cleared
+        - name: Assert none ships, and a host that has them is cleared
           vars:
             _compose: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/compose.yaml') | from_yaml }}"
             _routing: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/alertmanager.yml') }}"
@@ -52,12 +53,15 @@
               - _leftovers.files | length == 0
               - "'ntfy' not in _rendered and 'lab-overview' not in _rendered"
               - "'ntfy' not in _compose.services"
+              - "'go2rtc' not in _compose.services and 'go2rtc' not in _rendered"
+              - "lookup('ansible.builtin.file', _role ~ '/templates/env.j2') is not search('GO2RTC')"
+              - "lookup('ansible.builtin.file', _role ~ '/defaults/main.yml') | regex_findall('(?m)^monitoring_go2rtc_\\w+') == ['monitoring_go2rtc_public_url']"
               - "_compose.volumes | default({}) | select('search', 'ntfy') | list | length == 0"
               - "'ntfy' not in _routing"
               - "_tasks | map(attribute='name') | select('search', 'ntfy') | list | length == 0"
               - "lookup('ansible.builtin.file', _role ~ '/defaults/main.yml') is not search('monitoring_ntfy_')"
               - "'lab-overview.json' in _cleared"
-              - "_configs | sort == ['ntfy-alert.yml', 'ntfy.yml']"
+              - "_configs | sort == ['go2rtc.yaml', 'ntfy-alert.yml', 'ntfy.yml']"
               - "_volumes | sort == ['ntfycache', 'ntfydata']"
               - _task['Start the monitoring stack']['community.docker.docker_compose_v2'].remove_orphans | default(false)
             fail_msg: "templates left: {{ _leftovers.files | map(attribute='path') | list }}; rendered: {{ _rendered }}"
