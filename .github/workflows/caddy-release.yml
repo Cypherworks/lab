@@ -1,0 +1,42 @@
+# Builds Caddy with scripts/build-caddy.sh on a caddy-v* tag and attaches the
+# binary and its sha256 to a release of that tag, for cloud-init to fetch and
+# check. The tag must be the script's --release-tag, so a release's name says
+# exactly which Caddy and plugin versions are inside.
+name: Caddy release
+
+on:
+  push:
+    tags: ["caddy-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build and publish Caddy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload its assets
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Check the tag matches the pins
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          want="$(scripts/build-caddy.sh --release-tag)"
+          if [ "$TAG" != "$want" ]; then
+            echo "::error::tag $TAG doesn't match the pins: $want"
+            exit 1
+          fi
+      - name: Build
+        run: scripts/build-caddy.sh --out dist
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/caddy dist/caddy.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
+            --notes "Built by scripts/build-caddy.sh at $GITHUB_SHA."
