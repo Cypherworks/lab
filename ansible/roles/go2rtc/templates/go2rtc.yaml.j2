@@ -1,0 +1,31 @@
+{# Managed by the go2rtc role. Sources never land here: each stream reads
+   ${GO2RTC_<NAME>_URL}, which go2rtc expands from its env at load time. #}
+api:
+  listen: ":{{ go2rtc_api_port }}"
+{% if go2rtc_username %}
+  username: ${GO2RTC_USERNAME}
+  password: ${GO2RTC_PASSWORD}
+{% endif %}
+
+{# Transcoding goes through go2rtc's bundled ffmpeg: for H.265 cameras (MSE
+   only plays H.264), and for sources with no H.264 parameter sets in their
+   SDP, which go2rtc gives MSE as a 128x96 placeholder the browser draws 4:3.
+   The camera is a separate <name>_source stream because beside a raw H.264
+   source the ffmpeg one is never picked. #}
+{% set _transcoded = go2rtc_streams | selectattr('transcode', 'defined') | selectattr('transcode') | list %}
+{% if _transcoded and go2rtc_video_fps | int %}
+{# go2rtc's h264 with 2s keyframes; its MSE player only keeps 5s. #}
+ffmpeg:
+  h264: "-c:v libx264 -g {{ (go2rtc_video_fps | int) * 2 }} -profile:v high -level:v 4.1 -preset:v superfast -tune:v zerolatency -pix_fmt:v yuv420p"
+
+{% endif %}
+streams:
+{% for stream in go2rtc_streams %}
+  {{ stream.name }}:
+{% if stream.transcode | default(false) %}
+    - ffmpeg:{{ stream.name }}_source#video=h264{% if go2rtc_video_fps | int %}#raw=-r {{ go2rtc_video_fps | int }}{% endif %}{% if stream.video_filter | default('') %}#raw=-vf {{ stream.video_filter }}{% endif %}
+
+  {{ stream.name }}_source:
+{% endif %}
+    - ${{ '{' ~ 'GO2RTC_' ~ stream.name | upper ~ '_URL}' }}
+{% endfor %}

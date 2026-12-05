@@ -1,0 +1,51 @@
+---
+# Docker itself comes from the shared `docker` role (meta dependency).
+- name: Check the streams and Basic auth
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Create the go2rtc directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ go2rtc_compose_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Render the go2rtc env (stream sources, Basic auth)
+  become: true
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ go2rtc_compose_dir }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart go2rtc
+
+- name: Render the go2rtc config
+  become: true
+  ansible.builtin.template:
+    src: go2rtc.yaml.j2
+    dest: "{{ go2rtc_compose_dir }}/go2rtc.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart go2rtc
+
+- name: Render the go2rtc compose
+  become: true
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ go2rtc_compose_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart go2rtc
+
+- name: Start go2rtc
+  become: true
+  community.docker.docker_compose_v2:
+    project_src: "{{ go2rtc_compose_dir }}"
+    state: present
+    pull: missing

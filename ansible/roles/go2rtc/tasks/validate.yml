@@ -1,0 +1,59 @@
+---
+# Refuses bad stream input before anything is written. Messages name streams,
+# never their sources, which carry access tokens.
+- name: Check there is a stream
+  ansible.builtin.assert:
+    that: go2rtc_streams | length > 0
+    fail_msg: go2rtc_streams needs at least one stream
+    quiet: true
+
+- name: Check each stream's name, source and filter
+  vars:
+    _names: "{{ go2rtc_streams | map(attribute='name') | list }}"
+    _bad_names: "{{ _names | reject('match', '^[a-z0-9_]+$') | list }}"
+    _source_names: "{{ _names | select('search', '_source$') | list }}"
+    _repeated: >-
+      {% set out = [] %}{% for n in _names | unique %}{% if _names | select('equalto', n) | list | length > 1 %}{% set _ = out.append(n) %}{% endif %}{% endfor %}{{ out }}
+    _no_source: >-
+      {{ go2rtc_streams | rejectattr('url', 'defined') | map(attribute='name') | list
+         + go2rtc_streams | selectattr('url', 'defined') | rejectattr('url') | map(attribute='name') | list }}
+    _bad_filters: >-
+      {{ go2rtc_streams | selectattr('video_filter', 'defined')
+         | selectattr('video_filter', 'search', '[ #]') | map(attribute='name') | list }}
+  block:
+    - name: Check the stream names fit an env var name
+      ansible.builtin.assert:
+        that: _bad_names | length == 0
+        fail_msg: "Stream names must be lower case letters, digits and _: {{ _bad_names | join(', ') }}"
+        quiet: true
+
+    - name: Check no stream takes a name transcoding uses
+      ansible.builtin.assert:
+        that: _source_names | length == 0
+        fail_msg: "Stream names can't end in _source, which transcoding uses: {{ _source_names | join(', ') }}"
+        quiet: true
+
+    - name: Check the stream names are unique
+      ansible.builtin.assert:
+        that: _repeated | length == 0
+        fail_msg: "Stream names must be unique: {{ _repeated | join(', ') }}"
+        quiet: true
+
+    - name: Check every stream has a source
+      ansible.builtin.assert:
+        that: _no_source | length == 0
+        fail_msg: "Streams with no source: {{ _no_source | join(', ') }}"
+        quiet: true
+
+    # go2rtc splits stream options on '#' and the ffmpeg command on spaces.
+    - name: Check the video filters survive go2rtc's parsing
+      ansible.builtin.assert:
+        that: _bad_filters | length == 0
+        fail_msg: "Video filters can't hold spaces or '#': {{ _bad_filters | join(', ') }}"
+        quiet: true
+
+- name: Check Basic auth is all or nothing
+  ansible.builtin.assert:
+    that: (go2rtc_username | length > 0) == (go2rtc_password | length > 0)
+    fail_msg: go2rtc_username and go2rtc_password are set together or not at all
+    quiet: true

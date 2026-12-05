@@ -1,0 +1,23 @@
+---
+# go2rtc on one host via docker compose: restreams cameras to browsers over
+# MSE on one HTTP port, so a reverse proxy can front it on a single TLS port.
+# WebRTC needs direct UDP/TCP 8555 and is not published. Each stream's source
+# usually carries an access token, so it is a secret: it reaches go2rtc only
+# through the container env, which go2rtc expands into its config at load.
+
+go2rtc_compose_dir: /opt/go2rtc
+
+go2rtc_image: "alexxit/go2rtc:1.9.14"
+
+# go2rtc's HTTP port (API, MSE, HLS, its player pages).
+go2rtc_api_port: 1984
+
+# One entry per stream: {name, url, transcode, video_filter}. See the README.
+go2rtc_streams: []
+
+# Frame rate limit on transcoded streams, keyframes 2s apart; 0 keeps theirs.
+go2rtc_video_fps: 0
+
+# Optional Basic auth on go2rtc itself; set both or neither.
+go2rtc_username: ""
+go2rtc_password: ""
