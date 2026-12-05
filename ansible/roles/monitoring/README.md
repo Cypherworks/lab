@@ -81,6 +81,8 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_speedtest_targets` | `[]` | speedtest-tracker native `/prometheus` (`:8080`). |
 | `monitoring_incidents_targets` | `[]` | The incident trackers' `/metrics` (`:8080`): `incidents_opened_total`. |
 | `monitoring_blackbox_targets` | `[]` | Plain list of https URLs for cert-expiry probes; the URL becomes the `instance` label. |
+| `monitoring_blackbox_verify_certs` | `false` | Probe `monitoring_blackbox_targets` again with verification, as job `blackbox-https-verified`; its cert series are dropped. `CertUntrusted` fires when a site answers the expiry probe but fails this one for an hour: a wrong name, an expired cert or an unknown issuer. |
+| `monitoring_blackbox_verify_interval` | `"5m"` | How often job `blackbox-https-verified` runs. |
 | `monitoring_blackbox_icmp_targets` | `[]` | Addresses pinged once per scrape. Scraped as job `icmp`; a failed probe is one lost packet. |
 | `monitoring_blackbox_service_targets` | `[]` | Health URLs for the kiosk's up/down tiles: `{url, instance}`. Scraped as job `service-health`; its cert series are dropped. An `https://` URL must answer over TLS; an `http://` one (inside the lab) is probed with the `http_2xx` module instead. `ServiceDown` fires when one fails for five minutes. |
 | `monitoring_blackbox_cctv_targets` | `[]` | One frame URL per camera (go2rtc's `/api/frame.jpeg?src=<stream>`), as `{url, instance}`. Scraped as job `cctv` with the `http_jpeg` module, which passes only on a JPEG; its cert series are dropped. |

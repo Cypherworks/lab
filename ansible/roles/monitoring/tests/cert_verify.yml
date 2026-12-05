@@ -1,0 +1,88 @@
+---
+# Checks the verifying https probe in the rendered configs. The cert-expiry
+# probe skips verification so an expired cert still reports its expiry, which
+# also hides a cert a browser refuses. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/cert_verify.yml
+- name: Verify the cert-verifying probe
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Point the role at a URL, skipping verification on the expiry probe
+      ansible.builtin.set_fact:
+        monitoring_blackbox_targets: ["https://site.example.test"]
+        monitoring_blackbox_tls_skip_verify: true
+
+    - name: Make a scratch dir
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .monitoring
+      register: _scratch
+
+    - name: Render and check, then clean up
+      block:
+        - name: Render with verification off
+          ansible.builtin.template:
+            src: "../templates/{{ item }}.j2"
+            dest: "{{ _scratch.path }}/off-{{ item }}"
+            mode: "0644"
+          loop: [blackbox.yml, scrape.yml, alert-rules.yml]
+
+        - name: Turn verification on
+          ansible.builtin.set_fact:
+            monitoring_blackbox_verify_certs: true
+
+        - name: Render with verification on
+          ansible.builtin.template:
+            src: "../templates/{{ item }}.j2"
+            dest: "{{ _scratch.path }}/on-{{ item }}"
+            mode: "0644"
+          loop: [blackbox.yml, scrape.yml, alert-rules.yml]
+
+        - name: Assert nothing verifies by default
+          vars:
+            _modules: "{{ (lookup('ansible.builtin.file', _scratch.path ~ '/off-blackbox.yml') | from_yaml).modules }}"
+            _scrape: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/off-scrape.yml') | from_yaml }}"
+            _rules: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/off-alert-rules.yml') }}"
+          ansible.builtin.assert:
+            that:
+              - "'https_2xx_verified' not in _modules"
+              - _scrape.scrape_configs | selectattr('job_name', 'eq', 'blackbox-https-verified') | list | length == 0
+              - "'CertUntrusted' not in _rules"
+
+        - name: Assert the module verifies while the expiry module still skips
+          vars:
+            _modules: "{{ (lookup('ansible.builtin.file', _scratch.path ~ '/on-blackbox.yml') | from_yaml).modules }}"
+          ansible.builtin.assert:
+            that:
+              - _modules.https_2xx_verified.prober == 'http'
+              - _modules.https_2xx_verified.http.fail_if_not_ssl
+              - "'tls_config' not in _modules.https_2xx_verified.http"
+              - _modules.https_2xx.http.tls_config.insecure_skip_verify
+            fail_msg: "{{ _modules | to_json }}"
+
+        - name: Assert the job probes each URL at its own pace and keeps no cert series
+          vars:
+            _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/on-scrape.yml') | from_yaml }}"
+            _job: "{{ _config.scrape_configs | selectattr('job_name', 'eq', 'blackbox-https-verified') | first }}"
+          ansible.builtin.assert:
+            that:
+              - _job.params.module == ['https_2xx_verified']
+              - _job.scrape_interval == monitoring_blackbox_verify_interval
+              - _job.static_configs[0].targets == ['https://site.example.test']
+              - _job.relabel_configs[1].target_label == 'instance'
+              - _job.metric_relabel_configs[0].regex == 'probe_ssl_.*'
+              - _job.metric_relabel_configs[0].action == 'drop'
+            fail_msg: "{{ _job | to_json }}"
+      always:
+        - name: Remove the scratch dir
+          ansible.builtin.file:
+            path: "{{ _scratch.path }}"
+            state: absent

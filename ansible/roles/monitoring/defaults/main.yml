@@ -59,6 +59,9 @@ monitoring_incidents_targets: []     # incident tracker /metrics, incidents open
 # blackbox_exporter https probes (cert expiry). Plain list of https URLs; the URL
 # becomes the `instance` label (blackbox standard pattern).
 monitoring_blackbox_targets: []      # e.g. ["https://grafana.example.com"]
+# Probe those URLs again, verified; trust changes rarely, so less often.
+monitoring_blackbox_verify_certs: false
+monitoring_blackbox_verify_interval: "5m"
 # Addresses pinged once per scrape, to count packet loss between scrapes of the
 # 6-hourly speedtest. Plain list; the address becomes the `instance` label.
 monitoring_blackbox_icmp_targets: []
