@@ -1,0 +1,130 @@
+---
+# Runs the rendered Caddyfile on real Caddy with two routes over the same
+# pair of upstreams, one of which refuses connections. Proves a route with
+# lb_try_duration answers every request from the live upstream, while the
+# same route without it hands some requests to the dead one, so the option
+# is what keeps a pool with a dead member serving before a health check
+# marks it down. Only the DNS-01 TLS line changes, as the stock image has no
+# route53 module. Needs Docker and internet for images. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/caddy/tests/lb_retry.yml
+- name: Verify a route retries past a dead upstream
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: caddy-retry-test
+    _dir: "{{ playbook_dir }}/.lb_retry"
+    _caddy_ip: 172.30.98.10
+    _client: 172.30.98.20
+    _requests: 8
+    caddy_domain: retry.test
+    caddy_acme_email: test@retry.test
+    caddy_l4_proxies: []
+    caddy_allowed_sources: []
+    caddy_authentik_upstreams: ["http://stub:9000"]
+    # Port 8081 on the stub has no listener, so it refuses every connection.
+    caddy_routes:
+      - name: retrying
+        host: retrying.retry.test
+        upstreams: ["http://stub:8080", "http://stub:8081"]
+        lb_try_duration: 5s
+      - name: single
+        host: single.retry.test
+        upstreams: ["http://stub:8080", "http://stub:8081"]
+    _stub: |
+      import http.server
+      class H(http.server.BaseHTTPRequestHandler):
+          def do_GET(self):
+              self.send_response(200)
+              self.end_headers()
+          def log_message(self, *args):
+              pass
+      http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f caddy-retry-caddy caddy-retry-stub 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Create the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Render the role's Caddyfile
+      ansible.builtin.template:
+        src: ../templates/Caddyfile.j2
+        dest: "{{ _dir }}/Caddyfile"
+        mode: "0644"
+
+    - name: Swap DNS-01 for an internal issuer
+      ansible.builtin.replace:
+        path: "{{ _dir }}/Caddyfile"
+        regexp: 'dns route53'
+        replace: 'issuer internal'
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create --subnet 172.30.98.0/24 {{ _net }}
+      changed_when: true
+
+    - name: Start the stub backend
+      ansible.builtin.command:
+        argv: [docker, run, -d, --name, caddy-retry-stub, --network, "{{ _net }}", --network-alias, stub,
+               python:3.13-alpine, python3, -c, "{{ _stub }}"]
+      changed_when: true
+
+    - name: Start Caddy
+      ansible.builtin.command: >-
+        docker run -d --name caddy-retry-caddy --network {{ _net }} --ip {{ _caddy_ip }}
+        -v {{ _dir }}/Caddyfile:/etc/caddy/Caddyfile:ro caddy:2
+      changed_when: true
+
+    - name: Wait for the Caddy listener
+      ansible.builtin.command: >-
+        docker run --rm --network {{ _net }} --ip {{ _client }} curlimages/curl:8.11.1
+        -sk -o /dev/null -w '%{http_code}' --resolve retrying.retry.test:443:{{ _caddy_ip }}
+        https://retrying.retry.test/
+      register: _up
+      until: _up.stdout == "200"
+      retries: 20
+      delay: 2
+      changed_when: false
+      failed_when: false
+
+    - name: Ask each route the same number of times
+      ansible.builtin.command: >-
+        docker run --rm --network {{ _net }} --ip {{ _client }} curlimages/curl:8.11.1
+        -sk -o /dev/null -w '%{http_code} ' --resolve {{ item }}.retry.test:443:{{ _caddy_ip }}
+        {% for _ in range(_requests) %}https://{{ item }}.retry.test/ {% endfor %}
+      loop: [retrying, single]
+      register: _answers
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the containers
+      ansible.builtin.shell: >-
+        docker rm -f caddy-retry-caddy caddy-retry-stub;
+        docker network rm {{ _net }}
+      changed_when: true
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert only the retrying route answers every request
+      vars:
+        _retrying: "{{ _answers.results[0].stdout.split() }}"
+        _single: "{{ _answers.results[1].stdout.split() }}"
+      ansible.builtin.assert:
+        that:
+          - _retrying | length == _requests
+          - _retrying | unique == ['200']
+          - _single | length == _requests
+          - "'502' in _single"
+        fail_msg: "retrying: {{ _retrying }}, without: {{ _single }}"

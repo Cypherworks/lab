@@ -2,7 +2,8 @@
 # Tests scripts/build-caddy.sh: usage errors, a real build whose binary is
 # linux/amd64 and carries the versions its release tag names, a checksum file
 # that verifies, refusal of a binary built from other code, a missing docker,
-# and a failed build reported with its log. Needs Docker, Go (to read the
+# a failed build reported with its log, and an arm64 build that only an
+# arm64 check accepts. Needs Docker, Go (to read the
 # binary's build info independently) and internet. From the repo root:
 #
 #   scripts/tests/test-build-caddy.sh
@@ -96,5 +97,24 @@ cp "$(go env GOROOT)/bin/gofmt" "$work/gofmt"
 run bash "$script" --verify "$work/gofmt"
 check "verify refuses another Go binary" test "$rc" -eq 1
 check "verify names a missing pin" says err "github.com/mholt/caddy-l4 $l4_v"
+
+run bash "$script" --arch riscv64 --out "$work/riscv"
+check "unsupported arch is a usage error" test "$rc" -eq 2
+check "unsupported arch is named" says err "unsupported --arch: riscv64"
+check "unsupported arch builds nothing" test ! -e "$work/riscv"
+
+run bash "$script" --arch arm64 --out "$work/arm64"
+check "arm64 build exits 0" test "$rc" -eq 0
+check "arm64 binary is linux arm64" \
+  grep -q 'ELF 64-bit.*aarch64' <(file "$work/arm64/caddy")
+check "arm64 binary has caddy-l4 $l4_v" grep -qxF "dep github.com/mholt/caddy-l4 $l4_v" \
+  <(go version -m "$work/arm64/caddy" 2>&1 | awk '{print $1, $2, $3}')
+
+run bash "$script" --arch arm64 --verify "$work/arm64/caddy"
+check "verify with the same arch accepts it" test "$rc" -eq 0
+
+run bash "$script" --verify "$work/arm64/caddy"
+check "verify for amd64 refuses an arm64 binary" test "$rc" -eq 1
+check "verify names the wrong arch" says err "build GOARCH=amd64"
 
 exit "$failed"
