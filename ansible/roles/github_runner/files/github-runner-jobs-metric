@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Managed by Ansible (github_runner role). Writes how many jobs a runner has
+# started for node_exporter, from the count its job-start hook keeps. Jobs
+# can write that count, so anything but a plain number is refused and the
+# last good metric stays. The role's timer runs it every minute.
+#
+#   github-runner-jobs-metric COUNT_FILE OUT_FILE RUNNER_NAME
+set -euo pipefail
+
+if [[ $# -ne 3 ]]; then
+  echo "usage: github-runner-jobs-metric COUNT_FILE OUT_FILE RUNNER_NAME" >&2
+  exit 2
+fi
+count_file=$1
+out=$2
+runner=$3
+
+if [[ ! $runner =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "runner name '$runner' isn't a plain name; nothing written" >&2
+  exit 2
+fi
+
+started=0
+if [[ -e $count_file || -L $count_file ]]; then
+  # A link or a pipe a job planted reads as no number.
+  if ! started=$(dd if="$count_file" iflag=nofollow,nonblock bs=64 count=1 status=none 2>/dev/null); then
+    echo "$count_file isn't a file this can read; kept the last metric" >&2
+    exit 1
+  fi
+fi
+if [[ ! $started =~ ^[0-9]{1,12}$ ]]; then
+  echo "count in $count_file isn't a plain number; kept the last metric" >&2
+  exit 1
+fi
+
+tmp=$(mktemp "$out.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+{
+  echo "# HELP github_runner_jobs_total Jobs this runner has started."
+  echo "# TYPE github_runner_jobs_total counter"
+  echo "github_runner_jobs_total{runner=\"$runner\"} $((10#$started))"
+} > "$tmp"
+chmod 0644 "$tmp"
+mv -- "$tmp" "$out"

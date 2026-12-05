@@ -1,0 +1,32 @@
+---
+# With the count off, its exporter, units and metric are removed.
+- name: Read whether the job count timer is installed
+  ansible.builtin.stat:
+    path: /etc/systemd/system/github-runner-jobs-metric.timer
+  register: _github_runner_jobs_timer
+
+- name: Stop the job count timer
+  become: true
+  ansible.builtin.systemd_service:
+    name: github-runner-jobs-metric.timer
+    enabled: false
+    state: stopped
+  when: _github_runner_jobs_timer.stat.exists
+
+- name: Remove the job count exporter and its metric
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/github-runner-jobs-metric.timer
+    - /etc/systemd/system/github-runner-jobs-metric.service
+    - /usr/local/sbin/github-runner-jobs-metric
+    - "{{ github_runner_textfile_dir }}/github_runner_jobs.prom"
+  register: _github_runner_jobs_removed
+
+- name: Forget the removed units
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: _github_runner_jobs_removed is changed

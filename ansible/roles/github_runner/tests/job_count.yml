@@ -1,0 +1,213 @@
+---
+# Boots systemd in a privileged container with its own dockerd and converges
+# the role as a runner that counts its jobs, without the Docker socket. Runs
+# the job-start hook twice, as the runner would before two jobs, and checks
+# the host's timer hands node_exporter a count of 2. A job runs in the
+# runner's container and can write the count, so the hook resets a count
+# that isn't a number, and the host refuses one, so a job can't put a
+# metric of its own into node_exporter's directory. Neither follows a link
+# a job plants there, nor waits on a planted pipe. A second run changes
+# nothing, and turning the count off removes the hook, the timer and the
+# metric. The runner image is the pause image with a dummy token, so nothing
+# registers with GitHub. Needs Docker, community.docker, and internet for the
+# images and Docker's apt repo. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/github_runner/tests/job_count.yml
+- name: Verify a runner that counts its jobs
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: github-runner-job-count-test
+    _hook: /opt/github-runner/hooks/job-started.sh
+    _jobs: /opt/github-runner/jobs
+    _count: /opt/github-runner/jobs/started
+    _metric: /var/lib/prometheus/node-exporter/github_runner_jobs.prom
+    # Drop the image's policy-rc.d: a host has none, and apt starts dockerd.
+    _boot: >-
+      rm -f /usr/sbin/policy-rc.d
+      && apt-get update -qq
+      && apt-get install -y -qq systemd systemd-sysv python3
+      && exec /lib/systemd/systemd
+    _converge: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/job_count_converge.yml
+    # The inner run resolves a relative roles path against its own playbook.
+    _converge_env:
+      ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+    _in_target: docker exec {{ _target }}
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Boot systemd on Ubuntu 24.04
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --privileged
+          - --cgroupns=host
+          - --volume=/sys/fs/cgroup:/sys/fs/cgroup:rw
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          # Inner overlays can't sit on the outer one (Docker 29: containerd).
+          - --tmpfs=/var/lib/docker
+          - --tmpfs=/var/lib/containerd
+          - ubuntu:24.04
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: "{{ _in_target }} systemctl is-system-running"
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge the runner
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_first
+      changed_when: true
+
+    - name: Read the runner container's mounts and environment
+      ansible.builtin.command: >-
+        {{ _in_target }} docker inspect
+        --format '{{ '{{' }} json .Mounts {{ '}}' }}|{{ '{{' }} json .Config.Env {{ '}}' }}'
+        {{ _target }}-ci
+      register: _inspect
+      changed_when: false
+
+    - name: Run the job-start hook twice, as the runner would before two jobs
+      ansible.builtin.shell: |
+        set -e
+        {{ _in_target }} {{ _hook }}
+        {{ _in_target }} {{ _hook }}
+        {{ _in_target }} systemctl start github-runner-jobs-metric.service
+        {{ _in_target }} cat {{ _metric }}
+        echo "timer: $({{ _in_target }} systemctl is-enabled github-runner-jobs-metric.timer)" \
+          "$({{ _in_target }} systemctl is-active github-runner-jobs-metric.timer)"
+      register: _two
+      changed_when: true
+
+    - name: Assert the hook is wired in and the host exports the count
+      vars:
+        _mounts: "{{ _inspect.stdout.split('|')[0] | from_json }}"
+        _env: "{{ _inspect.stdout.split('|')[1] | from_json }}"
+        _hook_mounts: "{{ _mounts | selectattr('Destination', 'equalto', _hook | dirname) | list }}"
+        _jobs_mounts: "{{ _mounts | selectattr('Destination', 'equalto', _jobs) | list }}"
+      ansible.builtin.assert:
+        that:
+          - ('ACTIONS_RUNNER_HOOK_JOB_STARTED=' ~ _hook) in _env
+          - _hook_mounts | length == 1
+          - not _hook_mounts[0].RW
+          - _jobs_mounts | length == 1
+          - _jobs_mounts[0].Source == _jobs
+          - _jobs_mounts[0].RW
+          - _mounts | selectattr('Destination', 'equalto', '/var/run/docker.sock') | list | length == 0
+          - _two.stdout is search('(?m)^# TYPE github_runner_jobs_total counter$')
+          - _two.stdout is search('(?m)^github_runner_jobs_total\{runner="' ~ _target ~ '-ci"\} 2$')
+          - "_two.stdout is search('(?m)^timer: enabled active$')"
+        fail_msg: >-
+          env={{ _env | select('match', 'ACTIONS_') | list }}
+          mounts={{ _mounts | map(attribute='Destination') | list }}
+          out={{ _two.stdout }} converge={{ _run_first.stdout[-600:] }}
+
+    - name: Write a count with a metric of its own, as a hostile job could
+      ansible.builtin.shell: |
+        set -e
+        {{ _in_target }} sh -c 'printf "5\nbackup_last_success_timestamp_seconds 9\n" > {{ _count }}'
+        if {{ _in_target }} systemctl start github-runner-jobs-metric.service; then echo "refused: no"; else echo "refused: yes"; fi
+        {{ _in_target }} cat {{ _metric }}
+        {{ _in_target }} {{ _hook }}
+        {{ _in_target }} systemctl start github-runner-jobs-metric.service
+        {{ _in_target }} cat {{ _metric }}
+      register: _hostile
+      changed_when: true
+
+    - name: Assert the host refuses it and the next job starts the count again
+      ansible.builtin.assert:
+        that:
+          - "_hostile.stdout is search('(?m)^refused: yes$')"
+          - _hostile.stdout is not search('backup_last_success')
+          - _hostile.stdout is search('(?m)^github_runner_jobs_total\{runner="' ~ _target ~ '-ci"\} 1$')
+        fail_msg: "{{ _hostile.stdout }}"
+
+    - name: Point the count at a root-only number, then make it a pipe
+      ansible.builtin.shell: |
+        set -e
+        {{ _in_target }} sh -c 'umask 077 && echo 424242 > /etc/runner-test-secret'
+        {{ _in_target }} ln -sfn /etc/runner-test-secret {{ _count }}
+        if {{ _in_target }} timeout 30 systemctl start github-runner-jobs-metric.service; then echo "link refused: no"; else echo "link refused: yes"; fi
+        {{ _in_target }} cat {{ _metric }}
+        {{ _in_target }} rm -f {{ _count }}
+        {{ _in_target }} mkfifo {{ _count }} {{ _count }}.tmp
+        rc=0; {{ _in_target }} timeout 60 systemctl start github-runner-jobs-metric.service || rc=$?
+        echo "pipe exporter rc: $rc"
+        rc=0; {{ _in_target }} timeout 30 {{ _hook }} || rc=$?
+        echo "pipe hook rc: $rc"
+        {{ _in_target }} timeout 60 systemctl start github-runner-jobs-metric.service || echo "final export failed"
+        {{ _in_target }} cat {{ _metric }}
+      register: _planted
+      changed_when: true
+
+    - name: Assert neither the host nor the next job follows the link or waits on the pipe
+      ansible.builtin.assert:
+        that:
+          - "_planted.stdout is search('(?m)^link refused: yes$')"
+          - _planted.stdout is not search('424242')
+          - "_planted.stdout is search('(?m)^pipe exporter rc: [1-9]')"
+          - "_planted.stdout is not search('(?m)^pipe exporter rc: 124$')"
+          - "_planted.stdout is search('(?m)^pipe hook rc: 0$')"
+          - _planted.stdout is search('(?m)^github_runner_jobs_total\{runner="' ~ _target ~ '-ci"\} 1$')
+        fail_msg: "{{ _planted.stdout }}"
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_again
+      changed_when: false
+
+    - name: Converge with the count off
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"github_runner_job_count": false}'
+      environment: "{{ _converge_env }}"
+      register: _run_off
+      changed_when: true
+
+    - name: Read what turning the count off left
+      ansible.builtin.shell: |
+        echo "units: $({{ _in_target }} ls /etc/systemd/system | grep -c github-runner-jobs-metric)"
+        echo "metric: $({{ _in_target }} sh -c 'test -e {{ _metric }} && echo yes || echo no')"
+        echo "hook: $({{ _in_target }} sh -c 'test -e {{ _hook }} && echo yes || echo no')"
+        {{ _in_target }} docker inspect --format '{{ '{{' }} json .Config.Env {{ '}}' }}' {{ _target }}-ci
+      register: _off
+      changed_when: false
+
+    - name: Assert a second run changes nothing and turning it off removes it all
+      ansible.builtin.assert:
+        that:
+          - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _run_off.rc == 0
+          - "_off.stdout is search('(?m)^units: 0$')"
+          - "_off.stdout is search('(?m)^metric: no$')"
+          - "_off.stdout is search('(?m)^hook: no$')"
+          - _off.stdout is not search('ACTIONS_RUNNER_HOOK_JOB_STARTED')
+        fail_msg: >-
+          again={{ _run_again.stdout[-400:] }}
+          off={{ _off.stdout }} run_off={{ _run_off.stdout[-600:] }}
+
+    - name: Remove the test host
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: true
