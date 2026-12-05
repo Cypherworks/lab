@@ -1,24 +1,52 @@
 #!/usr/bin/env bash
-# Managed by Ansible (github_runner role). Writes how many jobs a runner has
-# started for node_exporter, from the count its job-start hook keeps. Jobs
-# can write that count, so anything but a plain number is refused and the
-# last good metric stays. The role's timer runs it every minute.
+# Managed by Ansible (github_runner role). Writes what a runner is doing
+# (offline, idle or busy, from its listener and worker processes) and how
+# many jobs it has started, from the count its job-start hook keeps, for
+# node_exporter. Jobs can write that count, so anything but a plain number is
+# refused and the last good count stays. The role's timer runs it every 15
+# seconds, and it assumes one runner on the host.
 #
-#   github-runner-jobs-metric COUNT_FILE OUT_FILE RUNNER_NAME
+#   github-runner-jobs-metric COUNT_FILE OUT_FILE RUNNER_NAME STATE_FILE
 set -euo pipefail
 
-if [[ $# -ne 3 ]]; then
-  echo "usage: github-runner-jobs-metric COUNT_FILE OUT_FILE RUNNER_NAME" >&2
+if [[ $# -ne 4 ]]; then
+  echo "usage: github-runner-jobs-metric COUNT_FILE OUT_FILE RUNNER_NAME STATE_FILE" >&2
   exit 2
 fi
 count_file=$1
 out=$2
 runner=$3
+state_out=$4
 
 if [[ ! $runner =~ ^[A-Za-z0-9._-]+$ ]]; then
   echo "runner name '$runner' isn't a plain name; nothing written" >&2
   exit 2
 fi
+
+tmp=
+trap '[[ -z $tmp ]] || rm -f -- "$tmp"' EXIT
+# Writes stdin to $1 whole, so node_exporter never reads half a file.
+publish() {
+  tmp=$(mktemp "$1.XXXXXX")
+  cat > "$tmp"
+  chmod 0644 "$tmp"
+  mv -- "$tmp" "$1"
+  tmp=
+}
+
+state=offline
+if pgrep -x Runner.Worker >/dev/null; then
+  state=busy
+elif pgrep -x Runner.Listener >/dev/null; then
+  state=idle
+fi
+{
+  echo "# HELP github_runner_state What the runner is doing: offline, idle or busy."
+  echo "# TYPE github_runner_state gauge"
+  for s in offline idle busy; do
+    echo "github_runner_state{runner=\"$runner\",state=\"$s\"} $([[ $s == "$state" ]] && echo 1 || echo 0)"
+  done
+} | publish "$state_out"
 
 started=0
 if [[ -e $count_file || -L $count_file ]]; then
@@ -33,12 +61,8 @@ if [[ ! $started =~ ^[0-9]{1,12}$ ]]; then
   exit 1
 fi
 
-tmp=$(mktemp "$out.XXXXXX")
-trap 'rm -f -- "$tmp"' EXIT
 {
   echo "# HELP github_runner_jobs_total Jobs this runner has started."
   echo "# TYPE github_runner_jobs_total counter"
   echo "github_runner_jobs_total{runner=\"$runner\"} $((10#$started))"
-} > "$tmp"
-chmod 0644 "$tmp"
-mv -- "$tmp" "$out"
+} | publish "$out"

@@ -23,6 +23,7 @@
     - /etc/systemd/system/github-runner-jobs-metric.service
     - /usr/local/sbin/github-runner-jobs-metric
     - "{{ github_runner_textfile_dir }}/github_runner_jobs.prom"
+    - "{{ github_runner_textfile_dir }}/github_runner_state.prom"
   register: _github_runner_jobs_removed
 
 - name: Forget the removed units

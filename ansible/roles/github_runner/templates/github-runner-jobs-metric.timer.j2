@@ -1,10 +1,10 @@
 {# Managed by Ansible (github_runner role). #}
 [Unit]
-Description=Write the runner's job count for node_exporter on a timer
+Description=Write the runner's state and job count for node_exporter on a timer
 
 [Timer]
 OnBootSec=1min
-OnUnitActiveSec=1min
+OnUnitActiveSec=15s
 AccuracySec=5s
 
 [Install]

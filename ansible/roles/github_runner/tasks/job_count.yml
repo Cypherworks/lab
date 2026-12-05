@@ -1,6 +1,7 @@
 ---
 # The job-start hook counts each job in a file the runner can write; a
-# root timer on the host checks that count and writes it for node_exporter.
+# root timer on the host checks that count and writes it for node_exporter,
+# with what the runner is doing.
 - name: Ensure the job count and textfile directories exist
   become: true
   ansible.builtin.file:
@@ -10,6 +11,12 @@
   loop:
     - "{{ github_runner_data_dir }}/jobs"
     - "{{ github_runner_textfile_dir }}"
+
+- name: Install pgrep, which tells the exporter what the runner is doing
+  become: true
+  ansible.builtin.package:
+    name: procps
+    state: present
 
 - name: Install the job count exporter
   become: true
