@@ -19,7 +19,8 @@ The one exception is `github_runner_mount_docker_socket` (see below).
    into the runner at its host path, so a job's `docker run -v "$PWD:..."`
    (resolved by the host's daemon when the socket is mounted) sees the checkout.
 3. Renders the job-start hook when the cleanup or the job count is on, and
-   installs the job count's exporter and timer when the count is on.
+   installs the job count's exporter and timer, which also report what the
+   runner is doing, when the count is on.
 4. Renders `compose.yaml` (mode `0600`, it holds the PAT) from the image and
    registration settings.
 5. Brings the stack up with `docker_compose_v2` (idempotent).
@@ -49,7 +50,7 @@ Docker Engine and Compose come from the `docker` role (`meta/main.yml` dependenc
 | `github_runner_security_opt` | `[]` | Extra container `security_opt` entries; empty keeps the default seccomp profile. |
 | `github_runner_mount_docker_socket` | `false` | Bind-mount the host's `/var/run/docker.sock` into the runner so jobs can drive Docker (Molecule's docker driver). Read the section below first. |
 | `github_runner_job_started_cleanup` | `false` | Before each job, remove what earlier jobs left on the host's daemon. Needs the socket mount. See below. |
-| `github_runner_job_count` | `false` | Count the jobs this runner starts as `github_runner_jobs_total{runner}` for node_exporter. See below. |
+| `github_runner_job_count` | `false` | Count the jobs this runner starts as `github_runner_jobs_total{runner}`, and report `github_runner_state{runner,state}`, for node_exporter. See below. |
 | `github_runner_textfile_dir` | `/var/lib/prometheus/node-exporter` | node_exporter's textfile directory, where the count is written. |
 
 `github_runner_docker_cli` has no default: it is unset in the role and falls back to
@@ -104,7 +105,7 @@ An ephemeral runner leaves no record of the jobs it ran.
 `github_runner_job_count: true` has the job-start hook add one to
 `<data_dir>/jobs/started` before each job; that directory is the only one the
 runner can write outside its work dir. A root timer on the host reads the
-count every minute and writes `github_runner_jobs_total{runner}` into
+count every 15 seconds and writes `github_runner_jobs_total{runner}` into
 `github_runner_textfile_dir` for node_exporter. Jobs run in the runner's
 container, so a job can rewrite the count: the hook starts again from zero on
 anything but a plain number, and the timer refuses it and keeps the last
@@ -118,6 +119,18 @@ metric would matter. A count the hook can't write is reported but doesn't
 fail the job. Turning it off removes the exporter, its units and its metric,
 and leaves the count file. The hook runs as the runner's user, root in the
 myoung34 image by default, which can write the root-owned count directory.
+
+On the same timer it writes `github_runner_state{runner,state}`, one-hot
+over `offline`, `idle` and `busy`, the way GitHub shows a runner: busy while
+a `Runner.Worker` process runs a job, idle while only `Runner.Listener`
+waits for one, and offline with neither, which an ephemeral runner is for a
+few seconds while it registers again after each job. It reads the host's
+process names with `pgrep -x`, so it assumes one runner on the host, and a
+job can fake its own runner's state the same way it can its count. The state
+is written before the count is read, so a count the timer refuses doesn't
+stop it. The unit logs at `warning` with `LogLevelMax=notice`, so a refused
+count still reaches the journal but a run every 15 seconds leaves nothing
+there.
 
 ## Prerequisites
 
@@ -147,6 +160,9 @@ as a runner that counts its jobs. It runs the hook twice and checks the timer
 exports a count of 2, that a count carrying a metric of its own is refused
 and the next job starts again from 1, that neither the timer nor the hook
 follows a link to a root-only file or waits on a planted pipe, idempotence,
-and that turning the count off removes the hook, the timer and the metric.
+that the timer runs every 15 seconds and reports the runner offline, then
+idle and busy as a stand-in listener and worker start, that a successful run
+leaves nothing in the journal while a refused count does, and that turning
+the count off removes the hook, the timer and both metrics.
 The test runs the hook on the host's GNU coreutils; the myoung34 image ships
 uutils coreutils, whose `dd` and `mktemp` behave the same for this.
