@@ -5,7 +5,8 @@
 # the host's timer hands node_exporter a count of 2. A job runs in the
 # runner's container and can write the count, so the hook resets a count
 # that isn't a number, and the host refuses one, so a job can't put a
-# metric of its own into node_exporter's directory. A second run changes
+# metric of its own into node_exporter's directory. Neither follows a link
+# a job plants there, nor waits on a planted pipe. A second run changes
 # nothing, and turning the count off removes the hook, the timer and the
 # metric. The runner image is the pause image with a dummy token, so nothing
 # registers with GitHub. Needs Docker, community.docker, and internet for the
@@ -142,6 +143,35 @@
           - _hostile.stdout is not search('backup_last_success')
           - _hostile.stdout is search('(?m)^github_runner_jobs_total\{runner="' ~ _target ~ '-ci"\} 1$')
         fail_msg: "{{ _hostile.stdout }}"
+
+    - name: Point the count at a root-only number, then make it a pipe
+      ansible.builtin.shell: |
+        set -e
+        {{ _in_target }} sh -c 'umask 077 && echo 424242 > /etc/runner-test-secret'
+        {{ _in_target }} ln -sfn /etc/runner-test-secret {{ _count }}
+        if {{ _in_target }} timeout 30 systemctl start github-runner-jobs-metric.service; then echo "link refused: no"; else echo "link refused: yes"; fi
+        {{ _in_target }} cat {{ _metric }}
+        {{ _in_target }} rm -f {{ _count }}
+        {{ _in_target }} mkfifo {{ _count }} {{ _count }}.tmp
+        rc=0; {{ _in_target }} timeout 60 systemctl start github-runner-jobs-metric.service || rc=$?
+        echo "pipe exporter rc: $rc"
+        rc=0; {{ _in_target }} timeout 30 {{ _hook }} || rc=$?
+        echo "pipe hook rc: $rc"
+        {{ _in_target }} timeout 60 systemctl start github-runner-jobs-metric.service || echo "final export failed"
+        {{ _in_target }} cat {{ _metric }}
+      register: _planted
+      changed_when: true
+
+    - name: Assert neither the host nor the next job follows the link or waits on the pipe
+      ansible.builtin.assert:
+        that:
+          - "_planted.stdout is search('(?m)^link refused: yes$')"
+          - _planted.stdout is not search('424242')
+          - "_planted.stdout is search('(?m)^pipe exporter rc: [1-9]')"
+          - "_planted.stdout is not search('(?m)^pipe exporter rc: 124$')"
+          - "_planted.stdout is search('(?m)^pipe hook rc: 0$')"
+          - _planted.stdout is search('(?m)^github_runner_jobs_total\{runner="' ~ _target ~ '-ci"\} 1$')
+        fail_msg: "{{ _planted.stdout }}"
 
     - name: Converge again with nothing changed
       ansible.builtin.command: "{{ _converge }}"

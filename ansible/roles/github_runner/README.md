@@ -108,7 +108,11 @@ count every minute and writes `github_runner_jobs_total{runner}` into
 `github_runner_textfile_dir` for node_exporter. Jobs run in the runner's
 container, so a job can rewrite the count: the hook starts again from zero on
 anything but a plain number, and the timer refuses it and keeps the last
-metric, so the worst a job can do is make its own runner's count wrong. It
+metric, so the worst a job can do is make its own runner's count wrong. Both
+read it with `dd iflag=nofollow,nonblock`, so a link a job plants there (to a
+root-only file on the host, say) is refused rather than followed, and a pipe
+reads as empty rather than hanging the timer or the next job. The hook writes
+through `mktemp`, so a pipe planted beside the count can't hang it either. It
 never writes to node_exporter's directory, where a forged backup or apt
 metric would matter. A count the hook can't write is reported but doesn't
 fail the job. Turning it off removes the exporter, its units and its metric,
@@ -141,5 +145,8 @@ it.
 `tests/job_count.yml` converges the role the same way, without the socket,
 as a runner that counts its jobs. It runs the hook twice and checks the timer
 exports a count of 2, that a count carrying a metric of its own is refused
-and the next job starts again from 1, idempotence, and that turning the count
-off removes the hook, the timer and the metric.
+and the next job starts again from 1, that neither the timer nor the hook
+follows a link to a root-only file or waits on a planted pipe, idempotence,
+and that turning the count off removes the hook, the timer and the metric.
+The test runs the hook on the host's GNU coreutils; the myoung34 image ships
+uutils coreutils, whose `dd` and `mktemp` behave the same for this.

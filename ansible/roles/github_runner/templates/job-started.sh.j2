@@ -11,9 +11,10 @@ set -euo pipefail
 {% if github_runner_job_count %}
 
 count={{ (github_runner_data_dir ~ '/jobs/started') | quote }}
-started=$(head -c 64 -- "$count" 2>/dev/null || true)
+# A link or a pipe a job planted reads as no number, so the count restarts.
+started=$(dd if="$count" iflag=nofollow,nonblock bs=64 count=1 status=none 2>/dev/null || true)
 [[ $started =~ ^[0-9]{1,12}$ ]] || started=0
-if ! { echo "$((10#$started + 1))" > "$count.tmp" && mv -- "$count.tmp" "$count"; }; then
+if ! { tmp=$(mktemp "$count.XXXXXX") && echo "$((10#$started + 1))" > "$tmp" && mv -- "$tmp" "$count"; }; then
   echo "Could not count this job in $count" >&2
 fi
 {% endif %}

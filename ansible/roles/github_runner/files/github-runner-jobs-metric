@@ -21,8 +21,12 @@ if [[ ! $runner =~ ^[A-Za-z0-9._-]+$ ]]; then
 fi
 
 started=0
-if [[ -e $count_file ]]; then
-  started=$(head -c 64 -- "$count_file")
+if [[ -e $count_file || -L $count_file ]]; then
+  # A link or a pipe a job planted reads as no number.
+  if ! started=$(dd if="$count_file" iflag=nofollow,nonblock bs=64 count=1 status=none 2>/dev/null); then
+    echo "$count_file isn't a file this can read; kept the last metric" >&2
+    exit 1
+  fi
 fi
 if [[ ! $started =~ ^[0-9]{1,12}$ ]]; then
   echo "count in $count_file isn't a plain number; kept the last metric" >&2

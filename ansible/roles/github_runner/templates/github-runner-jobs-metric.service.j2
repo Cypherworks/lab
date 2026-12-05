@@ -4,6 +4,7 @@ Description=Write the runner's job count for node_exporter
 
 [Service]
 Type=oneshot
+TimeoutStartSec=30
 ExecStart=/usr/local/sbin/github-runner-jobs-metric {{ github_runner_data_dir }}/jobs/started {{ github_runner_textfile_dir }}/github_runner_jobs.prom {{ github_runner_name }}
 CapabilityBoundingSet=
 NoNewPrivileges=true
