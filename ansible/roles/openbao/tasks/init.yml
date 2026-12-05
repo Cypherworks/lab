@@ -49,6 +49,54 @@
          | map(attribute='stdout') | select('match', '[{]') | map('from_json')
          | selectattr('initialized') | list | length > 0 }}
 
+# No verified peer: SSM decides, failing closed unless the param is absent.
+- name: Refuse to start a cluster while SSM shows one may exist
+  when:
+    - not openbao_initialized
+    - inventory_hostname == openbao_init_host
+    - not openbao_peer_cluster_exists
+  block:
+    # The provisioner param exists once any cluster here was initialised.
+    - name: Ask SSM whether a cluster was initialised before
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ssm
+          - get-parameter
+          - --name
+          - "{{ openbao_ssm_provisioner_param }}"
+          - --query
+          - Parameter.Name
+          - --output
+          - text
+      register: openbao_ssm_cluster_marker
+      changed_when: false
+      failed_when: false
+
+    - name: Fail unless SSM answered
+      ansible.builtin.assert:
+        that: >-
+          openbao_ssm_cluster_marker.rc == 0
+          or 'ParameterNotFound' in openbao_ssm_cluster_marker.stderr
+        fail_msg: >-
+          {{ inventory_hostname }} could not tell from SSM whether a cluster
+          was initialised before, so it starts none:
+          {{ openbao_ssm_cluster_marker.stderr | trim }}
+
+    - name: Fail if SSM shows a cluster that no peer verified as serving
+      ansible.builtin.assert:
+        that: >-
+          openbao_ssm_cluster_marker.rc != 0
+          or openbao_restore_snapshot | length > 0
+          or openbao_replace_lost_cluster | bool
+        fail_msg: >-
+          {{ inventory_hostname }}: SSM shows a cluster was initialised before
+          ({{ openbao_ssm_provisioner_param }}), but no raft peer verified as
+          serving it. Bring a peer back, restore a snapshot with
+          openbao_restore_snapshot, or, if that cluster is gone for good, pass
+          -e openbao_replace_lost_cluster=true for one run.
+
 # A rebuilt init host joins a live cluster instead of starting a second one.
 - name: Record whether this run initialises a fresh cluster
   ansible.builtin.set_fact:

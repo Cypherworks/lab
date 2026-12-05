@@ -12,6 +12,9 @@
 # anything. A host trusting the wrong CA never joins and fails the run
 # saying so. With two members down, the survivor has no leader to join, yet
 # an init host still finds it initialised and starts no cluster of its own.
+# With every member down, the SSM provisioner parameter shows a cluster
+# existed, so the init host refuses, and it refuses too when SSM can't be
+# read. Only openbao_replace_lost_cluster lets it start a new cluster.
 # Needs Docker, the
 # community.docker collection, and internet for images, debs and pip. From
 # ansible/:
@@ -445,6 +448,102 @@
           - not (_stranger_init_status.stdout | from_json).initialized
           - _init_refusal is search('openbao-join-stranger did not join the raft cluster')
           - _recovery_after_stranger.stdout == _recovery_before_stranger.stdout
+
+    - name: Stop the last member, so no peer answers at all
+      delegate_to: openbao-join-3
+      ansible.builtin.systemd_service:
+        name: openbao
+        state: stopped
+
+    - name: Ask it to start a cluster while SSM shows one exists
+      block:
+        - name: Converge as an init host with every peer down
+          ansible.builtin.include_role:
+            name: openbao
+          vars:
+            openbao_init_host: "{{ inventory_hostname }}"
+            openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+
+        - name: The init should have been refused
+          ansible.builtin.set_fact:
+            _gate_refusal: ""
+      rescue:
+        - name: Keep the refusal
+          ansible.builtin.set_fact:
+            _gate_refusal: "{{ ansible_failed_result.msg }}"
+
+    - name: Ask it to start a cluster when SSM can't be read
+      block:
+        - name: Converge as an init host with SSM unreachable
+          ansible.builtin.include_role:
+            name: openbao
+          vars:
+            openbao_init_host: "{{ inventory_hostname }}"
+            openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+            openbao_aws_cli_env: "{{ hostvars[inventory_hostname].openbao_aws_cli_env | combine({'AWS_ENDPOINT_URL': 'http://127.0.0.1:9'}) }}"
+
+        - name: The init should have been refused
+          ansible.builtin.set_fact:
+            _ssm_refusal: ""
+      rescue:
+        - name: Keep the refusal
+          ansible.builtin.set_fact:
+            _ssm_refusal: "{{ ansible_failed_result.msg }}"
+
+    - name: Read the stranger's status after both refusals
+      environment:
+        BAO_ADDR: "https://{{ inventory_hostname }}:8200"
+        BAO_SKIP_VERIFY: "true"
+      ansible.builtin.command: bao status -format=json
+      register: _stranger_gate_status
+      changed_when: false
+      failed_when: _stranger_gate_status.rc not in [0, 2]
+
+    - name: Read the recovery keys' version after both refusals
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_after_gate
+      changed_when: false
+
+    - name: Assert both refusals left the stranger and the recovery keys alone
+      ansible.builtin.assert:
+        that:
+          - not (_stranger_gate_status.stdout | from_json).initialized
+          - _gate_refusal is search('SSM shows a cluster was initialised before')
+          - _ssm_refusal is search('could not tell from SSM whether a cluster was initialised before')
+          - _recovery_after_gate.stdout == _recovery_before_stranger.stdout
+
+    - name: Start a new cluster because the operator says the old one is gone
+      ansible.builtin.include_role:
+        name: openbao
+      vars:
+        openbao_init_host: "{{ inventory_hostname }}"
+        openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+        openbao_replace_lost_cluster: true
+
+    - name: Read the stranger's status after the replacement
+      environment:
+        BAO_ADDR: "https://{{ inventory_hostname }}:8200"
+        BAO_SKIP_VERIFY: "true"
+      ansible.builtin.command: bao status -format=json
+      register: _stranger_replaced_status
+      changed_when: false
+
+    - name: Read the recovery keys' version after the replacement
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_after_replace
+      changed_when: false
+
+    - name: Assert the override started a cluster and stored its keys
+      ansible.builtin.assert:
+        that:
+          - (_stranger_replaced_status.stdout | from_json).initialized
+          - _recovery_after_replace.stdout | int > _recovery_before_stranger.stdout | int
 
 - name: Remove the containers
   hosts: localhost
