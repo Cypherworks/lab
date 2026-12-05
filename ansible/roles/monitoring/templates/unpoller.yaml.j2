@@ -1,0 +1,29 @@
+{# Managed by the monitoring role. unpoller reads the UniFi controller's API and
+   serves it as metrics on :9130 inside the stack. The password is a docker
+   secret, read through UP_UNIFI_DEFAULT_PASS_FILE, never written here. Quiet
+   still logs errors. #}
+poller:
+  debug: false
+  quiet: true
+
+prometheus:
+  disable: false
+  http_listen: "0.0.0.0:9130"
+
+influxdb:
+  disable: true
+
+unifi:
+  dynamic: false
+  defaults:
+    url: {{ monitoring_unpoller_url | to_json }}
+    user: {{ monitoring_unpoller_user | to_json }}
+    sites:
+      - all
+    verify_ssl: {{ monitoring_unpoller_verify_ssl | bool | to_json }}
+    save_sites: true
+    save_dpi: false
+    save_ids: false
+    save_events: false
+    save_alarms: false
+    save_anomalies: false

@@ -154,6 +154,20 @@ services:
       SNMP_V3_PRIV_PASSWORD: "${SNMP_V3_PRIV_PASSWORD}"
     volumes:
       - {{ monitoring_config_dir }}/snmp.yml:/etc/snmp_exporter/snmp.yml:ro
+{% if monitoring_unpoller_url %}
+
+  # UniFi controller API on :9130, never published: client data passes it.
+  unpoller:
+    image: {{ monitoring_unpoller_image }}
+    restart: unless-stopped
+    command: ["--config", "/etc/unpoller/up.yaml"]
+    environment:
+      UP_UNIFI_DEFAULT_PASS_FILE: /run/secrets/unpoller_password
+    secrets:
+      - unpoller_password
+    volumes:
+      - {{ monitoring_config_dir }}/unpoller.yaml:/etc/unpoller/up.yaml:ro
+{% endif %}
 
   # RTSP→MSE/WebRTC/HLS restream for the CCTV strip. The camera RTSP URLs carry
   # access tokens, so they come from the container env (./.env) and go2rtc expands
@@ -252,10 +266,14 @@ volumes:
   amdata:
   grafanadata:
   victorialogsdata:
-{% if monitoring_hass_token or monitoring_incus_metrics_targets %}
+{% if monitoring_hass_token or monitoring_incus_metrics_targets or monitoring_unpoller_url %}
 
-# File-based docker secrets — 0600 on the host, mounted read-only into vmsingle.
+# File-based docker secrets, 0600 on the host, mounted read-only where used.
 secrets:
+{% if monitoring_unpoller_url %}
+  unpoller_password:
+    file: {{ monitoring_config_dir }}/unpoller_password
+{% endif %}
 {% if monitoring_hass_token %}
   hass_token:
     file: {{ monitoring_config_dir }}/hass_token

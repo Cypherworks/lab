@@ -20,6 +20,7 @@ monitoring_grafana_image: "grafana/grafana:13.3.0"
 monitoring_redis_exporter_image: "oliver006/redis_exporter:v1.62.0"
 monitoring_blackbox_image: "prom/blackbox-exporter:v0.25.0"
 monitoring_snmp_exporter_image: "prom/snmp-exporter:v0.26.0"
+monitoring_unpoller_image: "ghcr.io/unpoller/unpoller:v5.12.0"
 monitoring_go2rtc_image: "alexxit/go2rtc:1.9.14"
 monitoring_victorialogs_image: "victoriametrics/victoria-logs:v1.51.0"
 
@@ -83,6 +84,14 @@ monitoring_blackbox_dns_query: ""
 
 # snmp_exporter targets — the Synology NAS over SNMPv3. {target: "ip:161", instance}.
 monitoring_snmp_targets: []
+
+# unpoller, the UniFi controller's API as job unifi; empty url leaves it out.
+monitoring_unpoller_url: ""                  # https://unifi.example.com
+monitoring_unpoller_user: ""                 # a local View Only admin
+monitoring_unpoller_password: ""             # SOPS
+monitoring_unpoller_verify_ssl: true
+# Client series name each client by name, MAC and IP; false drops them.
+monitoring_unpoller_client_metrics: false
 
 # Incus cluster metrics (/1.0/metrics) over mTLS — per-instance CPU/mem/disk/net/
 # state. {target: "member-ip:8444", instance: member}. Empty omits the job. The

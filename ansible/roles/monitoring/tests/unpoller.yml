@@ -1,0 +1,227 @@
+---
+# Runs the role's unpoller tasks on a throwaway Debian 13 container, then the
+# real unpoller image on what they wrote, started with the command the
+# rendered compose gives it, against a controller address that refuses. Checks
+# the config holds no password and the password file is root-only, unpoller
+# loads both and tries the configured controller, a second run changes
+# nothing, turning it off removes the files, and a missing login fails the
+# run. Also renders the compose and scrape config with it off, on, and on with
+# client series kept. Needs Docker, and internet for the images and apt. From
+# ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/unpoller.yml
+- name: Verify unpoller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _host: monitoring-unpoller-host
+    _poller: monitoring-unpoller-poller
+    _dir: "{{ playbook_dir }}/.unpoller"
+    _config: /opt/monitoring/config
+    _converge: >-
+      ansible-playbook -i {{ _host }}, -c community.docker.docker
+      {{ playbook_dir }}/unpoller_converge.yml -e @{{ _dir }}
+    _on:
+      monitoring_unpoller_url: https://127.0.0.1:9
+      monitoring_unpoller_user: poller-test-only
+      monitoring_unpoller_password: 'pass"word-test-only'
+    _off:
+      monitoring_unpoller_url: ""
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: docker rm -f {{ _host }} {{ _poller }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Create the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}/written"
+        state: directory
+        mode: "0755"
+
+    - name: Write the test settings
+      ansible.builtin.copy:
+        content: "{{ item.content | to_json }}"
+        dest: "{{ _dir }}/{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - {content: "{{ _on }}", dest: on.json}
+        - {content: "{{ _off }}", dest: off.json}
+      loop_control:
+        label: "{{ item.dest }}"
+
+    - name: Start a Debian 13 host
+      ansible.builtin.command: docker run -d --name {{ _host }} debian:13 sleep infinity
+      changed_when: true
+
+    - name: Give it Python for Ansible
+      ansible.builtin.command: >-
+        docker exec {{ _host }} sh -c
+        'apt-get update -qq && apt-get install -y -qq python3 >/dev/null'
+      changed_when: true
+
+    - name: Converge with unpoller on
+      ansible.builtin.command: "{{ _converge }}/on.json"
+      register: _run_on
+      changed_when: true
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command: "{{ _converge }}/on.json"
+      register: _run_again
+      changed_when: false
+
+    - name: Converge with a login the role must refuse
+      ansible.builtin.command: "{{ _converge }}/on.json -e '{{ item | to_json }}'"
+      loop:
+        - {monitoring_unpoller_user: ""}
+        - {monitoring_unpoller_password: ""}
+      register: _run_refused
+      changed_when: false
+      failed_when: false
+
+    - name: Read how unpoller's files are kept
+      ansible.builtin.command: >-
+        docker exec {{ _host }} stat -c '%n %u %g %a'
+        {{ _config }}/unpoller.yaml {{ _config }}/unpoller_password
+      register: _modes
+      changed_when: false
+
+    - name: Copy out what the run wrote
+      ansible.builtin.shell: >-
+        docker cp {{ _host }}:{{ _config }}/{{ item }} {{ _dir }}/written/{{ item }}
+        && chmod 0644 {{ _dir }}/written/{{ item }}
+      loop: [unpoller.yaml, unpoller_password]
+      changed_when: true
+
+    - name: Read what the run wrote
+      ansible.builtin.set_fact:
+        _written_config: "{{ lookup('ansible.builtin.file', _dir ~ '/written/unpoller.yaml') }}"
+        _written_password: "{{ lookup('ansible.builtin.file', _dir ~ '/written/unpoller_password') }}"
+
+    - name: Converge with unpoller off
+      ansible.builtin.command: "{{ _converge }}/off.json"
+      register: _run_off
+      changed_when: true
+
+    - name: Read whether unpoller's files are gone
+      ansible.builtin.command: >-
+        docker exec {{ _host }} sh -c
+        'ls {{ _config }}/unpoller.yaml {{ _config }}/unpoller_password 2>/dev/null; true'
+      register: _left
+      changed_when: false
+
+    - name: Render the compose and scrape config off, on, and keeping client series
+      ansible.builtin.set_fact:
+        _compose_off: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2') | from_yaml }}"
+        _compose_on: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_on) | from_yaml }}"
+        _scrape_off: "{{ lookup('ansible.builtin.template', '../templates/scrape.yml.j2') | from_yaml }}"
+        _scrape_on: "{{ lookup('ansible.builtin.template', '../templates/scrape.yml.j2', template_vars=_on) | from_yaml }}"
+        _scrape_clients: >-
+          {{ lookup('ansible.builtin.template', '../templates/scrape.yml.j2',
+                    template_vars=_on | combine({'monitoring_unpoller_client_metrics': true})) | from_yaml }}
+
+    - name: Start unpoller on what the run wrote, as the compose has it
+      vars:
+        _service: "{{ _compose_on.services.unpoller }}"
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'run', '-d', '--name', _poller,
+                  '-e', 'UP_UNIFI_DEFAULT_PASS_FILE=' ~ _service.environment.UP_UNIFI_DEFAULT_PASS_FILE,
+                  '-v', _dir ~ '/written/unpoller.yaml:/etc/unpoller/up.yaml:ro',
+                  '-v', _dir ~ '/written/unpoller_password:/run/secrets/unpoller_password:ro',
+                  _service.image] + _service.command }}"
+      changed_when: true
+
+    - name: Wait for unpoller to try the controller
+      ansible.builtin.command: docker logs {{ _poller }}
+      register: _poller_logs
+      until: "'Auth or Connection Error' in _poller_logs.stdout ~ _poller_logs.stderr"
+      retries: 30
+      delay: 2
+      changed_when: false
+      failed_when: false
+
+    - name: Read whether unpoller is still running
+      ansible.builtin.command: docker inspect -f '{{ '{{' }}.State.Running{{ '}}' }}' {{ _poller }}
+      register: _poller_running
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the containers
+      ansible.builtin.command: docker rm -f {{ _host }} {{ _poller }}
+      changed_when: true
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert the files, the converges, and what unpoller made of them
+      vars:
+        _logs: "{{ _poller_logs.stdout ~ _poller_logs.stderr }}"
+        _parsed: "{{ _written_config | from_yaml }}"
+      ansible.builtin.assert:
+        that:
+          - _modes.stdout_lines == [_config ~ '/unpoller.yaml 0 0 644', _config ~ '/unpoller_password 0 0 600']
+          - _written_password == _on.monitoring_unpoller_password
+          - _on.monitoring_unpoller_password not in _written_config
+          - _parsed.unifi.defaults.url == _on.monitoring_unpoller_url
+          - _parsed.unifi.defaults.user == _on.monitoring_unpoller_user
+          - _parsed.unifi.defaults.verify_ssl is sameas true
+          - "'pass' not in _parsed.unifi.defaults"
+          - _parsed.unifi.defaults.save_dpi is sameas false
+          - _parsed.unifi.dynamic is sameas false
+          - _parsed.influxdb.disable is sameas true
+          - _parsed.prometheus.disable is sameas false
+          - _parsed.prometheus.http_listen == '0.0.0.0:9130'
+          - _parsed.poller.quiet is sameas true
+          - _run_on.rc == 0
+          - "'restart requested' in _run_on.stdout"
+          - _run_again.rc == 0
+          - "'changed=0' in _run_again.stdout"
+          - _run_off.rc == 0
+          - "'restart requested' in _run_off.stdout"
+          - _left.stdout == ''
+          - _run_refused.results | map(attribute='rc') | select('eq', 0) | list == []
+          - _run_refused.results | map(attribute='stdout') | select('search', 'monitoring_unpoller_user and monitoring_unpoller_password') | list | length == 2
+          - _poller_running.stdout == 'true'
+          - "'Auth or Connection Error' in _logs"
+          - "'127.0.0.1:9' in _logs"
+          - "'UP_UNIFI_DEFAULT_PASS_FILE' not in _logs"
+        fail_msg: >-
+          {{ {'modes': _modes.stdout_lines, 'logs': _logs[-1500:],
+              'refused': _run_refused.results | map(attribute='stdout') | map('truncate', 400) | list} | to_json }}
+
+    - name: Assert the compose runs unpoller only when on, and never publishes it
+      vars:
+        _service: "{{ _compose_on.services.unpoller }}"
+      ansible.builtin.assert:
+        that:
+          - "'unpoller' not in _compose_off.services"
+          - "'unpoller_password' not in (_compose_off.secrets | default({}, true))"
+          - _service.image == monitoring_unpoller_image
+          - _service.command == ['--config', '/etc/unpoller/up.yaml']
+          - "_service.environment == {'UP_UNIFI_DEFAULT_PASS_FILE': '/run/secrets/unpoller_password'}"
+          - _service.secrets == ['unpoller_password']
+          - _service.volumes == [monitoring_config_dir ~ '/unpoller.yaml:/etc/unpoller/up.yaml:ro']
+          - "'ports' not in _service"
+          - _compose_on.secrets.unpoller_password.file == monitoring_config_dir ~ '/unpoller_password'
+        fail_msg: "{{ _compose_on.services.unpoller | default({}) | to_json }}"
+
+    - name: Assert the unifi job scrapes unpoller in the stack and drops client series unless kept
+      vars:
+        _job: "{{ _scrape_on.scrape_configs | selectattr('job_name', 'eq', 'unifi') | first }}"
+        _kept: "{{ _scrape_clients.scrape_configs | selectattr('job_name', 'eq', 'unifi') | first }}"
+      ansible.builtin.assert:
+        that:
+          - _job.metrics_path == '/metrics'
+          - "_job.static_configs == [{'targets': ['unpoller:9130'], 'labels': {'instance': 'unpoller'}}]"
+          - "_job.metric_relabel_configs == [{'source_labels': ['__name__'], 'regex': 'unpoller_client_.*', 'action': 'drop'}]"
+          - "'metric_relabel_configs' not in _kept"
+          - _kept.static_configs == _job.static_configs
+          - _scrape_off.scrape_configs | selectattr('job_name', 'eq', 'unifi') | list == []
+        fail_msg: "{{ _scrape_on.scrape_configs | selectattr('job_name', 'eq', 'unifi') | list | to_json }}"

@@ -1,0 +1,46 @@
+---
+# unpoller's config and controller password, or their removal when it's off.
+# The password is a docker secret, so it is never in the config or the env.
+- name: Require unpoller's controller login
+  ansible.builtin.assert:
+    that:
+      - monitoring_unpoller_user | length > 0
+      - monitoring_unpoller_password | length > 0
+    fail_msg: >-
+      monitoring_unpoller_url is set, so monitoring_unpoller_user and
+      monitoring_unpoller_password must be set too.
+  when: monitoring_unpoller_url | length > 0
+
+- name: Render unpoller's config
+  become: true
+  ansible.builtin.template:
+    src: ../templates/unpoller.yaml.j2
+    dest: "{{ monitoring_config_dir }}/unpoller.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  when: monitoring_unpoller_url | length > 0
+  notify: Restart monitoring
+
+- name: Write unpoller's controller password (0600, docker-secret source)
+  become: true
+  ansible.builtin.copy:
+    content: "{{ monitoring_unpoller_password }}"
+    dest: "{{ monitoring_config_dir }}/unpoller_password"
+    owner: root
+    group: root
+    mode: "0600"
+  when: monitoring_unpoller_url | length > 0
+  no_log: true
+  notify: Restart monitoring
+
+- name: Remove unpoller's files when it is off
+  become: true
+  ansible.builtin.file:
+    path: "{{ monitoring_config_dir }}/{{ item }}"
+    state: absent
+  loop:
+    - unpoller.yaml
+    - unpoller_password
+  when: monitoring_unpoller_url | length == 0
+  notify: Restart monitoring
