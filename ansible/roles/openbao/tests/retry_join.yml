@@ -10,7 +10,9 @@
 # own, and leaves the recovery keys in SSM alone. Members converge one at a
 # time, and a play converging two at once is refused before it changes
 # anything. A host trusting the wrong CA never joins and fails the run
-# saying so. Needs Docker, the
+# saying so. With two members down, the survivor has no leader to join, yet
+# an init host still finds it initialised and starts no cluster of its own.
+# Needs Docker, the
 # community.docker collection, and internet for images, debs and pip. From
 # ansible/:
 #
@@ -387,6 +389,62 @@
         that:
           - not (_stranger_status.stdout | from_json).initialized
           - _join_refusal is search('openbao-join-stranger did not join the raft cluster')
+
+    - name: Read the recovery keys' version before the stranger tries to init
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_before_stranger
+      changed_when: false
+
+    - name: Stop two members, so the survivor has no leader to join
+      delegate_to: "{{ item }}"
+      ansible.builtin.systemd_service:
+        name: openbao
+        state: stopped
+      loop: [openbao-join-1, openbao-join-2]
+
+    - name: Ask it to start a cluster as an init host while a peer still lives
+      block:
+        - name: Converge as an init host with the right CA
+          ansible.builtin.include_role:
+            name: openbao
+          vars:
+            openbao_init_host: "{{ inventory_hostname }}"
+            openbao_retry_join_ca_pem: "{{ hostvars['openbao-join-1']._cluster_ca.stdout }}"
+
+        - name: The init should not have been attempted
+          ansible.builtin.set_fact:
+            _init_refusal: ""
+      rescue:
+        - name: Keep the refusal
+          ansible.builtin.set_fact:
+            _init_refusal: "{{ ansible_failed_result.msg }}"
+
+    - name: Read the stranger's status after it was asked to init
+      environment:
+        BAO_ADDR: "https://{{ inventory_hostname }}:8200"
+        BAO_SKIP_VERIFY: "true"
+      ansible.builtin.command: bao status -format=json
+      register: _stranger_init_status
+      changed_when: false
+      failed_when: _stranger_init_status.rc not in [0, 2]
+
+    - name: Read the recovery keys' version after
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/recovery-keys
+        --query Parameter.Version --output text
+      register: _recovery_after_stranger
+      changed_when: false
+
+    - name: Assert it found the surviving peer and started no cluster of its own
+      ansible.builtin.assert:
+        that:
+          - not (_stranger_init_status.stdout | from_json).initialized
+          - _init_refusal is search('openbao-join-stranger did not join the raft cluster')
+          - _recovery_after_stranger.stdout == _recovery_before_stranger.stdout
 
 - name: Remove the containers
   hosts: localhost

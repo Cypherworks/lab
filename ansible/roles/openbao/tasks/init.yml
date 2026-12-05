@@ -25,26 +25,29 @@
   ansible.builtin.set_fact:
     openbao_initialized: "{{ (openbao_status.stdout | from_json).initialized }}"
 
-# Status only, unverified: a forged reply blocks init or mimics a down peer.
+# Verified as retry_join is: the peers' CA, under the shared server name.
 - name: Ask the raft peers whether a cluster already exists
-  ansible.builtin.uri:
-    url: "{{ item }}/v1/sys/health"
-    validate_certs: false
-    timeout: 5
-  register: openbao_peer_health
+  environment:
+    BAO_ADDR: "{{ item }}"
+    BAO_CACERT: "{{ openbao_retry_join_ca_file }}"
+    BAO_TLS_SERVER_NAME: "{{ openbao_retry_join_tls_servername }}"
+  ansible.builtin.command: bao status -format=json
+  register: openbao_peer_status
   changed_when: false
   failed_when: false
   loop: "{{ openbao_retry_join }}"
   when:
     - not openbao_initialized
     - inventory_hostname == openbao_init_host
+    - openbao_retry_join_ca_pem | length > 0
 
-# Any answer but 501 (uninitialised) or none at all means a cluster exists.
+# A verified peer reporting itself initialised means a cluster exists.
 - name: Record whether a peer already serves a cluster
   ansible.builtin.set_fact:
     openbao_peer_cluster_exists: >-
-      {{ openbao_peer_health.results | default([]) | selectattr('status', 'defined')
-         | map(attribute='status') | select('gt', 0) | reject('==', 501) | list | length > 0 }}
+      {{ openbao_peer_status.results | default([]) | selectattr('stdout', 'defined')
+         | map(attribute='stdout') | select('match', '[{]') | map('from_json')
+         | selectattr('initialized') | list | length > 0 }}
 
 # A rebuilt init host joins a live cluster instead of starting a second one.
 - name: Record whether this run initialises a fresh cluster
