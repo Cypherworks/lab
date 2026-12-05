@@ -1,0 +1,40 @@
+---
+# The job-start hook counts each job in a file the runner can write; a
+# root timer on the host checks that count and writes it for node_exporter.
+- name: Ensure the job count and textfile directories exist
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ github_runner_data_dir }}/jobs"
+    - "{{ github_runner_textfile_dir }}"
+
+- name: Install the job count exporter
+  become: true
+  ansible.builtin.copy:
+    src: github-runner-jobs-metric
+    dest: /usr/local/sbin/github-runner-jobs-metric
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the job count exporter's units
+  become: true
+  ansible.builtin.template:
+    src: "github-runner-jobs-metric.{{ item }}.j2"
+    dest: "/etc/systemd/system/github-runner-jobs-metric.{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [service, timer]
+  register: _github_runner_jobs_units
+
+- name: Run the job count exporter on its timer
+  become: true
+  ansible.builtin.systemd_service:
+    name: github-runner-jobs-metric.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ _github_runner_jobs_units is changed }}"

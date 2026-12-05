@@ -39,15 +39,30 @@
     path: "{{ github_runner_data_dir }}/hooks"
     state: directory
     mode: "0755"
-  when: github_runner_job_started_cleanup
+  when: github_runner_job_started_cleanup or github_runner_job_count
 
-- name: Render the job-start cleanup hook
+- name: Render the job-start hook
   become: true
   ansible.builtin.template:
     src: job-started.sh.j2
     dest: "{{ github_runner_data_dir }}/hooks/job-started.sh"
     mode: "0755"
-  when: github_runner_job_started_cleanup
+  when: github_runner_job_started_cleanup or github_runner_job_count
+
+- name: Remove the job-start hook when nothing uses it
+  become: true
+  ansible.builtin.file:
+    path: "{{ github_runner_data_dir }}/hooks/job-started.sh"
+    state: absent
+  when: not (github_runner_job_started_cleanup or github_runner_job_count)
+
+- name: Install the job count
+  ansible.builtin.include_tasks: job_count.yml
+  when: github_runner_job_count
+
+- name: Remove the job count
+  ansible.builtin.include_tasks: job_count_absent.yml
+  when: not github_runner_job_count
 
 - name: Render the runner compose file
   become: true

@@ -39,6 +39,11 @@ github_runner_mount_docker_socket: false
 # Before each job, clear what earlier jobs left on the daemon (README).
 github_runner_job_started_cleanup: false
 
+# Count the jobs this runner starts, for node_exporter (README).
+github_runner_job_count: false
+# node_exporter's textfile directory, where the count is written.
+github_runner_textfile_dir: /var/lib/prometheus/node-exporter
+
 # Extra container security_opt entries. Empty by default (keep the default
 # seccomp profile). Only relax it where an old host kernel/seccomp needs it.
 github_runner_security_opt: []
