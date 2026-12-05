@@ -87,6 +87,9 @@
 			health_uri {{ route.health_uri }}
 			health_interval {{ route.health_interval | default('10s') }}
 {% endif %}
+{% if route.lb_try_duration is defined %}
+			lb_try_duration {{ route.lb_try_duration }}
+{% endif %}
 {% if route.tls_skip_verify | default(false) %}
 			transport http {
 				tls_insecure_skip_verify
