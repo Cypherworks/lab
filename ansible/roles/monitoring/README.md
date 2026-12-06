@@ -50,7 +50,7 @@ vmsingle is never published. vmauth answers on 8428 in its place, and only when 
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `monitoring_vmsingle_readers` | `[]` | Secrets. `{name, password}` users who may run instant and range queries (`/api/v1/query`, `/api/v1/query_range`) and nothing else. |
+| `monitoring_vmsingle_readers` | `[]` | Secrets. `{name, password}` users who may run instant and range queries (`/api/v1/query`, `/api/v1/query_range`) and nothing else. A reader with `ui: true` may also load vmui at `/vmui/`, which asks under `/prometheus/`: its timezone and custom dashboards, queries, and metric and label names. vmui's cardinality, top queries, relabel and export pages get "missing route". |
 | `monitoring_vmsingle_writers` | `[]` | Secrets. `{name, password, job, instance}` users who may import Prometheus text (`/api/v1/import/prometheus`) and nothing else. vmauth pins `job` and `instance` on every series a writer sends and drops any `extra_label` it asks for, so a writer's password can't write under another source's name. |
 | `monitoring_vmsingle_admin_key` | `""` | Secret, required. The key vmsingle's admin endpoints (delete, snapshots, force merge and flush, cache reset, config, reload, flags, pprof, metrics) and vmauth's own (metrics, flags, pprof, reload) want as `authKey`. vmauth routes no admin path to anyone, so only something on the compose network can use it. |
 

@@ -30,7 +30,7 @@ monitoring_scrape_interval: "30s"
 monitoring_vmsingle_latency_offset: "30s"  # how old a sample is before queries see it
 
 # Who reaches vmsingle through vmauth on 8428 (SOPS); none leaves it internal.
-monitoring_vmsingle_readers: []      # [{name, password}]: queries only
+monitoring_vmsingle_readers: []      # [{name, password, ui}]: queries; ui adds vmui
 monitoring_vmsingle_writers: []      # [{name, password, job, instance}]: imports, labels pinned
 monitoring_vmsingle_admin_key: ""    # SOPS, required: unlocks the admin endpoints
 
