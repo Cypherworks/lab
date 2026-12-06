@@ -41,6 +41,8 @@ github_runner_job_started_cleanup: false
 
 # Count the jobs this runner starts, for node_exporter (README).
 github_runner_job_count: false
+# How often the host writes the runner's job count and state.
+github_runner_metrics_interval: 15s
 # node_exporter's textfile directory, where the count is written.
 github_runner_textfile_dir: /var/lib/prometheus/node-exporter
 

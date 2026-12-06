@@ -74,6 +74,9 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 |----------|---------|-------------|
 | `monitoring_node_targets` | `[]` | node_exporter on bare-metal hosts (`:9100`). |
 | `monitoring_node_instance_targets` | `[]` | node_exporter on the Incus instances (`:9100`), scraped as job `node-instance` so a host and an instance stay apart. |
+| `monitoring_node_textfile_fast_targets` | `[]` | `monitoring_node_instance_targets` entries whose textfile metrics matching `monitoring_node_textfile_fast_metrics` change between scrapes, such as a runner's busy state. Job `node-textfile-fast` scrapes them with `collect[]=textfile`, so node_exporter runs only its textfile collector, and keeps only those metrics; `node-instance` drops them from the same hosts, so each series has one job. `TargetDown` leaves this job's targets to `node-instance`. Rendered only when both are set. |
+| `monitoring_node_textfile_fast_metrics` | `""` | Regex of the metric names job `node-textfile-fast` scrapes, such as `github_runner_.*`. |
+| `monitoring_node_textfile_fast_interval` | `"5s"` | How often job `node-textfile-fast` runs. |
 | `monitoring_blocky_targets` | `[]` | blocky `/metrics` (`:4000`). |
 | `monitoring_patroni_targets` | `[]` | Patroni REST `/metrics` (`:8008`), as `{target, instance, labels: {cluster}}`. `PatroniNoPrimary` and the Patroni tile work per `cluster`, so one cluster's primary can't hide another's loss. |
 | `monitoring_etcd_targets` | `[]` | etcd `/metrics` (`:2379`). |

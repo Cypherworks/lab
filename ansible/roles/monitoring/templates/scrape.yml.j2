@@ -49,6 +49,30 @@ scrape_configs:
           instance: "victorialogs"
 {{ labelled_job('node', monitoring_node_targets) -}}
 {{ labelled_job('node-instance', monitoring_node_instance_targets) -}}
+{% if monitoring_node_textfile_fast_targets and monitoring_node_textfile_fast_metrics %}
+{% if monitoring_node_instance_targets %}
+    metric_relabel_configs:
+      - source_labels: [instance, __name__]
+        regex: '({{ monitoring_node_textfile_fast_targets | map(attribute='instance') | map('regex_escape') | join('|') }});({{ monitoring_node_textfile_fast_metrics }})'
+        action: drop
+{% endif %}
+  # Only the textfile collector, for metrics that change between scrapes.
+  - job_name: node-textfile-fast
+    scrape_interval: {{ monitoring_node_textfile_fast_interval }}
+    metrics_path: /metrics
+    params:
+      collect[]: [textfile]
+    static_configs:
+{% for t in monitoring_node_textfile_fast_targets %}
+      - targets: ["{{ t.target }}"]
+        labels:
+          instance: "{{ t.instance }}"
+{% endfor %}
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: '{{ monitoring_node_textfile_fast_metrics }}'
+        action: keep
+{% endif %}
 {{ labelled_job('blocky', monitoring_blocky_targets) -}}
 {{ labelled_job('patroni', monitoring_patroni_targets) -}}
 {# speedtest-tracker exposes a native Prometheus endpoint at /prometheus (no auth;
