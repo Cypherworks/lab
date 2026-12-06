@@ -1,0 +1,6 @@
+---
+- name: Restart go2rtc
+  become: true
+  community.docker.docker_compose_v2:
+    project_src: "{{ go2rtc_compose_dir }}"
+    state: restarted

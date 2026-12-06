@@ -1,0 +1,25 @@
+---
+# One case for streams.yml: runs the role's checks on _case.vars and asserts
+# they fail with _case.message and print no stream's source.
+- name: Run the role's checks on the bad input
+  block:
+    - name: Check the input
+      ansible.builtin.include_tasks: ../tasks/validate.yml
+      vars:
+        go2rtc_streams: "{{ _case.vars.go2rtc_streams }}"
+        go2rtc_username: "{{ _case.vars.go2rtc_username | default('') }}"
+        go2rtc_password: "{{ _case.vars.go2rtc_password | default('') }}"
+        go2rtc_api_allow_paths: "{{ _case.vars.go2rtc_api_allow_paths | default(['/']) }}"
+
+    - name: Fail, as the checks let the bad input through
+      ansible.builtin.fail:
+        msg: "Accepted: {{ _case.message }}"
+  rescue:
+    - name: Assert the checks refused it for the right reason
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.msg is defined
+          - _case.message in ansible_failed_result.msg
+          - "'rtsp://' not in ansible_failed_result.msg"
+          - "'Accepted:' not in ansible_failed_result.msg"
+        fail_msg: "{{ _case.message }} -> {{ ansible_failed_result.msg | default(ansible_failed_result) }}"

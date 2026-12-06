@@ -82,7 +82,6 @@
     - { src: alert-text.tmpl.j2, dest: alertmanager-templates/alert-text.tmpl }
     - { src: blackbox.yml.j2, dest: blackbox.yml }
     - { src: snmp.yml.j2, dest: snmp.yml }
-    - { src: go2rtc.yaml.j2, dest: go2rtc.yaml }
     - { src: grafana-datasource.yml.j2, dest: grafana/provisioning/datasources/datasource.yml }
     - { src: grafana-dashboards.yml.j2, dest: grafana/provisioning/dashboards/dashboards.yml }
     - { src: dashboards/lab-kiosk.json.j2, dest: grafana/dashboards/lab-kiosk.json }
@@ -107,6 +106,7 @@
   loop:
     - ntfy.yml
     - ntfy-alert.yml
+    - go2rtc.yaml
 
 - name: Render the HASS scrape token (0600 — docker-secret source for vmsingle)
   become: true

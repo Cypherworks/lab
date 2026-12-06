@@ -1,0 +1,213 @@
+---
+# Renders the role's go2rtc config and env from a stream list and checks them:
+# each stream's source reaches go2rtc only as an env placeholder, transcoded
+# streams serve only the re-encoded picture, the frame rate limit and each
+# stream's filter reach its own ffmpeg, a filter needs transcoding, and the
+# API serves only the allowed paths. Then feeds bad input to the role's checks
+# and asserts each fails with a message naming the stream, never its source.
+# No Docker. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/go2rtc/tests/streams.yml
+- name: Verify the go2rtc streams
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _front_url: rtsp://192.0.2.10:554/front?token=front-secret
+    _yard_url: rtsp://192.0.2.11:554/yard?token=yard-secret
+    _plain:
+      - {name: front, url: "{{ _front_url }}"}
+      - {name: yard_cam, url: "{{ _yard_url }}"}
+    _transcoded:
+      - {name: front, url: "{{ _front_url }}", transcode: true}
+      - {name: yard_cam, url: "{{ _yard_url }}", transcode: true}
+    _filtered:
+      - name: front
+        url: "{{ _front_url }}"
+        transcode: true
+        video_filter: drawbox=x=596:y=9:w=308:h=33:color=0x110d0c@0.6:t=fill,delogo=x=1269:y=391:w=251:h=31
+      - {name: yard_cam, url: "{{ _yard_url }}", transcode: true, video_filter: delogo=x=611:y=471:w=282:h=38}
+    _filtered_plain:
+      - {name: front, url: "{{ _front_url }}", video_filter: delogo=x=1:y=1:w=2:h=2}
+    _mixed:
+      - {name: front, url: "{{ _front_url }}", transcode: true}
+      - {name: yard_cam, url: "{{ _yard_url }}"}
+    # Each case: the role's input, then text its failure must hold.
+    _bad_inputs:
+      - vars: {go2rtc_streams: []}
+        message: go2rtc_streams needs at least one stream
+      - vars: {go2rtc_streams: [{name: Front, url: rtsp://192.0.2.10/x}]}
+        message: "Stream names must be lower case letters, digits and _: Front"
+      - vars: {go2rtc_streams: [{name: front_source, url: rtsp://192.0.2.10/x}]}
+        message: "Stream names can't end in _source, which transcoding uses: front_source"
+      - vars: {go2rtc_streams: [{name: front, url: rtsp://192.0.2.10/x}, {name: front, url: rtsp://192.0.2.11/y}]}
+        message: "Stream names must be unique: front"
+      - vars: {go2rtc_streams: [{name: front, url: ""}, {name: yard_cam, url: rtsp://192.0.2.11/very-secret-token}]}
+        message: "Streams with no source: front"
+      - vars: {go2rtc_streams: [{name: front, url: rtsp://192.0.2.10/x, transcode: true, video_filter: "delogo=x=1 y=2"}]}
+        message: "Video filters can't hold spaces or '#': front"
+      - vars: {go2rtc_streams: [{name: front, url: rtsp://192.0.2.10/x, transcode: true, video_filter: "drawbox=color=#110d0c"}]}
+        message: "Video filters can't hold spaces or '#': front"
+      - vars: {go2rtc_streams: [{name: front, url: rtsp://192.0.2.10/x}], go2rtc_username: viewer, go2rtc_password: ""}
+        message: go2rtc_username and go2rtc_password are set together or not at all
+      - vars: {go2rtc_streams: [{name: front, url: rtsp://192.0.2.10/x}], go2rtc_api_allow_paths: []}
+        message: go2rtc_api_allow_paths needs at least one path
+      - vars: {go2rtc_streams: [{name: front, url: rtsp://192.0.2.10/x}], go2rtc_api_allow_paths: [/, api/ws]}
+        message: "API paths must start with /: api/ws"
+  # Play vars, below the task vars each case sets (include_vars would win).
+  vars_files:
+    - ../defaults/main.yml
+  tasks:
+    - name: Make a scratch dir
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .go2rtc
+      register: _scratch
+
+    - name: Render and check, then clean up
+      block:
+        - name: Render the config for each stream list
+          ansible.builtin.template:
+            src: ../templates/go2rtc.yaml.j2
+            dest: "{{ _scratch.path }}/{{ item.file }}"
+            mode: "0644"
+          vars:
+            go2rtc_streams: "{{ item.streams }}"
+            go2rtc_video_fps: "{{ item.fps }}"
+          loop:
+            - {file: plain.yaml, streams: "{{ _plain }}", fps: 0}
+            - {file: transcoded.yaml, streams: "{{ _transcoded }}", fps: 0}
+            - {file: limited.yaml, streams: "{{ _transcoded }}", fps: 10}
+            - {file: filtered.yaml, streams: "{{ _filtered }}", fps: 10}
+            - {file: filtered_plain.yaml, streams: "{{ _filtered_plain }}", fps: 10}
+            - {file: mixed.yaml, streams: "{{ _mixed }}", fps: 10}
+          loop_control:
+            label: "{{ item.file }}"
+
+        - name: Render the env
+          ansible.builtin.template:
+            src: ../templates/env.j2
+            dest: "{{ _scratch.path }}/env"
+            mode: "0600"
+          vars:
+            go2rtc_streams: "{{ _plain }}"
+
+        - name: Render the env with Basic auth
+          ansible.builtin.template:
+            src: ../templates/env.j2
+            dest: "{{ _scratch.path }}/env_auth"
+            mode: "0600"
+          vars:
+            go2rtc_streams: "{{ _plain }}"
+            go2rtc_username: viewer
+            go2rtc_password: viewer-secret
+
+        - name: Render the config with Basic auth
+          ansible.builtin.template:
+            src: ../templates/go2rtc.yaml.j2
+            dest: "{{ _scratch.path }}/auth.yaml"
+            mode: "0644"
+          vars:
+            go2rtc_streams: "{{ _plain }}"
+            go2rtc_username: viewer
+            go2rtc_password: viewer-secret
+            go2rtc_api_allow_paths: [/, /api/ws, /api/streams]
+
+        - name: Assert viewers get each camera directly without transcoding
+          vars:
+            _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/plain.yaml') | from_yaml }}"
+          ansible.builtin.assert:
+            that:
+              - _config.streams | length == 2
+              - _config.streams.front == ['${GO2RTC_FRONT_URL}']
+              - _config.streams.yard_cam == ['${GO2RTC_YARD_CAM_URL}']
+              - _config.api.listen == ':1984'
+              # Only the player, MSE and frames: not streams, config or restart.
+              - _config.api.allow_paths == ['/', '/api/ws', '/api/frame.jpeg']
+              - "'username' not in _config.api"
+              - "'ffmpeg' not in _config"
+            fail_msg: "{{ _config | to_json }}"
+
+        - name: Assert viewers only get the re-encoded stream with transcoding
+          vars:
+            _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/transcoded.yaml') | from_yaml }}"
+          ansible.builtin.assert:
+            that:
+              - _config.streams.front == ['ffmpeg:front_source#video=h264']
+              - _config.streams.front_source == ['${GO2RTC_FRONT_URL}']
+              - _config.streams.yard_cam == ['ffmpeg:yard_cam_source#video=h264']
+              - _config.streams.yard_cam_source == ['${GO2RTC_YARD_CAM_URL}']
+              # The camera's own rate keeps go2rtc's keyframe interval.
+              - "'ffmpeg' not in _config"
+            fail_msg: "{{ _config | to_json }}"
+
+        # The MSE player keeps 5s and drops a whole keyframe group at a time.
+        - name: Assert the limit reaches each ffmpeg with keyframes 2 seconds apart
+          vars:
+            _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/limited.yaml') | from_yaml }}"
+          ansible.builtin.assert:
+            that:
+              - _config.streams.front == ['ffmpeg:front_source#video=h264#raw=-r 10']
+              - _config.streams.yard_cam == ['ffmpeg:yard_cam_source#video=h264#raw=-r 10']
+              - _config.ffmpeg.h264 == '-c:v libx264 -g 20 -profile:v high -level:v 4.1 -preset:v superfast -tune:v zerolatency -pix_fmt:v yuv420p'
+            fail_msg: "{{ _config | to_json }}"
+
+        - name: Assert each stream's filter reaches its own ffmpeg
+          vars:
+            _streams: "{{ (lookup('ansible.builtin.file', _scratch.path ~ '/filtered.yaml') | from_yaml).streams }}"
+          ansible.builtin.assert:
+            that:
+              - _streams.front == ['ffmpeg:front_source#video=h264#raw=-r 10#raw=-vf drawbox=x=596:y=9:w=308:h=33:color=0x110d0c@0.6:t=fill,delogo=x=1269:y=391:w=251:h=31']
+              - _streams.yard_cam == ['ffmpeg:yard_cam_source#video=h264#raw=-r 10#raw=-vf delogo=x=611:y=471:w=282:h=38']
+            fail_msg: "{{ _streams | to_json }}"
+
+        # A filter needs decoded frames, and fps alone starts no ffmpeg.
+        - name: Assert filters need transcoding
+          vars:
+            _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/filtered_plain.yaml') | from_yaml }}"
+          ansible.builtin.assert:
+            that:
+              - "_config.streams == {'front': ['${GO2RTC_FRONT_URL}']}"
+              - "'ffmpeg' not in _config"
+            fail_msg: "{{ _config | to_json }}"
+
+        - name: Assert only the streams asking for it are transcoded
+          vars:
+            _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/mixed.yaml') | from_yaml }}"
+          ansible.builtin.assert:
+            that:
+              - _config.streams | length == 3
+              - _config.streams.front == ['ffmpeg:front_source#video=h264#raw=-r 10']
+              - _config.streams.front_source == ['${GO2RTC_FRONT_URL}']
+              - _config.streams.yard_cam == ['${GO2RTC_YARD_CAM_URL}']
+              - "'h264' in _config.ffmpeg"
+            fail_msg: "{{ _config | to_json }}"
+
+        - name: Assert sources and credentials live only in the env
+          vars:
+            _env: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/env') }}"
+            _env_auth: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/env_auth') }}"
+            _auth: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/auth.yaml') }}"
+            _configs: "{{ query('ansible.builtin.file', *query('ansible.builtin.fileglob', _scratch.path ~ '/*.yaml')) | join('\n') }}"
+          ansible.builtin.assert:
+            that:
+              - _env.splitlines() == ['GO2RTC_FRONT_URL=' ~ _front_url, 'GO2RTC_YARD_CAM_URL=' ~ _yard_url]
+              - "'GO2RTC_USERNAME=viewer' in _env_auth.splitlines()"
+              - "'GO2RTC_PASSWORD=viewer-secret' in _env_auth.splitlines()"
+              - "'GO2RTC_USERNAME' not in _env"
+              - "(_auth | from_yaml).api == {'listen': ':1984', 'allow_paths': ['/', '/api/ws', '/api/streams'], 'username': '${GO2RTC_USERNAME}', 'password': '${GO2RTC_PASSWORD}'}"
+              - "'secret' not in _configs"
+            fail_msg: "{{ _configs }}"
+
+        - name: Feed each bad input to the role's checks
+          ansible.builtin.include_tasks: _bad_input.yml
+          loop: "{{ _bad_inputs }}"
+          loop_control:
+            loop_var: _case
+            label: "{{ _case.message }}"
+      always:
+        - name: Remove the scratch dir
+          ansible.builtin.file:
+            path: "{{ _scratch.path }}"
+            state: absent

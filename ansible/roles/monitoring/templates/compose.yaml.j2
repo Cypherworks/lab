@@ -169,25 +169,6 @@ services:
       - {{ monitoring_config_dir }}/unpoller.yaml:/etc/unpoller/up.yaml:ro
 {% endif %}
 
-  # RTSP→MSE/WebRTC/HLS restream for the CCTV strip. The camera RTSP URLs carry
-  # access tokens, so they come from the container env (./.env) and go2rtc expands
-  # the ${...} placeholders in go2rtc.yaml at load time — no plaintext on disk.
-  # Reached only via Caddy on the lab domain; the embed uses MSE (single HTTP port).
-  go2rtc:
-    image: {{ monitoring_go2rtc_image }}
-    restart: unless-stopped
-    environment:
-      GO2RTC_FRONT_URL: "${GO2RTC_FRONT_URL}"
-      GO2RTC_GARAGE_CARPORT_URL: "${GO2RTC_GARAGE_CARPORT_URL}"
-{% if monitoring_go2rtc_username %}
-      GO2RTC_USERNAME: "${GO2RTC_USERNAME}"
-      GO2RTC_PASSWORD: "${GO2RTC_PASSWORD}"
-{% endif %}
-    volumes:
-      - {{ monitoring_config_dir }}/go2rtc.yaml:/config/go2rtc.yaml:ro
-    ports:
-      - "{{ monitoring_go2rtc_api_port }}:{{ monitoring_go2rtc_api_port }}"
-
   grafana:
     image: {{ monitoring_grafana_image }}
     restart: unless-stopped

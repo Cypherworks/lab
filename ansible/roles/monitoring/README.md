@@ -1,6 +1,6 @@
 # monitoring
 
-Deploys the lab observability stack (VictoriaMetrics, VictoriaLogs, vmalert, Alertmanager to Discord and healthchecks.io, Grafana, plus exporters and a go2rtc CCTV restream) on one Incus host via docker compose.
+Deploys the lab observability stack (VictoriaMetrics, VictoriaLogs, vmalert, Alertmanager to Discord and healthchecks.io, Grafana, plus exporters) on one Incus host via docker compose.
 
 Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a generic, parameterised role. Supply site data (IPs, secrets, hostnames) from your inventory and SOPS, not from the role.
 
@@ -8,7 +8,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 
 - `community.docker` collection.
 - A container/host the `docker` role can install Docker Engine and Compose v2 onto.
-- Secrets (Grafana admin/OIDC, Discord and healthchecks.io URLs, SNMPv3 creds, go2rtc RTSP URLs, HASS token, UniFi controller password) supplied from SOPS.
+- Secrets (Grafana admin/OIDC, Discord and healthchecks.io URLs, SNMPv3 creds, HASS token, UniFi controller password) supplied from SOPS.
 - For unpoller, a local View Only admin on the UniFi controller, with remote access and device adoption off.
 - An Authentik instance for Grafana OIDC.
 - Root via `become`.
@@ -31,7 +31,6 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `monitoring_blackbox_image` | `prom/blackbox-exporter:v0.25.0` | Blackbox exporter (https probes). |
 | `monitoring_snmp_exporter_image` | `prom/snmp-exporter:v0.26.0` | SNMP exporter. |
 | `monitoring_unpoller_image` | `ghcr.io/unpoller/unpoller:v5.12.0` | unpoller, the UniFi controller's API as metrics. |
-| `monitoring_go2rtc_image` | `alexxit/go2rtc:1.9.14` | go2rtc CCTV restream. |
 | `monitoring_victorialogs_image` | `victoriametrics/victoria-logs:v1.51.0` | VictoriaLogs (log storage + query). Not a Grafana datasource: Viewer can query any datasource, and anonymous Viewer can be on. Read it in its own UI at `/select/vmui/`, behind your proxy's login, as a VictoriaLogs reader. |
 
 ### Retention and scrape
@@ -170,20 +169,11 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_unpoller_verify_ssl` | `true` | Verify the controller's certificate. |
 | `monitoring_unpoller_client_metrics` | `false` | Keep the `unpoller_client_*` series, which name every client by name, MAC and IP. False drops them at scrape; site and device series still count clients. |
 
-### go2rtc CCTV restream
+### CCTV embed
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `monitoring_go2rtc_api_port` | `1984` | go2rtc HTTP port (MSE/HLS/UI). |
-| `monitoring_go2rtc_video_transcode` | `false` | Transcode camera video to H.264, for H.265 cameras or sources with no parameter sets in their SDP, which MSE draws at 4:3. Software transcode, costs CPU on the host. |
-| `monitoring_go2rtc_video_fps` | `0` | Frame rate limit on the transcode; `0` keeps the camera's rate. A limit also puts keyframes 2 seconds apart: go2rtc's MSE player keeps only 5 seconds and drops a whole keyframe group at a time, so its default 50-frame group (5 seconds at 10 fps) made the playing picture vanish at every keyframe. |
-| `monitoring_go2rtc_front_video_filter` | `""` | ffmpeg `-vf` filter chain for the front camera, e.g. `drawbox` to dim the camera's clock or `delogo` to hide its name. Only applied when transcoding. go2rtc splits its stream options on `#` and the command on spaces, so the chain can't hold either: write colours as `0x110d0c`. |
-| `monitoring_go2rtc_garage_carport_video_filter` | `""` | The same for the garage/carport camera. |
-| `monitoring_go2rtc_front_url` | `""` | SOPS — front camera RTSP source (carries a Scrypted access token). |
-| `monitoring_go2rtc_garage_carport_url` | `""` | SOPS — garage/carport camera RTSP source (carries a Scrypted access token). |
-| `monitoring_go2rtc_username` | `""` | Optional go2rtc Basic auth username. Empty leaves auth off. |
-| `monitoring_go2rtc_password` | `""` | Optional go2rtc Basic auth password. |
-| `monitoring_go2rtc_public_url` | `""` | Browser-facing go2rtc base URL (Caddy front) the Grafana CCTV iframe points at. |
+| `monitoring_go2rtc_public_url` | `""` | Browser-facing go2rtc base URL (Caddy front) the Grafana CCTV iframe points at. go2rtc itself runs elsewhere, from the `go2rtc` role. |
 
 ### Power sensors (Home Assistant)
 
@@ -197,7 +187,7 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 
 ## What it does
 
-Creates the compose, config, and Grafana provisioning directories, then renders every config file: the scrape config, alert rules, Alertmanager config and its text template, blackbox and snmp exporter configs, the go2rtc config, Grafana datasource and dashboard provisioning, and the `lab-kiosk` dashboard laid out for a 1080p wall screen. It then removes dropped provisioned dashboards (`cctv.json`, `lab-services-nas.json`, `lab-overview.json`) so Grafana stops serving them, and the dropped ntfy config files. Secrets (the `.env`, the HASS token file, and — when Incus metrics targets are set — the metrics client cert/key, all at mode `0600` docker-secret sources) are rendered separately. With API users set, it hashes each password on the host with `htpasswd` (bcrypt, read from stdin), rehashing only one that changed, drops users the deploy removed, and writes Alertmanager's web config and the password files vmalert and vmsingle sign in with; with none, it removes those files. It writes the vmsingle and VictoriaLogs admin keys (`0400`) and, with readers or writers set, vmauth's users (`0600`), removing those when there are none. With an unpoller URL set, it writes unpoller's config (`0644`, no password) and its password file (`0600`), and removes both when the URL is empty. It then brings the stack up with `docker_compose_v2`, removing the container of any service the compose doesn't define, and deletes the dropped ntfy volumes, which held its user database.
+Creates the compose, config, and Grafana provisioning directories, then renders every config file: the scrape config, alert rules, Alertmanager config and its text template, blackbox and snmp exporter configs, Grafana datasource and dashboard provisioning, and the `lab-kiosk` dashboard laid out for a 1080p wall screen. It then removes dropped provisioned dashboards (`cctv.json`, `lab-services-nas.json`, `lab-overview.json`) so Grafana stops serving them, and the dropped ntfy and go2rtc config files. Secrets (the `.env`, the HASS token file, and — when Incus metrics targets are set — the metrics client cert/key, all at mode `0600` docker-secret sources) are rendered separately. With API users set, it hashes each password on the host with `htpasswd` (bcrypt, read from stdin), rehashing only one that changed, drops users the deploy removed, and writes Alertmanager's web config and the password files vmalert and vmsingle sign in with; with none, it removes those files. It writes the vmsingle and VictoriaLogs admin keys (`0400`) and, with readers or writers set, vmauth's users (`0600`), removing those when there are none. With an unpoller URL set, it writes unpoller's config (`0644`, no password) and its password file (`0600`), and removes both when the URL is empty. It then brings the stack up with `docker_compose_v2`, removing the container of any service the compose doesn't define, and deletes the dropped ntfy volumes, which held its user database.
 
 vmsingle is used instead of Prometheus for lighter storage and better compaction on the resource- and heat-constrained rig; it is PromQL-compatible, so Grafana treats it as a Prometheus datasource. Any config, env, or compose change restarts the stack.
 
@@ -215,7 +205,6 @@ vmsingle is used instead of Prometheus for lighter storage and better compaction
         monitoring_node_targets:
           - { target: "10.0.30.11:9100", instance: "node-a" }
           - { target: "10.0.30.12:9100", instance: "node-b" }
-        monitoring_go2rtc_front_url: "{{ vault_go2rtc_front_url }}"
         monitoring_go2rtc_public_url: "https://cctv.example.com"
 ```
 
@@ -227,4 +216,4 @@ unpoller signs in with a username and password, not an API key: a key makes it u
 
 Grafana OIDC uses Authentik's global (not per-application) endpoints. Group-to-role mapping is done through `monitoring_grafana_role_path`.
 
-The go2rtc RTSP source URLs and the HASS scrape token are secrets that carry access tokens. The RTSP URLs are injected via the container environment and expanded at config-load time; the HASS token is a `0600` docker secret that the scrape job reads via `credentials_file`. Neither is written in plaintext into the on-disk config. go2rtc publishes only its HTTP port; WebRTC (UDP/TCP 8555) is left for on-LAN use and is not published here. Enabling go2rtc Basic auth would make the browser prompt for credentials inside the Grafana iframe and break the embed; the auth boundary is Caddy TLS, lab-only reachability, and Grafana's Authentik OIDC.
+The HASS scrape token is a secret: a `0600` docker secret that the scrape job reads via `credentials_file`, never written in plaintext into the on-disk config.

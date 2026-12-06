@@ -1,0 +1,11 @@
+{# Managed by the go2rtc role. The env carries the stream sources, which go2rtc
+   expands into its read-only config at load time. #}
+services:
+  go2rtc:
+    image: {{ go2rtc_image }}
+    restart: unless-stopped
+    env_file: ./.env
+    volumes:
+      - {{ go2rtc_compose_dir }}/go2rtc.yaml:/config/go2rtc.yaml:ro
+    ports:
+      - "{{ go2rtc_api_port }}:{{ go2rtc_api_port }}"
