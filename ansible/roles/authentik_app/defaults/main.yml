@@ -95,11 +95,7 @@ authentik_ldaps_ttl: "8760h"
 authentik_ldaps_hosts: "{{ ansible_play_hosts_all }}"
 # node_exporter's textfile dir for the cert's expiry; empty writes no metric.
 authentik_ldaps_metrics_dir: ""
-authentik_ldaps_bao_addr: ""
-# SSM param holding the provisioner AppRole creds used to issue.
-authentik_ldaps_ssm_provisioner_param: ""
-# AWS creds/region for the SSM read (from tf). Empty = ambient profile.
-authentik_ldaps_aws_env: {}
+# The OpenBao connection is openbao_cert's: set openbao_cert_bao_addr etc.
 
 # Secrets — from SOPS, never defaulted in real use.
 authentik_secret_key: ""

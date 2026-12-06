@@ -10,17 +10,18 @@
 # once for all of them when it isn't, so a re-run renders the same blueprint
 # and compose. Issuance runs on the controller; the nodes only receive the
 # finished cert and key, which land in <compose dir>/ldaps.
+#
+# The OpenBao connection (openbao_cert_bao_addr, _ssm_param, _aws_env,
+# _ca_path) comes from the site's openbao_cert_* vars, unrenamed: an include
+# var of the same name would hide the site's value from any alias of it.
 - name: Keep the LDAPS outpost cert the app nodes share
   ansible.builtin.include_role:
     name: openbao_cert
   vars:
     openbao_cert_name: ldaps
     openbao_cert_dir: "{{ authentik_compose_dir }}/ldaps"
-    openbao_cert_bao_addr: "{{ authentik_ldaps_bao_addr }}"
     openbao_cert_pki_mount: "{{ authentik_ldaps_pki_mount }}"
     openbao_cert_pki_role: "{{ authentik_ldaps_pki_role }}"
-    openbao_cert_ssm_param: "{{ authentik_ldaps_ssm_provisioner_param }}"
-    openbao_cert_aws_env: "{{ authentik_ldaps_aws_env }}"
     openbao_cert_common_name: "{{ authentik_ldaps_common_name }}"
     openbao_cert_ip_sans: "{{ authentik_ldaps_ip_sans }}"
     openbao_cert_ttl: "{{ authentik_ldaps_ttl }}"

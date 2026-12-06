@@ -7,6 +7,15 @@
 - name: Converge the app nodes' LDAPS cert and the files that carry it
   hosts: all
   serial: 1
+  # A site sets these for every host, below the role's include_role vars.
+  vars:
+    openbao_cert_bao_addr: http://127.0.0.1:18210
+    openbao_cert_ssm_param: /openbao-cert-test/approle
+    openbao_cert_aws_env:
+      AWS_ENDPOINT_URL: http://127.0.0.1:18211
+      AWS_ACCESS_KEY_ID: test-only
+      AWS_SECRET_ACCESS_KEY: test-only
+      AWS_DEFAULT_REGION: eu-west-2
   tasks:
     - name: Read the role's defaults
       ansible.builtin.include_vars:

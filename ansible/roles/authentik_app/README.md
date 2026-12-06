@@ -51,9 +51,6 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `authentik_ldaps_ttl` | `8760h` | TTL of the issued LDAPS cert. |
 | `authentik_ldaps_hosts` | `ansible_play_hosts_all` | Every app node sharing the LDAPS cert; set it to the inventory group so a `--limit` run still finds the others. |
 | `authentik_ldaps_metrics_dir` | `""` | node_exporter textfile dir for the cert's `tls_cert_not_after_seconds{cert="ldaps"}`; empty writes no metric. |
-| `authentik_ldaps_bao_addr` | `""` | OpenBao address the issuance calls (site data). |
-| `authentik_ldaps_ssm_provisioner_param` | `""` | SSM param holding the provisioner AppRole creds used to issue. |
-| `authentik_ldaps_aws_env` | `{}` | AWS creds/region for the SSM read (from tf); empty uses the ambient profile. |
 | `authentik_secret_key` | `""` | Authentik secret key (from SOPS). |
 | `authentik_pg_password` | `""` | Postgres password (from SOPS). |
 | `authentik_redis_password` | `""` | Redis password (from SOPS). |
@@ -78,7 +75,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 
 ## Dependencies
 
-`docker` (via `meta/main.yml`) — installs Docker Engine and Compose v2. `openbao_cert` (included by `ldaps_cert.yml`) keeps the LDAPS cert.
+`docker` (via `meta/main.yml`) — installs Docker Engine and Compose v2. `openbao_cert` (included by `ldaps_cert.yml`) keeps the LDAPS cert. It reads the OpenBao connection from the site's own `openbao_cert_bao_addr`, `openbao_cert_ssm_param`, `openbao_cert_aws_env` and `openbao_cert_ca_path`; this role passes none of them, so a site that aliases one of them to another of its vars can't loop.
 
 ## What it does
 
