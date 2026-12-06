@@ -1,0 +1,15 @@
+---
+# Runs the role on both targets as one cert's holders, one host at a time as
+# a rolling deploy does. shared.yml calls this as a separate run, so an
+# expected failure can't end the test.
+- name: Converge the targets that share one cert
+  hosts: all
+  serial: 1
+  vars_files:
+    - vars.yml
+  vars:
+    openbao_cert_shared_hosts: [openbao-cert-a, openbao-cert-b]
+  tasks:
+    - name: Run the openbao_cert role
+      ansible.builtin.include_role:
+        name: openbao_cert

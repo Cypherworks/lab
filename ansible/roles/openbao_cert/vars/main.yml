@@ -6,11 +6,48 @@ openbao_cert_wanted_sans: >-
      | map('regex_replace', '^', 'DNS:') | list
      + openbao_cert_ip_sans | map('regex_replace', '^', 'IP:') | list }}
 
+# The hosts whose cert this host may hold: the sharing hosts, else itself.
+openbao_cert_holders: "{{ openbao_cert_shared_hosts or [inventory_hostname] }}"
+
+# Holders with the right names, current CA and life left, in listed order.
+openbao_cert_good_holders: >-
+  {{ openbao_cert_held_info.results
+     | selectattr('valid_at', 'defined')
+     | selectattr('valid_at.renew')
+     | selectattr('subject.commonName', '==', openbao_cert_common_name)
+     | selectattr('subject_alt_name', 'subset', openbao_cert_wanted_sans)
+     | selectattr('subject_alt_name', 'superset', openbao_cert_wanted_sans)
+     | selectattr('authority_key_identifier', '==',
+                  openbao_cert_ca_info.subject_key_identifier)
+     | map(attribute='item.item') | list }}
+
+# True when this host keeps another holder's cert rather than its own.
+openbao_cert_takes_peer_cert: >-
+  {{ not openbao_cert_needs_issue | bool
+     and openbao_cert_source != inventory_hostname }}
+
+# The cert and key the host should hold: a fresh issue, else the source's.
+openbao_cert_new_cert: >-
+  {{ openbao_cert_issue.json.data.certificate
+     if openbao_cert_needs_issue | bool
+     else (openbao_cert_held.results
+           | selectattr('item', '==', openbao_cert_source) | first
+          ).content | b64decode | trim }}
+openbao_cert_new_key: >-
+  {{ openbao_cert_issue.json.data.private_key
+     if openbao_cert_needs_issue | bool
+     else openbao_cert_source_key.content | b64decode | trim }}
+
+# The parsed fields of the cert the source holder has.
+openbao_cert_source_info: >-
+  {{ openbao_cert_held_info.results
+     | selectattr('item.item', '==', openbao_cert_source) | first }}
+
 # Unix seconds: from the fresh issue if there was one, else the cert held.
 openbao_cert_not_after: >-
   {{ openbao_cert_issue.json.data.expiration
      if openbao_cert_issue.json is defined
-     else ((openbao_cert_current_info.not_after
+     else ((openbao_cert_source_info.not_after
             | to_datetime('%Y%m%d%H%M%SZ'))
            - ('19700101000000Z' | to_datetime('%Y%m%d%H%M%SZ'))
           ).total_seconds() | int }}
