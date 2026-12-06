@@ -3,7 +3,8 @@
 # real unpoller image on what they wrote, started with the command the
 # rendered compose gives it, against a controller address that refuses. Checks
 # the config holds no password and the password file is root-only, unpoller
-# loads both and tries the configured controller, a second run changes
+# loads both and tries the configured controller at the refresh interval set,
+# a second run changes
 # nothing, turning it off removes the files, and a missing login fails the
 # run. Also renders the compose and scrape config with it off, on, and on with
 # client series kept. Needs Docker, and internet for the images and apt. From
@@ -27,8 +28,11 @@
       monitoring_unpoller_url: https://127.0.0.1:9
       monitoring_unpoller_user: poller-test-only
       monitoring_unpoller_password: 'pass"word-test-only'
+      monitoring_unpoller_interval: 15s
+      monitoring_unpoller_scrape_interval: 15s
     _off:
       monitoring_unpoller_url: ""
+    _refresh: '\[ERROR\] background metrics refresh failed'
   tasks:
     - name: Clear what a failed run left behind for debugging
       ansible.builtin.shell: docker rm -f {{ _host }} {{ _poller }} 2>/dev/null; true
@@ -136,10 +140,10 @@
                   _service.image] + _service.command }}"
       changed_when: true
 
-    - name: Wait for unpoller to try the controller
+    - name: Wait for unpoller to try the controller twice
       ansible.builtin.command: docker logs {{ _poller }}
       register: _poller_logs
-      until: "'Auth or Connection Error' in _poller_logs.stdout ~ _poller_logs.stderr"
+      until: (_poller_logs.stdout ~ _poller_logs.stderr) is search('(?s)' ~ _refresh ~ '.*' ~ _refresh)
       retries: 30
       delay: 2
       changed_when: false
@@ -164,6 +168,10 @@
       vars:
         _logs: "{{ _poller_logs.stdout ~ _poller_logs.stderr }}"
         _parsed: "{{ _written_config | from_yaml }}"
+        _tried: "{{ _logs | regex_findall('([0-9]+):([0-9]+):([0-9]+) ' ~ _refresh) }}"
+        _apart: >-
+          {{ (_tried[1][0] | int * 3600 + _tried[1][1] | int * 60 + _tried[1][2] | int)
+             - (_tried[0][0] | int * 3600 + _tried[0][1] | int * 60 + _tried[0][2] | int) }}
       ansible.builtin.assert:
         that:
           - _modes.stdout_lines == [_config ~ '/unpoller.yaml 0 0 644', _config ~ '/unpoller_password 0 0 600']
@@ -178,6 +186,8 @@
           - _parsed.influxdb.disable is sameas true
           - _parsed.prometheus.disable is sameas false
           - _parsed.prometheus.http_listen == '0.0.0.0:9130'
+          - _parsed.prometheus.interval == '15s'
+          - _apart | int == 15
           - _parsed.poller.quiet is sameas true
           - _run_on.rc == 0
           - "'restart requested' in _run_on.stdout"
@@ -219,6 +229,7 @@
       ansible.builtin.assert:
         that:
           - _job.metrics_path == '/metrics'
+          - _job.scrape_interval == '15s'
           - "_job.static_configs == [{'targets': ['unpoller:9130'], 'labels': {'instance': 'unpoller'}}]"
           - "_job.metric_relabel_configs == [{'source_labels': ['__name__'], 'regex': 'unpoller_client_.*', 'action': 'drop'}]"
           - "'metric_relabel_configs' not in _kept"

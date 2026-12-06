@@ -269,6 +269,7 @@ scrape_configs:
 {% if monitoring_unpoller_url %}
   # unpoller in the stack, serving the UniFi controller's devices and sites.
   - job_name: unifi
+    scrape_interval: {{ monitoring_unpoller_scrape_interval }}
     metrics_path: /metrics
     static_configs:
       - targets: ["unpoller:9130"]

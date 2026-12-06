@@ -27,6 +27,7 @@ monitoring_retention: "30d"          # modest, given constrained storage
 monitoring_logs_retention: "30d"     # VictoriaLogs retention, same constrained budget
 monitoring_victorialogs_syslog_port: null  # UDP syslog into VictoriaLogs; null keeps it off
 monitoring_scrape_interval: "30s"
+monitoring_vmsingle_latency_offset: "30s"  # how old a sample is before queries see it
 
 # Who reaches vmsingle through vmauth on 8428 (SOPS); none leaves it internal.
 monitoring_vmsingle_readers: []      # [{name, password}]: queries only
@@ -95,6 +96,8 @@ monitoring_unpoller_url: ""                  # https://unifi.example.com
 monitoring_unpoller_user: ""                 # a local View Only admin
 monitoring_unpoller_password: ""             # SOPS
 monitoring_unpoller_verify_ssl: true
+monitoring_unpoller_interval: "60s"         # how often it reads the controller
+monitoring_unpoller_scrape_interval: "{{ monitoring_scrape_interval }}"
 # Client series name each client by name, MAC and IP; false drops them.
 monitoring_unpoller_client_metrics: false
 
