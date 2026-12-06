@@ -1,0 +1,242 @@
+---
+# Issues one cert to two throwaway Debian 13 containers that share it, the way
+# nodes behind one name do, run one host at a time as a rolling deploy runs.
+# Proves the first run issues once and both hold that cert with its key; a
+# re-run changes nothing; a rebuilt host takes its peer's cert instead of a new
+# one; a changed SAN reissues once for both; a host holding a different cert
+# takes the first listed host's; an unreachable peer doesn't stop the run; and
+# a host missing from the shared list stops with a clear message. Uses the dev
+# OpenBao and moto from pki_services.yml, so it needs what issue.yml needs and
+# can't run alongside it. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/openbao_cert/tests/shared.yml
+- name: Verify hosts that share a cert get one cert between them
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  # The nested converge resolves a relative roles path against its own dir.
+  environment:
+    ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: openbao-cert-test
+    _targets: [openbao-cert-a, openbao-cert-b]
+    _bao: openbao-cert-bao
+    _ssm: openbao-cert-ssm
+    _bao_port: 18210
+    _ssm_port: 18211
+    _ssm_param: /openbao-cert-test/approle
+    _domain: example.test
+    _aws_env:
+      AWS_ENDPOINT_URL: "http://127.0.0.1:{{ _ssm_port }}"
+      AWS_ACCESS_KEY_ID: test-only
+      AWS_SECRET_ACCESS_KEY: test-only
+      AWS_DEFAULT_REGION: eu-west-2
+    _converge: >-
+      ansible-playbook -i {{ _targets | join(',') }}, -c community.docker.docker
+      {{ playbook_dir }}/converge_shared.yml
+    _bao_exec: >-
+      docker exec -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN=test-root {{ _bao }}
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _targets | join(' ') }} {{ _bao }} {{ _ssm }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create {{ _net }}
+      changed_when: true
+
+    - name: Start OpenBao and SSM
+      ansible.builtin.include_tasks: pki_services.yml
+
+    - name: Start the targets, with node_exporter's textfile directory
+      ansible.builtin.command: >-
+        docker run -d --name {{ item }} --network {{ _net }} debian:13 sh -c
+        'apt-get update -qq && apt-get install -y -qq python3 sudo &&
+        mkdir -p /var/lib/prometheus/node-exporter && touch /ready && exec sleep infinity'
+      loop: "{{ _targets }}"
+      changed_when: true
+
+    - name: Wait for the targets' Python
+      ansible.builtin.command: docker exec {{ item }} test -f /ready
+      loop: "{{ _targets }}"
+      register: _ready
+      until: _ready.rc == 0
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Count the certs before the first run
+      ansible.builtin.command: "{{ _bao_exec }} bao list -format=json pki/certs"
+      register: _certs_before
+      changed_when: false
+
+    - name: First run issues the cert
+      ansible.builtin.command: "{{ _converge }}"
+      changed_when: true
+
+    - name: Read both targets after the first run
+      ansible.builtin.include_tasks: read_shared_state.yml
+
+    - name: One cert was issued and both targets hold it with its key
+      ansible.builtin.assert:
+        that:
+          - _issued | int == (_certs_before.stdout | from_json | length) + 1
+          - _a.serial == _b.serial
+          - _a.key_matches and _b.key_matches
+          - _a.sans == ['DNS:alt.example.test', 'DNS:svc.example.test', 'IP:192.0.2.10']
+        fail_msg: "issued {{ _issued }}; a {{ _a }}; b {{ _b }}"
+        quiet: true
+
+    - name: Keep the first cert's serial and the count
+      ansible.builtin.set_fact:
+        _first_serial: "{{ _a.serial }}"
+        _first_issued: "{{ _issued }}"
+
+    - name: Second run
+      ansible.builtin.command: "{{ _converge }}"
+      register: _again
+      changed_when: false
+
+    - name: Read both targets after the second run
+      ansible.builtin.include_tasks: read_shared_state.yml
+
+    - name: The second run changed nothing on either target and issued nothing
+      ansible.builtin.assert:
+        that:
+          - _again.stdout is not search('changed=[1-9]')
+          - _a.serial == _first_serial
+          - _b.serial == _first_serial
+          - _issued == _first_issued
+        fail_msg: "{{ _again.stdout_lines | select('search', 'changed=') | list }}"
+        quiet: true
+
+    - name: Rebuild target B, which loses its cert
+      ansible.builtin.command: docker exec openbao-cert-b rm -rf /etc/svc/tls
+      changed_when: true
+
+    - name: Run against target B alone
+      ansible.builtin.command: "{{ _converge }} -l openbao-cert-b"
+      changed_when: true
+
+    - name: Read both targets after the rebuild
+      ansible.builtin.include_tasks: read_shared_state.yml
+
+    - name: The rebuilt host takes its peer's cert and nothing is issued
+      ansible.builtin.assert:
+        that:
+          - _b.serial == _first_serial
+          - _b.key_matches
+          - _issued == _first_issued
+        fail_msg: "issued {{ _issued }}; b {{ _b }}"
+        quiet: true
+
+    - name: Ask for a different address
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"openbao_cert_ip_sans": ["192.0.2.11"]}'
+      changed_when: true
+
+    - name: Read both targets after the SAN change
+      ansible.builtin.include_tasks: read_shared_state.yml
+
+    - name: A changed SAN issues one new cert that both targets hold
+      ansible.builtin.assert:
+        that:
+          - _issued | int == _first_issued | int + 1
+          - _a.serial != _first_serial
+          - _a.serial == _b.serial
+          - _a.key_matches and _b.key_matches
+          - _b.sans == ['DNS:alt.example.test', 'DNS:svc.example.test', 'IP:192.0.2.11']
+        fail_msg: "issued {{ _issued }}; a {{ _a }}; b {{ _b }}"
+        quiet: true
+
+    - name: Put the address back
+      ansible.builtin.command: "{{ _converge }}"
+      changed_when: true
+
+    - name: Give target B a cert of its own, as a per-host run would
+      ansible.builtin.shell: >-
+        docker exec openbao-cert-b rm -rf /etc/svc/tls &&
+        {{ _converge }} -l openbao-cert-b -e '{"openbao_cert_shared_hosts": []}'
+      changed_when: true
+
+    - name: Read both targets with different certs
+      ansible.builtin.include_tasks: read_shared_state.yml
+
+    - name: Check the targets now hold different certs
+      ansible.builtin.assert:
+        that:
+          - _a.serial != _b.serial
+        quiet: true
+
+    - name: Keep target A's serial and the count
+      ansible.builtin.set_fact:
+        _a_serial: "{{ _a.serial }}"
+        _before_split: "{{ _issued }}"
+
+    - name: Run with the targets holding different certs
+      ansible.builtin.command: "{{ _converge }}"
+      changed_when: true
+
+    - name: Read both targets after the run
+      ansible.builtin.include_tasks: read_shared_state.yml
+
+    - name: Both targets end with the first listed host's cert and nothing is issued
+      ansible.builtin.assert:
+        that:
+          - _a.serial == _a_serial
+          - _b.serial == _a_serial
+          - _b.key_matches
+          - _issued == _before_split
+        fail_msg: "issued {{ _issued }}; a {{ _a }}; b {{ _b }}"
+        quiet: true
+
+    - name: Stop target A
+      ansible.builtin.command: docker stop openbao-cert-a
+      changed_when: true
+
+    - name: Run against target B while target A is down
+      ansible.builtin.command: "{{ _converge }} -l openbao-cert-b"
+      register: _peer_down
+      changed_when: false
+      failed_when: false
+
+    - name: Read target B with its peer down
+      ansible.builtin.include_tasks: read_state.yml
+      vars:
+        _target: openbao-cert-b
+
+    - name: An unreachable peer doesn't stop the run, and target B keeps its cert
+      ansible.builtin.assert:
+        that:
+          - _peer_down.rc == 0
+          - _peer_down.stdout is search('openbao-cert-b\s*:.*changed=0')
+          - _serial == _a_serial
+        fail_msg: "{{ _peer_down.stdout_lines[-6:] }}"
+        quiet: true
+
+    - name: Run against target B with only target A listed as a holder
+      ansible.builtin.command: >-
+        {{ _converge }} -l openbao-cert-b
+        -e '{"openbao_cert_shared_hosts": ["openbao-cert-a"]}'
+      register: _not_listed
+      changed_when: false
+      failed_when: false
+
+    - name: A host missing from the shared list stops the run before anything is read
+      ansible.builtin.assert:
+        that:
+          - _not_listed.rc != 0
+          - "'openbao_cert_shared_hosts' in _not_listed.stdout"
+        fail_msg: "{{ _not_listed.stdout_lines[-12:] }}"
+        quiet: true
+
+    - name: Remove the test containers and network
+      ansible.builtin.shell: >-
+        docker rm -f {{ _targets | join(' ') }} {{ _bao }} {{ _ssm }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false

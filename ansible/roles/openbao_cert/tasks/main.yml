@@ -1,7 +1,9 @@
 ---
 # Reads the host's cert and OpenBao's CA, decides per host whether to issue,
-# then logs in once and issues only for the hosts that need it. Secrets stay
-# in no_log tasks; their failures are reported by the task after each one.
+# then logs in once and issues only for the hosts that need it. Hosts sharing
+# one cert each read every holder's and reach the same choice, so a batch
+# issues at most one cert and they take each other's. Secrets stay in no_log
+# tasks; their failures are reported by the task after each one.
 - name: Check the cert settings
   ansible.builtin.assert:
     that:
@@ -16,6 +18,17 @@
       _pki_role and _ssm_param set
     quiet: true
 
+- name: Check this host is one of the hosts sharing the cert
+  ansible.builtin.assert:
+    that:
+      - >-
+        openbao_cert_shared_hosts | length == 0
+        or inventory_hostname in openbao_cert_shared_hosts
+    fail_msg: >-
+      {{ inventory_hostname }} isn't in openbao_cert_shared_hosts
+      ({{ openbao_cert_shared_hosts | join(', ') }}), so it can't hold their cert
+    quiet: true
+
 - name: Create the cert directory
   become: true
   ansible.builtin.file:
@@ -25,12 +38,16 @@
     group: "{{ openbao_cert_group }}"
     mode: "0750"
 
-- name: Read the cert the host holds now
+# No run_once: with ignore_unreachable it ends the play when a holder is down.
+- name: Read the cert each holder has now
   become: true
+  delegate_to: "{{ item }}"
   ansible.builtin.slurp:
     src: "{{ openbao_cert_dir }}/{{ openbao_cert_name }}.crt"
-  register: openbao_cert_current
+  loop: "{{ openbao_cert_holders }}"
+  register: openbao_cert_held
   failed_when: false
+  ignore_unreachable: true
 
 - name: Fetch OpenBao's CA cert
   # checkov:skip=CKV_ANSIBLE_1: the CA is what later trust is built on
@@ -51,34 +68,31 @@
     content: "{{ openbao_cert_ca.content }}"
   register: openbao_cert_ca_info
 
-- name: Read the current cert's names, issuer and expiry
+- name: Read each held cert's names, issuer and expiry
   delegate_to: localhost
   become: false
   community.crypto.x509_certificate_info:
-    content: "{{ openbao_cert_current.content | b64decode }}"
+    content: "{{ item.content | b64decode }}"
     valid_at:
       renew: "+{{ openbao_cert_renew_days }}d"
-  register: openbao_cert_current_info
-  when: openbao_cert_current.content is defined
+  loop: "{{ openbao_cert_held.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: openbao_cert_held_info
+  when: item.content is defined
 
+# The host keeps the first good holder's cert; with none, it needs a new one.
 - name: Decide whether this host needs a new cert
   ansible.builtin.set_fact:
-    openbao_cert_needs_issue: >-
-      {{ openbao_cert_current.content is not defined
-         or not openbao_cert_current_info.valid_at.renew
-         or openbao_cert_current_info.subject.commonName
-            != openbao_cert_common_name
-         or (openbao_cert_current_info.subject_alt_name | sort)
-            != (openbao_cert_wanted_sans | sort)
-         or openbao_cert_current_info.authority_key_identifier
-            != openbao_cert_ca_info.subject_key_identifier }}
+    openbao_cert_source: "{{ openbao_cert_good_holders | first | default('') }}"
+    openbao_cert_needs_issue: "{{ openbao_cert_good_holders | length == 0 }}"
 
 - name: Log in to OpenBao for the hosts that need a cert
   delegate_to: localhost
   run_once: true
   become: false
   when: >-
-    ansible_play_hosts | map('extract', hostvars, 'openbao_cert_needs_issue')
+    ansible_play_batch | map('extract', hostvars, 'openbao_cert_needs_issue')
     | map('bool') | select | list | length > 0
   block:
     - name: Read the AppRole from SSM
@@ -134,6 +148,7 @@
     - name: Issue the cert from OpenBao PKI
       # checkov:skip=CKV_ANSIBLE_1: the CA is what later trust is built on
       delegate_to: localhost
+      run_once: "{{ openbao_cert_shared_hosts | length > 0 }}"
       become: false
       ansible.builtin.uri:
         url: >-
@@ -162,10 +177,23 @@
           {{ openbao_cert_issue.json.errors | default([]) | join('; ') }}
       when: openbao_cert_issue.status | default(-1) != 200
 
+- name: Read the key that goes with the cert another holder has
+  become: true
+  # delegate_to is templated before when, so an empty source needs a stand-in.
+  delegate_to: "{{ openbao_cert_source or inventory_hostname }}"
+  ansible.builtin.slurp:
+    src: "{{ openbao_cert_dir }}/{{ openbao_cert_name }}.key"
+  register: openbao_cert_source_key
+  when: openbao_cert_takes_peer_cert | bool
+  no_log: true
+
+- name: Write the new cert and key
+  when: openbao_cert_needs_issue | bool or openbao_cert_takes_peer_cert | bool
+  block:
     - name: Write the private key
       become: true
       ansible.builtin.copy:
-        content: "{{ openbao_cert_issue.json.data.private_key }}\n"
+        content: "{{ openbao_cert_new_key }}\n"
         dest: "{{ openbao_cert_dir }}/{{ openbao_cert_name }}.key"
         owner: "{{ openbao_cert_owner }}"
         group: "{{ openbao_cert_group }}"
@@ -175,7 +203,7 @@
     - name: Write the cert
       become: true
       ansible.builtin.copy:
-        content: "{{ openbao_cert_issue.json.data.certificate }}\n"
+        content: "{{ openbao_cert_new_cert }}\n"
         dest: "{{ openbao_cert_dir }}/{{ openbao_cert_name }}.crt"
         owner: "{{ openbao_cert_owner }}"
         group: "{{ openbao_cert_group }}"

@@ -1,0 +1,36 @@
+---
+# Tasks, not a play: reads both targets with read_state.yml into _a and _b
+# (serial, SANs, and whether the key matches the cert), and how many certs
+# OpenBao has issued into _issued, so a test can tell a reuse from an issue.
+- name: Read target A
+  ansible.builtin.include_tasks: read_state.yml
+  vars:
+    _target: openbao-cert-a
+
+- name: Keep what target A holds
+  ansible.builtin.set_fact:
+    _a:
+      serial: "{{ _serial }}"
+      sans: "{{ _cert.subject_alt_name | sort }}"
+      key_matches: "{{ _cert.public_key == _key.public_key }}"
+
+- name: Read target B
+  ansible.builtin.include_tasks: read_state.yml
+  vars:
+    _target: openbao-cert-b
+
+- name: Keep what target B holds
+  ansible.builtin.set_fact:
+    _b:
+      serial: "{{ _serial }}"
+      sans: "{{ _cert.subject_alt_name | sort }}"
+      key_matches: "{{ _cert.public_key == _key.public_key }}"
+
+- name: List the certs OpenBao has issued
+  ansible.builtin.command: "{{ _bao_exec }} bao list -format=json pki/certs"
+  register: _certs
+  changed_when: false
+
+- name: Count them
+  ansible.builtin.set_fact:
+    _issued: "{{ _certs.stdout | from_json | length }}"

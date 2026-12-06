@@ -31,5 +31,8 @@ openbao_cert_dir: ""
 openbao_cert_owner: root
 openbao_cert_group: root
 
+# Every host that serves this one cert (see README); empty gives each its own.
+openbao_cert_shared_hosts: []
+
 # node_exporter's textfile directory; empty writes no metric.
 openbao_cert_metrics_dir: ""

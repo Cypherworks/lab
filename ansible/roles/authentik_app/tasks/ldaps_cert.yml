@@ -1,70 +1,42 @@
 ---
-# Issue the LDAP outpost's LDAPS server cert live from OpenBao PKI at deploy,
-# so it always chains to the current internal CA and its IP SANs track the app
-# nodes SSSD dials (from ip-plan). Replaces a frozen SOPS cert that goes stale
-# on a rebuild: both the CA and the app-node IPs move, so reqcert=demand fails
-# the handshake and SSSD can't resolve LDAP users. SSSD validates the outpost
-# against the same CA.
+# The LDAP outpost's LDAPS server cert, from OpenBao PKI via openbao_cert, so
+# it chains to the current internal CA and its IP SANs track the app nodes
+# SSSD dials (from ip-plan). A frozen cert went stale on a rebuild: the CA and
+# the app-node IPs both move, reqcert=demand failed the handshake, and SSSD
+# couldn't resolve LDAP users. SSSD validates the outpost against the same CA.
 #
-# Runs on the controller (delegate_to localhost): it reaches OpenBao and holds
-# the AWS access for the tf-state lookups, so neither the AppRole secret nor
-# AWS creds land on the app tier; the nodes only receive the finished cert.
-- name: Issue the LDAPS outpost cert from OpenBao PKI
-  delegate_to: localhost
-  run_once: true
-  become: false
-  block:
-    - name: Read the provisioner AppRole creds from SSM
-      environment: "{{ authentik_ldaps_aws_env }}"
-      ansible.builtin.command:
-        argv:
-          - aws
-          - ssm
-          - get-parameter
-          - --name
-          - "{{ authentik_ldaps_ssm_provisioner_param }}"
-          - --with-decryption
-          - --query
-          - Parameter.Value
-          - --output
-          - text
-      register: authentik_ldaps_ssm
-      changed_when: false
-      no_log: true
+# The app nodes share one cert, as authentik's LDAP provider names one
+# keypair for every outpost. openbao_cert keeps it while it's good and issues
+# once for all of them when it isn't, so a re-run renders the same blueprint
+# and compose. Issuance runs on the controller; the nodes only receive the
+# finished cert and key, which land in <compose dir>/ldaps.
+- name: Keep the LDAPS outpost cert the app nodes share
+  ansible.builtin.include_role:
+    name: openbao_cert
+  vars:
+    openbao_cert_name: ldaps
+    openbao_cert_dir: "{{ authentik_compose_dir }}/ldaps"
+    openbao_cert_bao_addr: "{{ authentik_ldaps_bao_addr }}"
+    openbao_cert_pki_mount: "{{ authentik_ldaps_pki_mount }}"
+    openbao_cert_pki_role: "{{ authentik_ldaps_pki_role }}"
+    openbao_cert_ssm_param: "{{ authentik_ldaps_ssm_provisioner_param }}"
+    openbao_cert_aws_env: "{{ authentik_ldaps_aws_env }}"
+    openbao_cert_common_name: "{{ authentik_ldaps_common_name }}"
+    openbao_cert_ip_sans: "{{ authentik_ldaps_ip_sans }}"
+    openbao_cert_ttl: "{{ authentik_ldaps_ttl }}"
+    openbao_cert_shared_hosts: "{{ authentik_ldaps_hosts }}"
+    openbao_cert_metrics_dir: "{{ authentik_ldaps_metrics_dir }}"
 
-    - name: Log in with the provisioner AppRole
-      # checkov:skip=CKV_ANSIBLE_1: OpenBao bootstrap; cert issued by this PKI
-      ansible.builtin.uri:
-        url: "{{ authentik_ldaps_bao_addr }}/v1/auth/approle/login"
-        method: POST
-        body_format: json
-        body:
-          role_id: "{{ (authentik_ldaps_ssm.stdout | from_json).role_id }}"
-          secret_id: "{{ (authentik_ldaps_ssm.stdout | from_json).secret_id }}"
-        validate_certs: false
-      register: authentik_ldaps_login
-      no_log: true
+- name: Read the LDAPS cert and key the node holds
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ authentik_compose_dir }}/ldaps/ldaps.{{ item }}"
+  loop: [crt, key]
+  register: authentik_ldaps_files
+  no_log: true
 
-    - name: Issue the LDAPS cert (CN + IP SANs = the app nodes SSSD dials)
-      # checkov:skip=CKV_ANSIBLE_1: OpenBao bootstrap; cert issued by this PKI
-      ansible.builtin.uri:
-        url: "{{ authentik_ldaps_bao_addr }}/v1/{{ authentik_ldaps_pki_mount }}/issue/{{ authentik_ldaps_pki_role }}"
-        method: POST
-        headers:
-          X-Vault-Token: "{{ authentik_ldaps_login.json.auth.client_token }}"
-        body_format: json
-        body:
-          common_name: "{{ authentik_ldaps_common_name }}"
-          alt_names: "{{ authentik_ldaps_common_name }}"
-          ip_sans: "{{ authentik_ldaps_ip_sans }}"
-          ttl: "{{ authentik_ldaps_ttl }}"
-        validate_certs: false
-      register: authentik_ldaps_issue
-      no_log: true
-
-# run_once copies the result to every host, so both app nodes get one cert.
-- name: Adopt the issued LDAPS cert/key for the blueprint + compose
+- name: Adopt the LDAPS cert and key for the blueprint and compose
   ansible.builtin.set_fact:
-    ldaps_cert: "{{ authentik_ldaps_issue.json.data.certificate }}"
-    ldaps_key: "{{ authentik_ldaps_issue.json.data.private_key }}"
+    ldaps_cert: "{{ authentik_ldaps_files.results[0].content | b64decode | trim }}"
+    ldaps_key: "{{ authentik_ldaps_files.results[1].content | b64decode | trim }}"
   no_log: true

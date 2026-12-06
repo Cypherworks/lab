@@ -79,13 +79,13 @@ entries:
       evaluate_on_plan: true
 
 {% if ldaps_cert and ldaps_key %}
-  # LDAPS keypair; name carries the cert hash so rotation makes a fresh one.
+  # LDAPS keypair, updated in place. Cert {{ (ldaps_cert | hash('sha256'))[:12] }}: a new one changes this file, so authentik re-applies it.
   - model: authentik_crypto.certificatekeypair
     id: ldaps-cert
     identifiers:
-      name: "ldaps-outpost-{{ (ldaps_cert | hash('sha256'))[:12] }}"
+      name: "ldaps-outpost"
     attrs:
-      name: "ldaps-outpost-{{ (ldaps_cert | hash('sha256'))[:12] }}"
+      name: "ldaps-outpost"
       certificate_data: !Env LDAPS_CERT
       key_data: !Env LDAPS_KEY
 {% endif %}
