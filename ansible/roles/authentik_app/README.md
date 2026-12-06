@@ -42,13 +42,15 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `authentik_ldap_outpost_host` | `""` | Public Authentik URL the outpost dials back on (site data). |
 | `ldap_outpost_token` | `""` | Outpost service-account token / `AUTHENTIK_TOKEN` (from SOPS). |
 | `ldap_search_password` | `""` | App-password for the `ldap-search` bind account (SSSD bind credential; from SOPS). |
-| `ldaps_cert` | `""` | LDAPS server cert (PEM) for the outpost's 6636 listener (published on host port 636) (from SOPS); empty = self-signed. |
-| `ldaps_key` | `""` | LDAPS server key (PEM) (from SOPS). |
+| `ldaps_cert` | `""` | LDAPS server cert (PEM) for the outpost's 6636 listener (published on host port 636); set from the node's issued cert when `authentik_ldaps_pki_role` is set, else empty = self-signed. |
+| `ldaps_key` | `""` | LDAPS server key (PEM); set alongside `ldaps_cert`. |
 | `authentik_ldaps_pki_role` | `""` | OpenBao PKI role that issues the LDAPS cert; empty skips live issuance. |
 | `authentik_ldaps_pki_mount` | `pki` | OpenBao PKI mount the cert is issued from. |
 | `authentik_ldaps_common_name` | `""` | Common name on the issued LDAPS cert (site data). |
-| `authentik_ldaps_ip_sans` | `""` | IP SANs on the issued LDAPS cert; must be the app-node IPs SSSD dials (site data). |
+| `authentik_ldaps_ip_sans` | `[]` | IP SANs on the issued LDAPS cert; must be every app-node IP SSSD dials (site data). |
 | `authentik_ldaps_ttl` | `8760h` | TTL of the issued LDAPS cert. |
+| `authentik_ldaps_hosts` | `ansible_play_hosts_all` | Every app node sharing the LDAPS cert; set it to the inventory group so a `--limit` run still finds the others. |
+| `authentik_ldaps_metrics_dir` | `""` | node_exporter textfile dir for the cert's `tls_cert_not_after_seconds{cert="ldaps"}`; empty writes no metric. |
 | `authentik_ldaps_bao_addr` | `""` | OpenBao address the issuance calls (site data). |
 | `authentik_ldaps_ssm_provisioner_param` | `""` | SSM param holding the provisioner AppRole creds used to issue. |
 | `authentik_ldaps_aws_env` | `{}` | AWS creds/region for the SSM read (from tf); empty uses the ambient profile. |
@@ -76,17 +78,17 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 
 ## Dependencies
 
-`docker` (via `meta/main.yml`) — installs Docker Engine and Compose v2.
+`docker` (via `meta/main.yml`) — installs Docker Engine and Compose v2. `openbao_cert` (included by `ldaps_cert.yml`) keeps the LDAPS cert.
 
 ## What it does
 
 1. Creates the compose, blueprints, and media directories, and writes the database CA beside the compose (`postgres_ca.yml`), stopping first if `authentik_pg_tls_name` or `authentik_pg_ca_cert` is unset.
 2. Copies branding assets into `<media>/public`.
-3. When `authentik_ldaps_pki_role` is set, issues the LDAPS outpost cert from OpenBao PKI (`ldaps_cert.yml`) before the blueprint and compose consume it.
+3. When `authentik_ldaps_pki_role` is set, keeps the LDAPS outpost cert in `<compose dir>/ldaps` through `openbao_cert` (`ldaps_cert.yml`) before the blueprint and compose consume it. The app nodes share one cert, because authentik's LDAP provider names one keypair for every outpost: the role keeps the cert while it's good and issues once for all nodes when it isn't, so a re-run renders the same blueprint and compose and restarts nothing. The keypair is always `ldaps-outpost` and is updated in place; the blueprint carries the cert's hash in a comment, so a new cert changes the file and authentik re-applies it. `tests/ldaps_cert.yml` checks it.
 4. Renders the eleven integration blueprints into `authentik_blueprints_dir`: `headscale`, `core`, `recovery`, `invitation`, `nas`, `openbao`, `vcenter`, `technitium`, `ldap`, `user`, `forward_auth`. Removes dropped ones (`grafana`) from the directory; authentik then deletes their instances but keeps the objects they made, so a dropped integration's objects need a `state: absent` blueprint first. `tests/dropped_blueprints.yml` checks it.
 5. Renders the `.env` and compose file.
 6. Starts the stack (server + worker) with `docker_compose_v2`, pulling missing images.
-7. When LDAPS issuance is enabled, bounces the outpost until it serves the CA-issued cert (SAN = this node's IP).
+7. When LDAPS issuance is enabled, compares the cert the outpost serves with the node's, and only if they differ bounces the outpost until it serves the node's cert.
 
 ## Example
 

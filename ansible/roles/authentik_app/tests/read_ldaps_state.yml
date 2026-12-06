@@ -1,0 +1,43 @@
+---
+# Tasks, not a play: reads each app node's LDAP blueprint, compose and cert
+# metric into _nodes[<node>], with the LDAPS cert the compose carries parsed
+# and whether the key beside it matches.
+- name: Read each node's blueprint, compose and metric
+  ansible.builtin.command:
+    argv: [docker, exec, "{{ item.0 }}", cat, "{{ item.1 }}"]
+  loop: "{{ _targets | product(['/opt/authentik/blueprints/ldap.yaml', '/opt/authentik/compose.yaml', '/var/lib/prometheus/node-exporter/openbao-cert-ldaps.prom']) | list }}"
+  register: _ldaps_files
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Parse each node's LDAPS cert
+  community.crypto.x509_certificate_info:
+    content: "{{ (_ldaps_files.results[(i * 3) + 1].stdout | from_yaml).services.worker.environment.LDAPS_CERT }}"
+  loop: "{{ _targets }}"
+  loop_control:
+    index_var: i
+  register: _ldaps_certs
+
+- name: Parse each node's LDAPS key
+  community.crypto.openssl_privatekey_info:
+    content: "{{ (_ldaps_files.results[(i * 3) + 1].stdout | from_yaml).services.worker.environment.LDAPS_KEY }}"
+  loop: "{{ _targets }}"
+  loop_control:
+    index_var: i
+  register: _ldaps_keys
+  no_log: true
+
+- name: Keep what each node holds
+  ansible.builtin.set_fact:
+    _nodes: >-
+      {{ _nodes | default({}) | combine({item: {
+           'blueprint': _ldaps_files.results[i * 3].stdout,
+           'compose_sha': _ldaps_files.results[(i * 3) + 1].stdout | hash('sha256'),
+           'metric': _ldaps_files.results[(i * 3) + 2].stdout,
+           'serial': _ldaps_certs.results[i].serial_number | string,
+           'sans': _ldaps_certs.results[i].subject_alt_name | sort,
+           'key_matches': _ldaps_certs.results[i].public_key == _ldaps_keys.results[i].public_key}}) }}
+  loop: "{{ _targets }}"
+  loop_control:
+    index_var: i

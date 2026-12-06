@@ -1,0 +1,27 @@
+---
+# Runs the role's LDAPS cert tasks on both app nodes, one at a time as the
+# deploy rolls, then renders the LDAP blueprint and the compose from what
+# they set, as the role does. Skips the rest of the role, which needs Docker
+# and authentik. ldaps_cert.yml calls this as a separate run, with
+# ldaps_vars.yml as extra vars.
+- name: Converge the app nodes' LDAPS cert and the files that carry it
+  hosts: all
+  serial: 1
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Run the role's LDAPS cert tasks
+      ansible.builtin.include_tasks: ../tasks/ldaps_cert.yml
+
+    - name: Render the LDAP blueprint and the compose
+      ansible.builtin.template:
+        src: "../templates/{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "0640"
+      loop:
+        - { src: blueprints/ldap.yaml.j2, dest: "{{ authentik_blueprints_dir }}/ldap.yaml" }
+        - { src: compose.yaml.j2, dest: "{{ authentik_compose_dir }}/compose.yaml" }
