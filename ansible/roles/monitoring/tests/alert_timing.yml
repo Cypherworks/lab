@@ -36,6 +36,14 @@
                   exp_annotations:
                     summary: "Target down: node / node-1"
                     description: "No metrics scraped for five minutes."
+        - name: the fast textfile job leaves its hosts to node-instance
+          interval: 30s
+          input_series:
+            - series: 'up{job="node-textfile-fast",instance="node-1"}'
+              values: '0x20'
+          alert_rule_test:
+            - eval_time: 5m30s
+              alertname: TargetDown
         - name: a target down for four minutes doesn't fire
           interval: 30s
           input_series:

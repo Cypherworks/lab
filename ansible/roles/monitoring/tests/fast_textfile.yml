@@ -1,0 +1,87 @@
+---
+# Some textfile metrics change faster than the global scrape: a runner's busy
+# state lasts seconds. Job node-textfile-fast scrapes only those, from only
+# node_exporter's textfile collector, and node-instance drops them from the
+# same hosts so each series has one job. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/fast_textfile.yml
+- name: Verify the node-textfile-fast scrape job
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Make a scratch dir
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .monitoring
+      register: _scratch
+
+    - name: Render, check, and clean up
+      block:
+        - name: Point the role at two instances
+          ansible.builtin.set_fact:
+            monitoring_node_instance_targets:
+              - { target: "198.51.100.21:9100", instance: runner-1 }
+              - { target: "198.51.100.22:9100", instance: db-1 }
+
+        - name: Render the scrape config with no fast targets
+          ansible.builtin.template:
+            src: ../templates/scrape.yml.j2
+            dest: "{{ _scratch.path }}/off-scrape.yml"
+            mode: "0644"
+
+        - name: Name the fast targets but no metrics
+          ansible.builtin.set_fact:
+            monitoring_node_textfile_fast_targets:
+              - { target: "198.51.100.21:9100", instance: runner-1 }
+
+        - name: Render the scrape config with targets but no metrics
+          ansible.builtin.template:
+            src: ../templates/scrape.yml.j2
+            dest: "{{ _scratch.path }}/no-metrics-scrape.yml"
+            mode: "0644"
+
+        - name: Name the fast metrics
+          ansible.builtin.set_fact:
+            monitoring_node_textfile_fast_metrics: "runner_.*"
+
+        - name: Render the scrape config with both
+          ansible.builtin.template:
+            src: ../templates/scrape.yml.j2
+            dest: "{{ _scratch.path }}/scrape.yml"
+            mode: "0644"
+
+        - name: Assert only the named metrics move to the fast job
+          vars:
+            _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/scrape.yml') | from_yaml }}"
+            _off: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/off-scrape.yml') | from_yaml }}"
+            _no_metrics: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/no-metrics-scrape.yml') | from_yaml }}"
+            _fast: "{{ _config.scrape_configs | selectattr('job_name', 'eq', 'node-textfile-fast') | first }}"
+            _instance: "{{ _config.scrape_configs | selectattr('job_name', 'eq', 'node-instance') | first }}"
+          ansible.builtin.assert:
+            that:
+              - _fast.scrape_interval == '5s'
+              - _fast.metrics_path == '/metrics'
+              - _fast.params['collect[]'] == ['textfile']
+              - _fast.params | length == 1
+              - _fast.static_configs | map(attribute='targets') | list == [['198.51.100.21:9100']]
+              - _fast.static_configs | map(attribute='labels.instance') | list == ['runner-1']
+              - _fast.metric_relabel_configs == [dict(source_labels=['__name__'], regex='runner_.*', action='keep')]
+              - _instance.metric_relabel_configs == [dict(source_labels=['instance', '__name__'], regex='(runner\\-1);(runner_.*)', action='drop')]
+              - _instance.static_configs | map(attribute='labels.instance') | list == ['runner-1', 'db-1']
+              - _off.scrape_configs | selectattr('job_name', 'eq', 'node-textfile-fast') | list == []
+              - _off.scrape_configs | selectattr('job_name', 'eq', 'node-instance') | first is not contains('metric_relabel_configs')
+              - _no_metrics.scrape_configs | selectattr('job_name', 'eq', 'node-textfile-fast') | list == []
+              - _no_metrics.scrape_configs | selectattr('job_name', 'eq', 'node-instance') | first is not contains('metric_relabel_configs')
+            fail_msg: "{{ _config | to_json }}"
+      always:
+        - name: Remove the scratch dir
+          ansible.builtin.file:
+            path: "{{ _scratch.path }}"
+            state: absent

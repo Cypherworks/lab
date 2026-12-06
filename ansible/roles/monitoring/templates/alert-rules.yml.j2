@@ -24,8 +24,9 @@ groups:
           summary: "High CPU temperature on {{ '{{ $labels.instance }}' }}"
           description: "{{ '{{ $value }}' }}°C (warn at {{ monitoring_temp_warn_celsius }}°C)"
 
+      # node-instance already scrapes node-textfile-fast's hosts.
       - alert: TargetDown
-        expr: up == 0
+        expr: up{job!="node-textfile-fast"} == 0
         for: 5m
         labels:
           severity: critical

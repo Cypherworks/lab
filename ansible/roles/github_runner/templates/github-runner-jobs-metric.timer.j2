@@ -4,8 +4,8 @@ Description=Write the runner's state and job count for node_exporter on a timer
 
 [Timer]
 OnBootSec=1min
-OnUnitActiveSec=15s
-AccuracySec=5s
+OnUnitActiveSec={{ github_runner_metrics_interval }}
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

@@ -2,7 +2,7 @@
 # Boots systemd in a privileged container with its own dockerd and converges
 # the role as a runner that counts its jobs, without the Docker socket. Runs
 # the job-start hook twice, as the runner would before two jobs, and checks
-# the host's timer hands node_exporter a count of 2, every 15 seconds. It
+# the host's timer hands node_exporter a count of 2, every 5 seconds as set. It
 # reports the runner offline, idle or busy from its listener and worker
 # processes, and successful runs leave nothing in the journal. A job runs in
 # the runner's container and can write the count, so the hook resets a count
@@ -105,6 +105,7 @@
         echo "timer: $({{ _in_target }} systemctl is-enabled github-runner-jobs-metric.timer)" \
           "$({{ _in_target }} systemctl is-active github-runner-jobs-metric.timer)"
         echo "every: $({{ _in_target }} systemctl show -p TimersMonotonic --value github-runner-jobs-metric.timer)"
+        echo "within: $({{ _in_target }} systemctl show -p AccuracyUSec --value github-runner-jobs-metric.timer)"
       register: _two
       changed_when: true
 
@@ -126,7 +127,8 @@
           - _two.stdout is search('(?m)^# TYPE github_runner_jobs_total counter$')
           - _two.stdout is search('(?m)^github_runner_jobs_total\{runner="' ~ _target ~ '-ci"\} 2$')
           - "_two.stdout is search('(?m)^timer: enabled active$')"
-          - _two.stdout is search('OnUnitActiveUSec=15s')
+          - _two.stdout is search('OnUnitActiveUSec=5s')
+          - "_two.stdout is search('(?m)^within: 1s$')"
           - _two.stdout is search('(?m)^# TYPE github_runner_state gauge$')
           - _two.stdout is search('(?m)^github_runner_state\{runner="' ~ _target ~ '-ci",state="offline"\} 1$')
           - _two.stdout is search('(?m)^github_runner_state\{runner="' ~ _target ~ '-ci",state="idle"\} 0$')
