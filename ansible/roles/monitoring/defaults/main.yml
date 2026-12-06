@@ -1,10 +1,9 @@
 ---
 # Observability stack on one monitoring Incus instance, via docker compose:
 # VictoriaMetrics (vmsingle) for storage + scraping, vmalert for rules, Alertmanager
-# posting to Discord and healthchecks.io, and Grafana.
+# posting to Discord and healthchecks.io.
 # vmsingle over Prometheus deliberately — lighter + better compaction on the
-# resource/heat-constrained rig. PromQL-compatible, so Grafana treats it as a
-# Prometheus datasource.
+# resource/heat-constrained rig. PromQL-compatible, and vmui is its query UI.
 
 monitoring_compose_dir: /opt/monitoring
 monitoring_data_dir: "{{ monitoring_compose_dir }}/data"
@@ -16,7 +15,6 @@ monitoring_vmalert_image: "victoriametrics/vmalert:v1.102.1"
 monitoring_vmauth_image: "victoriametrics/vmauth:v1.102.1"
 monitoring_vmalert_logs_image: "victoriametrics/vmalert:v1.154.0"  # LogsQL rules need >= v1.106.0
 monitoring_alertmanager_image: "prom/alertmanager:v0.34.2"
-monitoring_grafana_image: "grafana/grafana:13.3.0"
 monitoring_redis_exporter_image: "oliver006/redis_exporter:v1.62.0"
 monitoring_blackbox_image: "prom/blackbox-exporter:v0.25.0"
 monitoring_snmp_exporter_image: "prom/snmp-exporter:v0.26.0"
@@ -39,10 +37,6 @@ monitoring_victorialogs_readers: []    # [{name, password}]: /select/ only
 monitoring_victorialogs_writers: []    # [{name, password, host}]: bulk ingest, host pinned
 monitoring_victorialogs_admin_key: ""  # SOPS, required: unlocks the admin endpoints
 
-# Anonymous view-only access, for the wall kiosk. Off by default; the deploy
-# enables it. Admin/edit stays behind Authentik OIDC.
-monitoring_grafana_anonymous_enabled: false
-
 # Scrape targets supplied by the deploy from inventory (no IPs in the role). Each
 # entry is a {target: "ip:port", instance: "hostname"} mapping so the scraped series
 # carry the real hostname as their `instance` label (dashboards read hostnames, not
@@ -61,7 +55,7 @@ monitoring_node_textfile_fast_interval: "5s" # job node-textfile-fast's pace
 
 # blackbox_exporter https probes (cert expiry). Plain list of https URLs; the URL
 # becomes the `instance` label (blackbox standard pattern).
-monitoring_blackbox_targets: []      # e.g. ["https://grafana.example.com"]
+monitoring_blackbox_targets: []      # e.g. ["https://www.example.com"]
 # Probe those URLs again, verified; trust changes rarely, so less often.
 monitoring_blackbox_verify_certs: false
 monitoring_blackbox_verify_interval: "5m"
@@ -141,18 +135,6 @@ monitoring_disk_used_percent: 85
 # Days without a good apt_maintenance run before it pages: a week and a day.
 monitoring_maintenance_overdue_days: 8
 
-# Grafana — site values from the deploy. OIDC endpoints are authentik's GLOBAL
-# ones (not per-app); verified against integrations.goauthentik.io/monitoring/grafana.
-monitoring_grafana_root_url: ""              # https://grafana.example.com
-monitoring_grafana_admin_user: "admin"
-monitoring_grafana_oidc_auth_url: ""         # https://auth.cw/application/o/authorize/
-monitoring_grafana_oidc_token_url: ""        # https://auth.cw/application/o/token/
-monitoring_grafana_oidc_api_url: ""          # https://auth.cw/application/o/userinfo/
-monitoring_grafana_oidc_signout_url: ""      # https://auth.cw/application/o/grafana/end-session/
-# Map authentik groups → Grafana roles. grafana-admins → Admin, everyone else
-# (i.e. grafana-users, who are the only ones the app lets in) → Editor.
-monitoring_grafana_role_path: "contains(groups[*], 'grafana-admins') && 'Admin' || 'Editor'"
-
 # How often Alertmanager re-notifies an alert that is still firing. 24h so an ongoing
 # outage (e.g. a host down) reminds once a day rather than every few hours.
 monitoring_alertmanager_repeat_interval: "24h"
@@ -180,9 +162,6 @@ monitoring_discord_critical_webhook_url: ""
 monitoring_discord_warning_webhook_url: ""
 # A check's ping URL. Set, a Watchdog alert pings it every minute.
 monitoring_healthchecks_ping_url: ""
-monitoring_grafana_admin_password: ""
-monitoring_grafana_oidc_client_id: ""
-monitoring_grafana_oidc_client_secret: ""
 monitoring_redis_password: ""
 
 # SNMPv3 (authPriv) creds for the Synology NAS — from SOPS (deploy). The DSM side
@@ -192,20 +171,3 @@ monitoring_snmp_v3_auth_password: ""         # SNMPv3 auth password
 monitoring_snmp_v3_priv_password: ""         # SNMPv3 privacy (encryption) password
 monitoring_snmp_v3_auth_protocol: "SHA"
 monitoring_snmp_v3_priv_protocol: "AES"
-
-# Browser-facing go2rtc base URL (Caddy front, lab domain) that the Grafana CCTV
-# iframe points at. The user's browser loads this, so it must be the Caddy route, not
-# the internal compose port. Set from the deploy (e.g. https://cctv.example.com).
-monitoring_go2rtc_public_url: ""
-
-# HASS sensor IDs for the kiosk's power tiles; site data, set from the deploy.
-monitoring_power_sensors:
-  rack_now: ""
-  rack_day: ""
-  rack_month: ""
-  desk_now: ""
-  desk_day: ""
-  desk_month: ""
-  office_now: ""
-  office_day: ""
-  office_month: ""
