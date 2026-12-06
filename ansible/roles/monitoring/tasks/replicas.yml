@@ -1,0 +1,60 @@
+---
+# Replicas reach each other only over TLS with one shared cert: vmagent
+# writes to each peer's vmauth, and the Alertmanagers gossip so each alert is
+# sent once. The cert, key and CA come from the deploy, already on the host.
+- name: Require what the replicas reach each other with
+  ansible.builtin.assert:
+    that:
+      - monitoring_replica_address is match('^[A-Za-z0-9.-]+$')
+      - monitoring_peer_addresses | reject('match', '^[A-Za-z0-9.-]+$') | list | length == 0
+      - monitoring_replica_cert_name | length > 0
+      - monitoring_replica_cert_file | length > 0
+      - monitoring_replica_key_file | length > 0
+      - monitoring_replica_ca_file | length > 0
+    fail_msg: >-
+      Replicas need monitoring_replica_address and each of
+      monitoring_peer_addresses as a host name or IP address, and
+      monitoring_replica_cert_name with the cert, key and CA files that carry
+      it.
+  when: monitoring_peer_addresses | length > 0
+
+- name: Read whether the replica cert, key and CA are on the host
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: false
+  loop:
+    - "{{ monitoring_replica_cert_file }}"
+    - "{{ monitoring_replica_key_file }}"
+    - "{{ monitoring_replica_ca_file }}"
+  register: _replica_cert_files
+  when: monitoring_peer_addresses | length > 0
+
+- name: Require the replica cert, key and CA on the host
+  ansible.builtin.assert:
+    that: _replica_cert_files.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      Replicas need the files named by monitoring_replica_cert_file, _key_file
+      and _ca_file; missing:
+      {{ _replica_cert_files.results | rejectattr('stat.exists') | map(attribute='item') | list }}
+  when: monitoring_peer_addresses | length > 0
+
+- name: Write the Alertmanager gossip TLS config
+  become: true
+  ansible.builtin.template:
+    # Resolves from tasks/ as well, so the role test can include this file.
+    src: ../templates/alertmanager-cluster.yml.j2
+    dest: "{{ monitoring_config_dir }}/alertmanager-cluster.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  when: monitoring_peer_addresses | length > 0
+  notify: Restart monitoring
+
+- name: Remove the Alertmanager gossip TLS config when there are no peers
+  become: true
+  ansible.builtin.file:
+    path: "{{ monitoring_config_dir }}/alertmanager-cluster.yml"
+    state: absent
+  when: monitoring_peer_addresses | length == 0
+  notify: Restart monitoring

@@ -1,11 +1,11 @@
 ---
 # Runs two replicas of the metrics path, a and b, each a vmsingle, vmagent and
-# vmauth started with the command the rendered compose gives it, plus a
-# stand-in target only its own vmagent scrapes. Checks each replica's scrape
-# lands in both stores, a push to one replica's vmauth lands in both under
-# its pinned labels, and a push made while the other store is down reaches
-# it once it is back. Needs Docker, and internet for the images. From
-# ansible/:
+# vmauth started with the command and mounts the rendered compose gives it,
+# plus a stand-in target only its own vmagent scrapes. Checks each replica's
+# scrape lands in both stores over the peers' TLS listener, which refuses
+# plain HTTP, a push to one replica's vmauth lands in both under its pinned
+# labels, and a push made while the other store is down reaches it once it
+# is back. Needs Docker, and internet for the images. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/replication.yml
 - name: Verify the metrics replicate between replicas
@@ -23,12 +23,20 @@
       monitoring_vmsingle_admin_key: admin-test-only
       monitoring_victorialogs_admin_key: logs-admin-test-only
       monitoring_replica_password: replica-test-only
+      monitoring_replica_cert_name: replica.test
+      monitoring_replica_cert_file: "{{ _dir }}/certs/replica.crt"
+      monitoring_replica_key_file: "{{ _dir }}/certs/replica.key"
+      monitoring_replica_ca_file: "{{ _dir }}/certs/ca.crt"
       monitoring_scrape_interval: 2s
       monitoring_vmsingle_writers:
         - {name: headscale, password: writer-test-only, job: headscale, instance: headscale-1}
     _vars:
-      a: "{{ _common | combine({'monitoring_peer_addresses': ['b-vmauth']}) }}"
-      b: "{{ _common | combine({'monitoring_peer_addresses': ['a-vmauth']}) }}"
+      a: >-
+        {{ _common | combine({'monitoring_peer_addresses': ['b-vmauth'],
+           'monitoring_config_dir': _dir ~ '/a'}) }}
+      b: >-
+        {{ _common | combine({'monitoring_peer_addresses': ['a-vmauth'],
+           'monitoring_config_dir': _dir ~ '/b'}) }}
     _scrape: |
       scrape_configs:
         - job_name: marker
@@ -95,19 +103,25 @@
         path: "{{ _dir }}/{{ item }}"
         state: directory
         mode: "0755"
-      loop: "{{ _replicas }}"
+      loop: "{{ _replicas + ['certs'] }}"
+
+    - name: Make a CA and the replicas' shared cert
+      ansible.builtin.command:
+        argv: [docker, run, --rm, -v, "{{ _dir }}/certs:/w", -v, "{{ playbook_dir }}/make_certs.sh:/make_certs.sh:ro",
+               -w, /w, python:3.13-alpine, sh, /make_certs.sh, replica]
+      changed_when: true
 
     - name: Write each replica's configs, keys and target
       ansible.builtin.copy:
         content: "{{ _content[item.1] }}"
         dest: "{{ _dir }}/{{ item.0 }}/{{ item.1 }}"
         mode: "0644"
-      loop: "{{ _replicas | product(['scrape.yml', 'metrics', 'admin-key', 'replica-password', 'vmauth.yml']) | list }}"
+      loop: "{{ _replicas | product(['scrape.yml', 'metrics', 'vmsingle-admin-key', 'replica-password', 'vmauth.yml']) | list }}"
       vars:
         _content:
           scrape.yml: "{{ _scrape }}"
           metrics: "replica_marker{from=\"{{ item.0 }}\"} 1\n"
-          admin-key: "{{ _key }}"
+          vmsingle-admin-key: "{{ _key }}"
           replica-password: "{{ _common.monitoring_replica_password }}"
           vmauth.yml: "{{ lookup('ansible.builtin.template', '../templates/vmauth.yml.j2', template_vars=_vars[item.0]) }}"
       loop_control:
@@ -118,25 +132,16 @@
       loop: "{{ [_shared] + _replicas | map('regex_replace', '^', _prefix ~ '-') | list }}"
       changed_when: true
 
-    - name: Start each replica's vmsingle as the compose has it
+    - name: Start each replica's vmsingle and vmauth as the compose has them
       ansible.builtin.command:
-        argv: "{{ ['docker', 'run', '-d', '--name', _prefix ~ '-' ~ item ~ '-vmsingle',
-                  '--network', _prefix ~ '-' ~ item, '--network-alias', 'vmsingle',
-                  '-v', _dir ~ '/' ~ item ~ '/admin-key:/etc/vm/admin-key:ro',
-                  monitoring_vmsingle_image] + _compose[item].services.vmsingle.command }}"
-      loop: "{{ _replicas }}"
-      changed_when: true
-
-    - name: Start each replica's vmauth as the compose has it, on 8428
-      # The host publishes vmauth on 8428; with no host here, it listens there.
-      ansible.builtin.command:
-        argv: "{{ ['docker', 'run', '-d', '--name', _prefix ~ '-' ~ item ~ '-vmauth',
-                  '--network', _prefix ~ '-' ~ item, '--network-alias', 'vmauth',
-                  '-v', _dir ~ '/' ~ item ~ '/vmauth.yml:/etc/vmauth/auth.yml:ro',
-                  '-v', _dir ~ '/' ~ item ~ '/admin-key:/etc/vmauth/admin-key:ro',
-                  monitoring_vmauth_image] + _compose[item].services.vmauth.command
-                  + ['--httpListenAddr=:8428'] }}"
-      loop: "{{ _replicas }}"
+        argv: "{{ ['docker', 'run', '-d', '--name', _prefix ~ '-' ~ item.0 ~ '-' ~ item.1,
+                  '--network', _prefix ~ '-' ~ item.0, '--network-alias', item.1]
+                  + (['-v'] | product(_service.volumes | select('match', '/') | list) | flatten)
+                  + [_images[item.1]] + _service.command }}"
+      vars:
+        _service: "{{ _compose[item.0].services[item.1] }}"
+        _images: {vmsingle: "{{ monitoring_vmsingle_image }}", vmauth: "{{ monitoring_vmauth_image }}"}
+      loop: "{{ _replicas | product(['vmsingle', 'vmauth']) | list }}"
       changed_when: true
 
     - name: Start each replica's target, serving its own marker
@@ -151,10 +156,11 @@
     - name: Start each replica's vmagent as the compose has it
       ansible.builtin.command:
         argv: "{{ ['docker', 'run', '-d', '--name', _prefix ~ '-' ~ item ~ '-vmagent',
-                  '--network', _prefix ~ '-' ~ item, '--network-alias', 'vmagent',
-                  '-v', _dir ~ '/' ~ item ~ '/scrape.yml:/etc/vm/scrape.yml:ro',
-                  '-v', _dir ~ '/' ~ item ~ '/replica-password:/etc/vmagent/replica-password:ro',
-                  monitoring_vmagent_image] + _compose[item].services.vmagent.command }}"
+                  '--network', _prefix ~ '-' ~ item, '--network-alias', 'vmagent']
+                  + (['-v'] | product(_service.volumes | select('match', '/') | list) | flatten)
+                  + [monitoring_vmagent_image] + _service.command }}"
+      vars:
+        _service: "{{ _compose[item].services.vmagent }}"
       loop: "{{ _replicas }}"
       changed_when: true
 
@@ -173,7 +179,8 @@
           key: "{{ _key }}"
           writer: "{{ _writer }}"
           pushes:
-            both: {url: "http://a-vmauth:8428/api/v1/import/prometheus", body: "pushed_probe 1"}
+            both: {url: "http://a-vmauth:8427/api/v1/import/prometheus", body: "pushed_probe 1"}
+            plain: {url: "http://b-vmauth:8443/api/v1/import/prometheus", body: "plain_probe 1"}
           looks:
             a_in_b: {store: b-vmsingle, match: 'replica_marker{from="a"}'}
             b_in_a: {store: a-vmsingle, match: 'replica_marker{from="b"}'}
@@ -194,7 +201,7 @@
           key: "{{ _key }}"
           writer: "{{ _writer }}"
           pushes:
-            gap: {url: "http://a-vmauth:8428/api/v1/import/prometheus", body: "gap_probe 1"}
+            gap: {url: "http://a-vmauth:8427/api/v1/import/prometheus", body: "gap_probe 1"}
           looks:
             gap_in_a: {store: a-vmsingle, match: gap_probe}
       register: _probe_down
@@ -243,11 +250,17 @@
         _back: "{{ _probe_back.stdout | from_json }}"
         _pinned: {__name__: pushed_probe, job: headscale, instance: headscale-1}
         _a: "{{ _compose.a.services }}"
+        _lone: >-
+          {{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2',
+             template_vars=_vars.a | combine({'monitoring_peer_addresses': [],
+             'monitoring_vmsingle_writers': []})) | from_yaml }}
       ansible.builtin.assert:
         that:
           - _up.a_in_b | length == 1
           - _up.b_in_a | length == 1
           - _up.push_both == 204
+          # Plain HTTP on 8443 gets no answer; a_in_b shows it serves TLS.
+          - _up.push_plain == 0
           - _up.pushed_in_a == [_pinned]
           - _up.pushed_in_b == [_pinned]
           - _down.push_gap == 204
@@ -258,7 +271,13 @@
           - "'--promscrape.config=/etc/vm/scrape.yml' in _a.vmagent.command"
           - "_a.vmagent.command | select('match', '--remoteWrite.url=') | list
              == ['--remoteWrite.url=http://vmsingle:8428/api/v1/write',
-                 '--remoteWrite.url=http://b-vmauth:8428/api/v1/write']"
+                 '--remoteWrite.url=https://b-vmauth:8443/api/v1/write']"
+          - "_a.vmagent.command | select('match', '--remoteWrite.tlsServerName=') | list
+             == ['--remoteWrite.tlsServerName=', '--remoteWrite.tlsServerName=replica.test']"
+          - "_a.vmagent.command | select('match', '--remoteWrite.tlsCAFile=') | list
+             == ['--remoteWrite.tlsCAFile=', '--remoteWrite.tlsCAFile=/etc/vmagent/ca.pem']"
+          - "_a.vmauth.ports == ['8428:8427', '8443:8443']"
+          - "'vmauth' not in _lone.services"
           - "_a.vmagent.volumes | select('search', '/etc/vm/scrape.yml:ro') | list | length == 1"
           - "_a.vmagent.volumes | select('search', '/etc/vmagent/replica-password:ro') | list | length == 1"
         fail_msg: >-

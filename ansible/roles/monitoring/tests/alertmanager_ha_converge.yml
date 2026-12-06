@@ -22,7 +22,7 @@
         mode: "0755"
 
     - name: Run the role's tasks
-      ansible.builtin.include_tasks: ../tasks/alertmanager_cluster.yml
+      ansible.builtin.include_tasks: ../tasks/replicas.yml
 
   handlers:
     - name: Restart monitoring

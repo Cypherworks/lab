@@ -36,12 +36,13 @@ monitoring_peer_addresses: []
 monitoring_replica_address: ""
 # SOPS, the same on every replica: how replicas write to each other.
 monitoring_replica_password: ""
-# The DNS name the Alertmanager cluster cert carries; also its gossip label.
-monitoring_alertmanager_cluster_name: ""
+# The DNS name the replicas' shared cert carries, which each checks the
+# others by. Also the Alertmanager gossip label.
+monitoring_replica_cert_name: ""
 # Host paths of that cert, its key (readable by the Alertmanager uid) and CA.
-monitoring_alertmanager_cluster_cert_file: ""
-monitoring_alertmanager_cluster_key_file: ""
-monitoring_alertmanager_cluster_ca_file: ""
+monitoring_replica_cert_file: ""
+monitoring_replica_key_file: ""
+monitoring_replica_ca_file: ""
 
 # Who reaches vmsingle through vmauth on 8428 (SOPS); none leaves it internal.
 monitoring_vmsingle_readers: []      # [{name, password, ui}]: queries; ui adds vmui

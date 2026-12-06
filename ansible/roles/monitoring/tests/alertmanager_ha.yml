@@ -4,10 +4,10 @@
 # Alertmanager started with the command and mounts the rendered compose gives
 # it, on the file the role wrote. Checks the two Alertmanagers gossip over
 # mutual TLS, one alert from both vmalerts reaches the receiver once, each
-# vmalert signs in to both Alertmanagers, an outsider holding a cert from the
-# same CA under another name can't join, a second run changes nothing, the
-# file goes with the peers, and bad settings fail the run. Needs Docker, and
-# internet for the images and apt. From ansible/:
+# vmalert notifies only its own Alertmanager, an outsider holding a cert
+# from the same CA under another name can't join, a second run changes
+# nothing, the file goes with the peers, and bad settings fail the run.
+# Needs Docker, and internet for the images and apt. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/alertmanager_ha.yml
 - name: Verify the Alertmanager cluster
@@ -19,8 +19,8 @@
     _prefix: monitoring-amha
     _host: "{{ _prefix }}-host"
     _shared: "{{ _prefix }}-shared"
-    _subnet: 172.29.94.0/24
-    _ips: {a: 172.29.94.11, b: 172.29.94.12, rogue: 172.29.94.13}
+    _subnet: 198.18.94.0/24
+    _ips: {a: 198.18.94.11, b: 198.18.94.12, rogue: 198.18.94.13}
     _replicas: [a, b]
     _parts: [vmsingle, vmalert, alertmanager]
     _extras: [host, hook, rogue]
@@ -36,14 +36,14 @@
       monitoring_replica_password: replica-test-only
       monitoring_peer_addresses: ["{{ _ips.b }}"]
       monitoring_replica_address: "{{ _ips.a }}"
-      monitoring_alertmanager_cluster_name: cluster.test
-      monitoring_alertmanager_cluster_cert_file: /certs/cluster.crt
-      monitoring_alertmanager_cluster_key_file: /certs/cluster.key
-      monitoring_alertmanager_cluster_ca_file: /certs/ca.crt
+      monitoring_replica_cert_name: cluster.test
+      monitoring_replica_cert_file: /certs/cluster.crt
+      monitoring_replica_key_file: /certs/cluster.key
+      monitoring_replica_ca_file: /certs/ca.crt
     _local:
-      monitoring_alertmanager_cluster_cert_file: "{{ _dir }}/certs/cluster.crt"
-      monitoring_alertmanager_cluster_key_file: "{{ _dir }}/certs/cluster.key"
-      monitoring_alertmanager_cluster_ca_file: "{{ _dir }}/certs/ca.crt"
+      monitoring_replica_cert_file: "{{ _dir }}/certs/cluster.crt"
+      monitoring_replica_key_file: "{{ _dir }}/certs/cluster.key"
+      monitoring_replica_ca_file: "{{ _dir }}/certs/ca.crt"
     _vars:
       a: >-
         {{ _settings | combine(_local, {'monitoring_config_dir': _dir ~ '/a',
@@ -51,19 +51,6 @@
       b: >-
         {{ _settings | combine(_local, {'monitoring_config_dir': _dir ~ '/b',
            'monitoring_peer_addresses': [_ips.a], 'monitoring_replica_address': _ips.b}) }}
-    _make_certs: |
-      set -e
-      apk add -q openssl
-      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-        -keyout ca.key -out ca.crt -subj /CN=test-ca -days 1
-      for name in cluster rogue; do
-        openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-          -keyout $name.key -out $name.csr -subj /CN=$name.test
-        printf 'subjectAltName=DNS:%s.test\nextendedKeyUsage=serverAuth,clientAuth\n' $name > $name.ext
-        openssl x509 -req -in $name.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
-          -out $name.crt -days 1 -extfile $name.ext
-      done
-      chmod 0644 *
     _am_config: |
       route: {receiver: hook, group_by: [alertname], group_wait: 1s, group_interval: 5m, repeat_interval: 4h}
       receivers: [{name: hook, webhook_configs: [{url: "http://hook:8080/"}]}]
@@ -166,7 +153,8 @@
 
     - name: Make a CA, the cluster's cert and an outsider's cert from the same CA
       ansible.builtin.command:
-        argv: [docker, run, --rm, -v, "{{ _dir }}/certs:/w", -w, /w, python:3.13-alpine, sh, -c, "{{ _make_certs }}"]
+        argv: [docker, run, --rm, -v, "{{ _dir }}/certs:/w", -v, "{{ playbook_dir }}/make_certs.sh:/make_certs.sh:ro",
+               -w, /w, python:3.13-alpine, sh, /make_certs.sh, cluster, rogue]
       changed_when: true
 
     - name: Write the converge settings
@@ -203,10 +191,9 @@
         - {vars: {monitoring_replica_address: ""}, says: no replica address}
         - {vars: {monitoring_replica_address: "192.0.2.1/24"}, says: replica address not an address}
         - {vars: {monitoring_peer_addresses: ["http://192.0.2.2"]}, says: peer not an address}
-        - {vars: {monitoring_alertmanager_api_users: []}, says: Alertmanager not published}
-        - {vars: {monitoring_alertmanager_cluster_name: ""}, says: no cluster name}
-        - {vars: {monitoring_alertmanager_cluster_key_file: ""}, says: no key file}
-        - {vars: {monitoring_alertmanager_cluster_cert_file: /certs/missing.crt}, says: cert file missing}
+        - {vars: {monitoring_replica_cert_name: ""}, says: no cluster name}
+        - {vars: {monitoring_replica_key_file: ""}, says: no key file}
+        - {vars: {monitoring_replica_cert_file: /certs/missing.crt}, says: cert file missing}
       loop_control:
         label: "{{ item.says }}"
       register: _run_refused
@@ -403,7 +390,9 @@
           {{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2',
              template_vars=_settings | combine({'monitoring_peer_addresses': []})) | from_yaml }}
         _a: "{{ _compose.a.services }}"
-        _urls: ["http://alertmanager:9093", "http://{{ _ips.b }}:9093"]
+        _unpublished: >-
+          {{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2',
+             template_vars=_vars.a | combine({'monitoring_alertmanager_api_users': []})) | from_yaml }}
         _sent_a: "{{ _seen.sent.a }}"
         _sent_b: "{{ _seen.sent.b }}"
       ansible.builtin.assert:
@@ -413,23 +402,27 @@
           - "'restart requested' not in _run_again.stdout"
           - "'restart requested' in _run_none.stdout"
           - _refused | rejectattr('rc') | list | length == 0
-          - _refused | rejectattr('stdout', 'search', 'Alertmanager peers need') | list | length == 0
+          - _refused | rejectattr('stdout', 'search', 'Replicas need') | list | length == 0
           - _mode.stdout == '0 644'
           - _gone.rc != 0
           - "_seen.clusters.a == {'status': 'ready', 'peers': _pair}"
           - "_seen.clusters.b == {'status': 'ready', 'peers': _pair}"
           - _seen.posts == [['AlwaysFiring']]
-          - _sent_a.vmalert_alerts_sent_total | dict2items | selectattr('value', '>', 0) | list | length == 2
+          - _sent_a.vmalert_alerts_sent_total | dict2items | selectattr('value', '>', 0) | map(attribute='key') | list | length == 1
+          - _sent_a.vmalert_alerts_sent_total | dict2items | selectattr('value', '>', 0) | map(attribute='key') | select('search', '//alertmanager:9093') | list | length == 1
           - _sent_a.vmalert_alerts_send_errors_total | default({}) | dict2items | selectattr('value', '>', 0) | list | length == 0
-          - _sent_b.vmalert_alerts_sent_total | dict2items | selectattr('value', '>', 0) | list | length == 2
+          - _sent_b.vmalert_alerts_sent_total | dict2items | selectattr('value', '>', 0) | map(attribute='key') | list | length == 1
+          - _sent_b.vmalert_alerts_sent_total | dict2items | selectattr('value', '>', 0) | map(attribute='key') | select('search', '//alertmanager:9093') | list | length == 1
           - _sent_b.vmalert_alerts_send_errors_total | default({}) | dict2items | selectattr('value', '>', 0) | list | length == 0
           - "_outsider.a == {'status': 'ready', 'peers': _pair}"
           - _outsider.rogue.peers == [_ips.rogue ~ ':9094']
           - _a.alertmanager.ports == ['9093:9093', '9094:9094']
-          - _a.vmalert.command | select('match', '--notifier.url=') | list == _urls | map('regex_replace', '^', '--notifier.url=') | list
-          - _a.vmalert.command | select('match', '--notifier.basicAuth.username=vmalert$') | list | length == 2
-          - _a.vmalert.command | select('match', '--notifier.basicAuth.passwordFile=/etc/vmalert/notifier-password$') | list | length == 2
-          - ('--remoteWrite.url=http://' ~ _ips.b ~ ':8428/api/v1/write') in _a.vmagent.command
+          - _a.vmalert.command | select('match', '--notifier.url=') | list == ['--notifier.url=http://alertmanager:9093']
+          - _a.vmalert.command | select('match', '--notifier.basicAuth.username=vmalert$') | list | length == 1
+          - _a.vmalert.command | select('match', '--notifier.basicAuth.passwordFile=/etc/vmalert/notifier-password$') | list | length == 1
+          - _unpublished.services.alertmanager.ports == ['9094:9094']
+          - _unpublished.services.alertmanager.command | select('match', '--web.config.file') | list | length == 0
+          - ('--remoteWrite.url=https://' ~ _ips.b ~ ':8443/api/v1/write') in _a.vmagent.command
           - _lone.services.alertmanager.command | select('match', '--cluster') | list | length == 0
           - _lone.services.alertmanager.ports == ['9093:9093']
         fail_msg: >-

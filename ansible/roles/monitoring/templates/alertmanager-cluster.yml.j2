@@ -6,9 +6,9 @@ tls_server_config:
   key_file: /etc/alertmanager/cluster/key.pem
   client_auth_type: RequireAndVerifyClientCert
   client_ca_file: /etc/alertmanager/cluster/ca.pem
-  client_allowed_sans: [{{ monitoring_alertmanager_cluster_name | to_json }}]
+  client_allowed_sans: [{{ monitoring_replica_cert_name | to_json }}]
 tls_client_config:
   cert_file: /etc/alertmanager/cluster/cert.pem
   key_file: /etc/alertmanager/cluster/key.pem
   ca_file: /etc/alertmanager/cluster/ca.pem
-  server_name: {{ monitoring_alertmanager_cluster_name | to_json }}
+  server_name: {{ monitoring_replica_cert_name | to_json }}

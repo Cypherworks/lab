@@ -44,13 +44,15 @@ services:
       - "--remoteWrite.tmpDataPath=/vmagent-data"
       - "--remoteWrite.url=http://vmsingle:8428/api/v1/write"
 {% for peer in monitoring_peer_addresses %}
-      - "--remoteWrite.url=http://{{ peer }}:8428/api/v1/write"
+      - "--remoteWrite.url=https://{{ peer }}:8443/api/v1/write"
 {% endfor %}
 {% if monitoring_peer_addresses %}
       # One per URL, in order; this replica's own vmsingle takes no sign-in.
 {% for peer in [''] + monitoring_peer_addresses %}
       - "--remoteWrite.basicAuth.username={{ 'replica' if peer else '' }}"
       - "--remoteWrite.basicAuth.passwordFile={{ '/etc/vmagent/replica-password' if peer else '' }}"
+      - "--remoteWrite.tlsCAFile={{ '/etc/vmagent/ca.pem' if peer else '' }}"
+      - "--remoteWrite.tlsServerName={{ monitoring_replica_cert_name if peer else '' }}"
 {% endfor %}
 {% endif %}
 {% for flag in ['configAuthKey', 'reloadAuthKey', 'flagsAuthKey', 'pprofAuthKey', 'metricsAuthKey'] %}
@@ -62,6 +64,7 @@ services:
       - {{ monitoring_config_dir }}/vmsingle-admin-key:/etc/vm/admin-key:ro
 {% if monitoring_peer_addresses %}
       - {{ monitoring_config_dir }}/replica-password:/etc/vmagent/replica-password:ro
+      - {{ monitoring_replica_ca_file }}:/etc/vmagent/ca.pem:ro
 {% endif %}
 {% if monitoring_alertmanager_api_users %}
       - {{ monitoring_config_dir }}/vmsingle-alertmanager-password:/etc/vm/alertmanager-password:ro
@@ -70,7 +73,7 @@ services:
       - vmsingle
 {% set _vmsingle_users = monitoring_vmsingle_readers + monitoring_vmsingle_writers %}
 {% set _victorialogs_users = monitoring_victorialogs_readers + monitoring_victorialogs_writers %}
-{% if _vmsingle_users or _victorialogs_users or monitoring_replica_password %}
+{% if _vmsingle_users or _victorialogs_users or monitoring_peer_addresses %}
 
   # The only way in to vmsingle and VictoriaLogs from outside the stack, on
   # 8428 and 9428, the ports their clients know them by. Readers and writers
@@ -81,18 +84,38 @@ services:
     command:
       - "--auth.config=/etc/vmauth/auth.yml"
       - "--httpListenAddr=:8427"
+{% if monitoring_peer_addresses %}
+      # The peers write here, over TLS with the replicas' shared cert. The
+      # TLS flags go by listener, in order.
+      - "--httpListenAddr=:8443"
+      - "--tls=false"
+      - "--tls=true"
+      - "--tlsCertFile="
+      - "--tlsCertFile=/etc/vmauth/cert.pem"
+      - "--tlsKeyFile="
+      - "--tlsKeyFile=/etc/vmauth/key.pem"
+      - "--tlsMinVersion="
+      - "--tlsMinVersion=TLS13"
+{% endif %}
 {% for flag in ['metricsAuthKey', 'flagsAuthKey', 'pprofAuthKey', 'reloadAuthKey'] %}
       - "--{{ flag }}=file:///etc/vmauth/admin-key"
 {% endfor %}
     volumes:
       - {{ monitoring_config_dir }}/vmauth.yml:/etc/vmauth/auth.yml:ro
       - {{ monitoring_config_dir }}/vmsingle-admin-key:/etc/vmauth/admin-key:ro
+{% if monitoring_peer_addresses %}
+      - {{ monitoring_replica_cert_file }}:/etc/vmauth/cert.pem:ro
+      - {{ monitoring_replica_key_file }}:/etc/vmauth/key.pem:ro
+{% endif %}
     ports:
-{% if _vmsingle_users or monitoring_replica_password %}
+{% if _vmsingle_users %}
       - "8428:8427"
 {% endif %}
 {% if _victorialogs_users %}
       - "9428:8427"
+{% endif %}
+{% if monitoring_peer_addresses %}
+      - "8443:8443"
 {% endif %}
     depends_on:
       - vmsingle
@@ -106,17 +129,11 @@ services:
     command:
       - "--datasource.url=http://vmsingle:8428"
       - "--remoteWrite.url=http://vmsingle:8428"
-      # Every Alertmanager, so each still hears of an alert if one is down.
+      # Only this replica's; gossip tells the peers what it has sent.
       - "--notifier.url=http://alertmanager:9093"
-{% for peer in monitoring_peer_addresses %}
-      - "--notifier.url=http://{{ peer }}:9093"
-{% endfor %}
 {% if monitoring_alertmanager_api_users %}
-      # One per URL, in order.
-{% for _ in [''] + monitoring_peer_addresses %}
       - "--notifier.basicAuth.username=vmalert"
       - "--notifier.basicAuth.passwordFile=/etc/vmalert/notifier-password"
-{% endfor %}
 {% endif %}
       - "--rule=/etc/vmalert/alert-rules.yml"
     volumes:
@@ -159,7 +176,7 @@ services:
 {% for peer in monitoring_peer_addresses %}
       - "--cluster.peer={{ peer }}:9094"
 {% endfor %}
-      - "--cluster.label={{ monitoring_alertmanager_cluster_name }}"
+      - "--cluster.label={{ monitoring_replica_cert_name }}"
       - "--cluster.tls-config=/etc/alertmanager/cluster/tls.yml"
 {% endif %}
     volumes:
@@ -169,13 +186,15 @@ services:
       - amdata:/alertmanager
 {% if monitoring_peer_addresses %}
       - {{ monitoring_config_dir }}/alertmanager-cluster.yml:/etc/alertmanager/cluster/tls.yml:ro
-      - {{ monitoring_alertmanager_cluster_cert_file }}:/etc/alertmanager/cluster/cert.pem:ro
-      - {{ monitoring_alertmanager_cluster_key_file }}:/etc/alertmanager/cluster/key.pem:ro
-      - {{ monitoring_alertmanager_cluster_ca_file }}:/etc/alertmanager/cluster/ca.pem:ro
+      - {{ monitoring_replica_cert_file }}:/etc/alertmanager/cluster/cert.pem:ro
+      - {{ monitoring_replica_key_file }}:/etc/alertmanager/cluster/key.pem:ro
+      - {{ monitoring_replica_ca_file }}:/etc/alertmanager/cluster/ca.pem:ro
 {% endif %}
-{% if monitoring_alertmanager_api_users %}
+{% if monitoring_alertmanager_api_users or monitoring_peer_addresses %}
     ports:
+{% if monitoring_alertmanager_api_users %}
       - "9093:9093"
+{% endif %}
 {% if monitoring_peer_addresses %}
       # TLS over TCP only: Alertmanager's TLS gossip sends no UDP.
       - "9094:9094"
