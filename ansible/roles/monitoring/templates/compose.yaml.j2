@@ -23,6 +23,7 @@ services:
       - "--retentionPeriod={{ monitoring_retention }}"
       - "--promscrape.config=/etc/vm/scrape.yml"
       - "--httpListenAddr=:8428"
+      - "--search.latencyOffset={{ monitoring_vmsingle_latency_offset }}"
       # Delete, snapshots, flags, metrics and the rest refuse without the key.
 {% for flag in ['deleteAuthKey', 'snapshotAuthKey', 'forceMergeAuthKey', 'forceFlushAuthKey',
                 'search.resetCacheAuthKey', 'configAuthKey', 'reloadAuthKey', 'flagsAuthKey',

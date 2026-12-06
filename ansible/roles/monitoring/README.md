@@ -41,6 +41,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `monitoring_logs_retention` | `"30d"` | VictoriaLogs retention, on the same constrained budget. |
 | `monitoring_victorialogs_syslog_port` | `null` | Host UDP port published to VictoriaLogs' syslog listener, for devices with no log shipper. Lines are stamped on receipt and carry the sender as `remote_ip`; fields are `app_name`, `hostname`, `level` and `_msg`, with `{app_name, hostname}` as the stream. Unauthenticated and cleartext, like the HTTP ingest on 9428. `null` leaves the listener off. |
 | `monitoring_scrape_interval` | `"30s"` | Global scrape interval. |
+| `monitoring_vmsingle_latency_offset` | `"30s"` | vmsingle's `-search.latencyOffset`: queries near now leave out samples younger than this, so a dashboard reads at least this far behind. vmalert's own `-rule.evalDelay` (30s) still sets when rules look, so alert timing doesn't follow it. |
 | `monitoring_grafana_anonymous_enabled` | `false` | Anonymous view-only Grafana access (for the wall kiosk); admin/edit stays behind Authentik OIDC. |
 
 ### vmsingle access
@@ -167,6 +168,8 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_unpoller_user` | `""` | The controller admin unpoller signs in as. Required with a URL. |
 | `monitoring_unpoller_password` | `""` | SOPS. That admin's password, written to a `0600` file mounted as a docker secret. Required with a URL. |
 | `monitoring_unpoller_verify_ssl` | `true` | Verify the controller's certificate. |
+| `monitoring_unpoller_interval` | `"60s"` | How often unpoller reads the controller into the cache it serves scrapes from. unpoller warns below 15s; `0s` reads the controller on every scrape. |
+| `monitoring_unpoller_scrape_interval` | `monitoring_scrape_interval` | How often job `unifi` scrapes unpoller. |
 | `monitoring_unpoller_client_metrics` | `false` | Keep the `unpoller_client_*` series, which name every client by name, MAC and IP. False drops them at scrape; site and device series still count clients. |
 
 ### CCTV embed

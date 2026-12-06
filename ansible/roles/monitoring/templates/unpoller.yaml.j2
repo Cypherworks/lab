@@ -9,6 +9,7 @@ poller:
 prometheus:
   disable: false
   http_listen: "0.0.0.0:9130"
+  interval: {{ monitoring_unpoller_interval | to_json }}
 
 influxdb:
   disable: true
