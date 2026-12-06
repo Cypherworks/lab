@@ -71,13 +71,22 @@
     - recovery
     - invitation
     - nas
-    - grafana
     - openbao
     - vcenter
     - technitium
     - ldap
     - user
     - forward_auth
+  notify: Restart authentik
+
+# authentik deletes the instance of a file it can't read; its objects stay.
+- name: Remove dropped blueprints
+  become: true
+  ansible.builtin.file:
+    path: "{{ authentik_blueprints_dir }}/{{ item }}"
+    state: absent
+  loop:
+    - grafana.yaml
   notify: Restart authentik
 
 - name: Render the Authentik env

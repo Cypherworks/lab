@@ -83,7 +83,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 1. Creates the compose, blueprints, and media directories, and writes the database CA beside the compose (`postgres_ca.yml`), stopping first if `authentik_pg_tls_name` or `authentik_pg_ca_cert` is unset.
 2. Copies branding assets into `<media>/public`.
 3. When `authentik_ldaps_pki_role` is set, issues the LDAPS outpost cert from OpenBao PKI (`ldaps_cert.yml`) before the blueprint and compose consume it.
-4. Renders the twelve integration blueprints into `authentik_blueprints_dir`: `headscale`, `core`, `recovery`, `invitation`, `nas`, `grafana`, `openbao`, `vcenter`, `technitium`, `ldap`, `user`, `forward_auth`. `grafana` only deletes Grafana's SSO app, provider and `grafana-users` group: authentik keeps a dropped blueprint's objects, so the deletions need a blueprint of their own. `tests/grafana_blueprint.yml` checks it.
+4. Renders the eleven integration blueprints into `authentik_blueprints_dir`: `headscale`, `core`, `recovery`, `invitation`, `nas`, `openbao`, `vcenter`, `technitium`, `ldap`, `user`, `forward_auth`. Removes dropped ones (`grafana`) from the directory; authentik then deletes their instances but keeps the objects they made, so a dropped integration's objects need a `state: absent` blueprint first. `tests/dropped_blueprints.yml` checks it.
 5. Renders the `.env` and compose file.
 6. Starts the stack (server + worker) with `docker_compose_v2`, pulling missing images.
 7. When LDAPS issuance is enabled, bounces the outpost until it serves the CA-issued cert (SAN = this node's IP).
