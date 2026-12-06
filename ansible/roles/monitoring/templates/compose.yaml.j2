@@ -43,14 +43,14 @@ services:
       # A store that is down gets what it missed from here once it is back.
       - "--remoteWrite.tmpDataPath=/vmagent-data"
       - "--remoteWrite.url=http://vmsingle:8428/api/v1/write"
-{% for url in monitoring_peer_urls %}
-      - "--remoteWrite.url={{ url }}/api/v1/write"
+{% for peer in monitoring_peer_addresses %}
+      - "--remoteWrite.url=http://{{ peer }}:8428/api/v1/write"
 {% endfor %}
-{% if monitoring_peer_urls %}
+{% if monitoring_peer_addresses %}
       # One per URL, in order; this replica's own vmsingle takes no sign-in.
-{% for url in [''] + monitoring_peer_urls %}
-      - "--remoteWrite.basicAuth.username={{ 'replica' if url else '' }}"
-      - "--remoteWrite.basicAuth.passwordFile={{ '/etc/vmagent/replica-password' if url else '' }}"
+{% for peer in [''] + monitoring_peer_addresses %}
+      - "--remoteWrite.basicAuth.username={{ 'replica' if peer else '' }}"
+      - "--remoteWrite.basicAuth.passwordFile={{ '/etc/vmagent/replica-password' if peer else '' }}"
 {% endfor %}
 {% endif %}
 {% for flag in ['configAuthKey', 'reloadAuthKey', 'flagsAuthKey', 'pprofAuthKey', 'metricsAuthKey'] %}
@@ -60,7 +60,7 @@ services:
       - vmagentdata:/vmagent-data
       - {{ monitoring_config_dir }}/scrape.yml:/etc/vm/scrape.yml:ro
       - {{ monitoring_config_dir }}/vmsingle-admin-key:/etc/vm/admin-key:ro
-{% if monitoring_peer_urls %}
+{% if monitoring_peer_addresses %}
       - {{ monitoring_config_dir }}/replica-password:/etc/vmagent/replica-password:ro
 {% endif %}
 {% if monitoring_alertmanager_api_users %}
@@ -106,10 +106,17 @@ services:
     command:
       - "--datasource.url=http://vmsingle:8428"
       - "--remoteWrite.url=http://vmsingle:8428"
+      # Every Alertmanager, so each still hears of an alert if one is down.
       - "--notifier.url=http://alertmanager:9093"
+{% for peer in monitoring_peer_addresses %}
+      - "--notifier.url=http://{{ peer }}:9093"
+{% endfor %}
 {% if monitoring_alertmanager_api_users %}
+      # One per URL, in order.
+{% for _ in [''] + monitoring_peer_addresses %}
       - "--notifier.basicAuth.username=vmalert"
       - "--notifier.basicAuth.passwordFile=/etc/vmalert/notifier-password"
+{% endfor %}
 {% endif %}
       - "--rule=/etc/vmalert/alert-rules.yml"
     volumes:
@@ -145,14 +152,34 @@ services:
 {% if monitoring_alertmanager_api_users %}
       - "--web.config.file=/etc/alertmanager/secrets/web.yml"
 {% endif %}
+{% if monitoring_peer_addresses %}
+      # Gossip with the peers over mutual TLS, so each alert is sent once.
+      - "--cluster.listen-address=0.0.0.0:9094"
+      - "--cluster.advertise-address={{ monitoring_replica_address }}:9094"
+{% for peer in monitoring_peer_addresses %}
+      - "--cluster.peer={{ peer }}:9094"
+{% endfor %}
+      - "--cluster.label={{ monitoring_alertmanager_cluster_name }}"
+      - "--cluster.tls-config=/etc/alertmanager/cluster/tls.yml"
+{% endif %}
     volumes:
       - {{ monitoring_config_dir }}/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - {{ monitoring_config_dir }}/alertmanager-templates:/etc/alertmanager/templates:ro
       - {{ monitoring_config_dir }}/alertmanager-secrets:/etc/alertmanager/secrets:ro
       - amdata:/alertmanager
+{% if monitoring_peer_addresses %}
+      - {{ monitoring_config_dir }}/alertmanager-cluster.yml:/etc/alertmanager/cluster/tls.yml:ro
+      - {{ monitoring_alertmanager_cluster_cert_file }}:/etc/alertmanager/cluster/cert.pem:ro
+      - {{ monitoring_alertmanager_cluster_key_file }}:/etc/alertmanager/cluster/key.pem:ro
+      - {{ monitoring_alertmanager_cluster_ca_file }}:/etc/alertmanager/cluster/ca.pem:ro
+{% endif %}
 {% if monitoring_alertmanager_api_users %}
     ports:
       - "9093:9093"
+{% if monitoring_peer_addresses %}
+      # TLS over TCP only: Alertmanager's TLS gossip sends no UDP.
+      - "9094:9094"
+{% endif %}
 {% endif %}
 
   redis_exporter:

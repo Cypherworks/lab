@@ -91,7 +91,7 @@
     _vmauth_url: http://vmauth:8427
     _vm_url: http://vmsingle:8428
     _vmagent_url: http://vmagent:8429
-    _peer: {monitoring_peer_urls: ["http://192.0.2.12:8428"]}
+    _peer: {monitoring_peer_addresses: [192.0.2.12]}
     _first_requests:
       nobody: {url: "{{ _vmauth_url }}/api/v1/query?query=up"}
       wrong: {url: "{{ _vmauth_url }}/api/v1/query?query=up", cred: "dashboard:not-it"}
@@ -223,10 +223,8 @@
           says: replica is taken
         - vars: {monitoring_replica_password: "a%{HOME}"}
           says: replica password has %{
-        - vars: {monitoring_peer_urls: ["http://192.0.2.12:8428"], monitoring_replica_password: ""}
+        - vars: {monitoring_peer_addresses: [192.0.2.12], monitoring_replica_password: ""}
           says: peers need the replica password
-        - vars: {monitoring_peer_urls: ["http://192.0.2.12:8428/"]}
-          says: peer url has a path
       loop_control:
         label: "{{ item.says }}"
       register: _run_refused

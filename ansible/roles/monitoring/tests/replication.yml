@@ -27,8 +27,8 @@
       monitoring_vmsingle_writers:
         - {name: headscale, password: writer-test-only, job: headscale, instance: headscale-1}
     _vars:
-      a: "{{ _common | combine({'monitoring_peer_urls': ['http://b-vmauth:8427']}) }}"
-      b: "{{ _common | combine({'monitoring_peer_urls': ['http://a-vmauth:8427']}) }}"
+      a: "{{ _common | combine({'monitoring_peer_addresses': ['b-vmauth']}) }}"
+      b: "{{ _common | combine({'monitoring_peer_addresses': ['a-vmauth']}) }}"
     _scrape: |
       scrape_configs:
         - job_name: marker
@@ -127,13 +127,15 @@
       loop: "{{ _replicas }}"
       changed_when: true
 
-    - name: Start each replica's vmauth as the compose has it
+    - name: Start each replica's vmauth as the compose has it, on 8428
+      # The host publishes vmauth on 8428; with no host here, it listens there.
       ansible.builtin.command:
         argv: "{{ ['docker', 'run', '-d', '--name', _prefix ~ '-' ~ item ~ '-vmauth',
                   '--network', _prefix ~ '-' ~ item, '--network-alias', 'vmauth',
                   '-v', _dir ~ '/' ~ item ~ '/vmauth.yml:/etc/vmauth/auth.yml:ro',
                   '-v', _dir ~ '/' ~ item ~ '/admin-key:/etc/vmauth/admin-key:ro',
-                  monitoring_vmauth_image] + _compose[item].services.vmauth.command }}"
+                  monitoring_vmauth_image] + _compose[item].services.vmauth.command
+                  + ['--httpListenAddr=:8428'] }}"
       loop: "{{ _replicas }}"
       changed_when: true
 
@@ -171,7 +173,7 @@
           key: "{{ _key }}"
           writer: "{{ _writer }}"
           pushes:
-            both: {url: "http://a-vmauth:8427/api/v1/import/prometheus", body: "pushed_probe 1"}
+            both: {url: "http://a-vmauth:8428/api/v1/import/prometheus", body: "pushed_probe 1"}
           looks:
             a_in_b: {store: b-vmsingle, match: 'replica_marker{from="a"}'}
             b_in_a: {store: a-vmsingle, match: 'replica_marker{from="b"}'}
@@ -192,7 +194,7 @@
           key: "{{ _key }}"
           writer: "{{ _writer }}"
           pushes:
-            gap: {url: "http://a-vmauth:8427/api/v1/import/prometheus", body: "gap_probe 1"}
+            gap: {url: "http://a-vmauth:8428/api/v1/import/prometheus", body: "gap_probe 1"}
           looks:
             gap_in_a: {store: a-vmsingle, match: gap_probe}
       register: _probe_down
@@ -256,7 +258,7 @@
           - "'--promscrape.config=/etc/vm/scrape.yml' in _a.vmagent.command"
           - "_a.vmagent.command | select('match', '--remoteWrite.url=') | list
              == ['--remoteWrite.url=http://vmsingle:8428/api/v1/write',
-                 '--remoteWrite.url=http://b-vmauth:8427/api/v1/write']"
+                 '--remoteWrite.url=http://b-vmauth:8428/api/v1/write']"
           - "_a.vmagent.volumes | select('search', '/etc/vm/scrape.yml:ro') | list | length == 1"
           - "_a.vmagent.volumes | select('search', '/etc/vmagent/replica-password:ro') | list | length == 1"
         fail_msg: >-

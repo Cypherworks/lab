@@ -53,6 +53,9 @@
   when: monitoring_alertmanager_api_users | length == 0
   notify: Restart monitoring
 
+- name: Cluster Alertmanager with the peers, or remove its config without
+  ansible.builtin.include_tasks: alertmanager_cluster.yml
+
 - name: Put vmauth in front of vmsingle and lock the admin endpoints
   ansible.builtin.include_tasks: vmauth.yml
 

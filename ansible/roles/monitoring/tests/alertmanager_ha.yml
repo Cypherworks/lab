@@ -1,0 +1,438 @@
+---
+# Runs the role's Alertmanager cluster tasks on a throwaway Debian 13
+# container, then two replicas, a and b, each a vmsingle, vmalert and
+# Alertmanager started with the command and mounts the rendered compose gives
+# it, on the file the role wrote. Checks the two Alertmanagers gossip over
+# mutual TLS, one alert from both vmalerts reaches the receiver once, each
+# vmalert signs in to both Alertmanagers, an outsider holding a cert from the
+# same CA under another name can't join, a second run changes nothing, the
+# file goes with the peers, and bad settings fail the run. Needs Docker, and
+# internet for the images and apt. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/alertmanager_ha.yml
+- name: Verify the Alertmanager cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _prefix: monitoring-amha
+    _host: "{{ _prefix }}-host"
+    _shared: "{{ _prefix }}-shared"
+    _subnet: 172.29.94.0/24
+    _ips: {a: 172.29.94.11, b: 172.29.94.12, rogue: 172.29.94.13}
+    _replicas: [a, b]
+    _parts: [vmsingle, vmalert, alertmanager]
+    _extras: [host, hook, rogue]
+    _dir: "{{ playbook_dir }}/.amha"
+    _config: /opt/monitoring/config
+    _converge: >-
+      ansible-playbook -i {{ _host }}, -c community.docker.docker
+      {{ playbook_dir }}/alertmanager_ha_converge.yml -e @{{ _dir }}/settings.json
+    _settings:
+      monitoring_alertmanager_api_users: [{name: dashboard, password: dashboard-test-only}]
+      monitoring_alertmanager_vmalert_password: vmalert-test-only
+      monitoring_alertmanager_vmsingle_password: vmsingle-test-only
+      monitoring_replica_password: replica-test-only
+      monitoring_peer_addresses: ["{{ _ips.b }}"]
+      monitoring_replica_address: "{{ _ips.a }}"
+      monitoring_alertmanager_cluster_name: cluster.test
+      monitoring_alertmanager_cluster_cert_file: /certs/cluster.crt
+      monitoring_alertmanager_cluster_key_file: /certs/cluster.key
+      monitoring_alertmanager_cluster_ca_file: /certs/ca.crt
+    _local:
+      monitoring_alertmanager_cluster_cert_file: "{{ _dir }}/certs/cluster.crt"
+      monitoring_alertmanager_cluster_key_file: "{{ _dir }}/certs/cluster.key"
+      monitoring_alertmanager_cluster_ca_file: "{{ _dir }}/certs/ca.crt"
+    _vars:
+      a: >-
+        {{ _settings | combine(_local, {'monitoring_config_dir': _dir ~ '/a',
+           'monitoring_peer_addresses': [_ips.b], 'monitoring_replica_address': _ips.a}) }}
+      b: >-
+        {{ _settings | combine(_local, {'monitoring_config_dir': _dir ~ '/b',
+           'monitoring_peer_addresses': [_ips.a], 'monitoring_replica_address': _ips.b}) }}
+    _make_certs: |
+      set -e
+      apk add -q openssl
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+        -keyout ca.key -out ca.crt -subj /CN=test-ca -days 1
+      for name in cluster rogue; do
+        openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+          -keyout $name.key -out $name.csr -subj /CN=$name.test
+        printf 'subjectAltName=DNS:%s.test\nextendedKeyUsage=serverAuth,clientAuth\n' $name > $name.ext
+        openssl x509 -req -in $name.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+          -out $name.crt -days 1 -extfile $name.ext
+      done
+      chmod 0644 *
+    _am_config: |
+      route: {receiver: hook, group_by: [alertname], group_wait: 1s, group_interval: 5m, repeat_interval: 4h}
+      receivers: [{name: hook, webhook_configs: [{url: "http://hook:8080/"}]}]
+    _rules: |
+      groups:
+        - name: test
+          interval: 2s
+          rules:
+            - alert: AlwaysFiring
+              expr: vector(1)
+    _hook: |
+      import http.server, json
+      posts = []
+      class Hook(http.server.BaseHTTPRequestHandler):
+          def do_POST(self):
+              body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+              posts.append([alert["labels"]["alertname"] for alert in body["alerts"]])
+              self.send_response(200)
+              self.end_headers()
+          def do_GET(self):
+              self.send_response(200)
+              self.end_headers()
+              self.wfile.write(json.dumps(posts).encode())
+          def log_message(self, *args):
+              pass
+      http.server.HTTPServer(("", 8080), Hook).serve_forever()
+    _probe: |
+      import base64, json, re, sys, time, urllib.error, urllib.request
+      spec = json.loads(sys.argv[1])
+      def ask(url, cred=""):
+          request = urllib.request.Request(url)
+          if cred:
+              token = base64.b64encode(cred.encode()).decode()
+              request.add_header("Authorization", "Basic " + token)
+          try:
+              with urllib.request.urlopen(request, timeout=5) as reply:
+                  return reply.status, reply.read().decode()
+          except urllib.error.HTTPError as err:
+              return err.code, ""
+          except OSError as err:
+              return 0, str(err)
+      def cluster(ip, cred):
+          status, body = ask("http://" + ip + ":9093/api/v2/status", cred)
+          if status != 200:
+              return {"status": status, "peers": []}
+          found = json.loads(body)["cluster"]
+          return {"status": found.get("status"), "peers": sorted(p["address"] for p in found.get("peers") or [])}
+      def posts():
+          status, body = ask("http://hook:8080/")
+          return [p for p in json.loads(body) if "AlwaysFiring" in p] if status == 200 else []
+      def sent(name):
+          body = ask("http://" + name + ":8880/metrics")[1]
+          counts = {}
+          for line in body.splitlines():
+              found = re.match(r'(vmalert_alerts_(?:sent|send_errors)_total)\{.*addr="([^"]+)".*\} (\S+)$', line)
+              if found:
+                  counts.setdefault(found[1], {})[found[2]] = float(found[3])
+          return counts
+      seen = {}
+      if spec["stage"] == "cluster":
+          for _ in range(90):
+              seen["clusters"] = {r: cluster(ip, spec["reader"]) for r, ip in spec["replicas"].items()}
+              if all(c["status"] == "ready" and len(c["peers"]) == 2 for c in seen["clusters"].values()):
+                  break
+              time.sleep(1)
+          for _ in range(90):
+              if posts():
+                  break
+              time.sleep(1)
+          time.sleep(40)
+          seen["posts"] = posts()
+          seen["sent"] = {r: sent(r + "-vmalert") for r in spec["replicas"]}
+      else:
+          time.sleep(20)
+          seen["a"] = cluster(spec["replicas"]["a"], spec["reader"])
+          seen["rogue"] = cluster(spec["rogue"], "")
+      print(json.dumps(seen))
+    _probe_run: [docker, run, --rm, --network, "{{ _shared }}", python:3.13-alpine, python3, -c]
+    _containers: >-
+      {{ (_replicas | product(_parts) | map('join', '-') | list + _extras)
+         | map('regex_replace', '^', _prefix ~ '-') | list }}
+    _networks: "{{ [_shared] + _replicas | map('regex_replace', '^', _prefix ~ '-') | list }}"
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _containers | join(' ') }} 2>/dev/null;
+        docker network rm {{ _networks | join(' ') }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Create the working directories
+      ansible.builtin.file:
+        path: "{{ _dir }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [certs, a, a/alertmanager-templates, a/alertmanager-secrets, b, b/alertmanager-templates, b/alertmanager-secrets]
+
+    - name: Make a CA, the cluster's cert and an outsider's cert from the same CA
+      ansible.builtin.command:
+        argv: [docker, run, --rm, -v, "{{ _dir }}/certs:/w", -w, /w, python:3.13-alpine, sh, -c, "{{ _make_certs }}"]
+      changed_when: true
+
+    - name: Write the converge settings
+      ansible.builtin.copy:
+        content: "{{ _settings | to_json }}"
+        dest: "{{ _dir }}/settings.json"
+        mode: "0644"
+
+    - name: Start a Debian 13 host holding the certs
+      ansible.builtin.shell: >-
+        docker run -d --name {{ _host }} debian:13 sleep infinity &&
+        docker cp {{ _dir }}/certs {{ _host }}:/certs
+      changed_when: true
+
+    - name: Give it Python for Ansible
+      ansible.builtin.command: >-
+        docker exec {{ _host }} sh -c
+        'apt-get update -qq && apt-get install -y -qq python3 >/dev/null'
+      changed_when: true
+
+    - name: Converge with a peer
+      ansible.builtin.command: "{{ _converge }}"
+      register: _run_first
+      changed_when: true
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command: "{{ _converge }}"
+      register: _run_again
+      changed_when: false
+
+    - name: Converge with settings the role must refuse
+      ansible.builtin.command: "{{ _converge }} -e '{{ item.vars | to_json }}'"
+      loop:
+        - {vars: {monitoring_replica_address: ""}, says: no replica address}
+        - {vars: {monitoring_replica_address: "192.0.2.1/24"}, says: replica address not an address}
+        - {vars: {monitoring_peer_addresses: ["http://192.0.2.2"]}, says: peer not an address}
+        - {vars: {monitoring_alertmanager_api_users: []}, says: Alertmanager not published}
+        - {vars: {monitoring_alertmanager_cluster_name: ""}, says: no cluster name}
+        - {vars: {monitoring_alertmanager_cluster_key_file: ""}, says: no key file}
+        - {vars: {monitoring_alertmanager_cluster_cert_file: /certs/missing.crt}, says: cert file missing}
+      loop_control:
+        label: "{{ item.says }}"
+      register: _run_refused
+      changed_when: false
+      failed_when: false
+
+    - name: Read how the cluster config is kept
+      ansible.builtin.command: docker exec {{ _host }} stat -c '%u %a' {{ _config }}/alertmanager-cluster.yml
+      register: _mode
+      changed_when: false
+
+    - name: Copy the cluster config to each replica
+      ansible.builtin.shell: >-
+        docker cp {{ _host }}:{{ _config }}/alertmanager-cluster.yml {{ _dir }}/{{ item }}/alertmanager-cluster.yml
+        && chmod 0644 {{ _dir }}/{{ item }}/alertmanager-cluster.yml
+      loop: "{{ _replicas }}"
+      changed_when: true
+
+    - name: Converge with no peers
+      ansible.builtin.command: "{{ _converge }} -e '{\"monitoring_peer_addresses\": []}'"
+      register: _run_none
+      changed_when: true
+
+    - name: Read whether the cluster config went with the peers
+      ansible.builtin.command: docker exec {{ _host }} test -e {{ _config }}/alertmanager-cluster.yml
+      register: _gone
+      changed_when: false
+      failed_when: false
+
+    - name: Hash the Alertmanager passwords as htpasswd does
+      ansible.builtin.command:
+        argv: [docker, run, --rm, "httpd:2.4-alpine", htpasswd, -nbB, "{{ item.name }}", "{{ item.password }}"]
+      loop:
+        - {name: dashboard, password: dashboard-test-only}
+        - {name: vmalert, password: vmalert-test-only}
+      loop_control:
+        label: "{{ item.name }}"
+      register: _hashes
+      changed_when: false
+
+    - name: Write each replica's other configs
+      ansible.builtin.copy:
+        content: "{{ _content[item.1] }}"
+        dest: "{{ _dir }}/{{ item.0 }}/{{ item.1 }}"
+        mode: "0644"
+      loop: >-
+        {{ _replicas | product(['alertmanager.yml', 'alertmanager-secrets/web.yml', 'alert-rules.yml',
+           'vmalert-notifier-password', 'vmsingle-admin-key']) | list }}
+      vars:
+        _content:
+          alertmanager.yml: "{{ _am_config }}"
+          alertmanager-secrets/web.yml: >-
+            {{ {'basic_auth_users': dict(_hashes.results | map(attribute='stdout') | map('split', ':') | list)} | to_nice_yaml }}
+          alert-rules.yml: "{{ _rules }}"
+          vmalert-notifier-password: vmalert-test-only
+          vmsingle-admin-key: admin-test-only
+      loop_control:
+        label: "{{ item.0 }}/{{ item.1 }}"
+
+    - name: Render each replica's compose
+      ansible.builtin.set_fact:
+        _compose: >-
+          {{ _compose | default({}) | combine({item: lookup('ansible.builtin.template',
+             '../templates/compose.yaml.j2', template_vars=_vars[item]) | from_yaml}) }}
+      loop: "{{ _replicas }}"
+
+    - name: Make the networks
+      ansible.builtin.command: >-
+        docker network create {{ '--subnet ' ~ _subnet if item == _shared else '' }} {{ item }}
+      loop: "{{ _networks }}"
+      changed_when: true
+
+    - name: Start the receiver
+      ansible.builtin.command:
+        argv: [docker, run, -d, --name, "{{ _prefix }}-hook", --network, "{{ _shared }}", --network-alias, hook,
+               python:3.13-alpine, python3, -c, "{{ _hook }}"]
+      changed_when: true
+
+    - name: Start each replica's vmsingle as the compose has it
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'run', '-d', '--name', _prefix ~ '-' ~ item ~ '-vmsingle',
+                  '--network', _prefix ~ '-' ~ item, '--network-alias', 'vmsingle']
+                  + (['-v'] | product(_service.volumes | select('match', '/') | list) | flatten)
+                  + [monitoring_vmsingle_image] + _service.command }}"
+      vars:
+        _service: "{{ _compose[item].services.vmsingle }}"
+      loop: "{{ _replicas }}"
+      changed_when: true
+
+    - name: Start each replica's Alertmanager as the compose has it, at its address
+      ansible.builtin.shell: >-
+        docker run -d --name {{ _name }} --network {{ _shared }} --ip {{ _ips[item] }}
+        {% for volume in _service.volumes | select('match', '/') %}-v {{ volume }} {% endfor %}
+        {{ monitoring_alertmanager_image }} {{ _service.command | map('quote') | join(' ') }}
+        && docker network connect --alias alertmanager {{ _prefix }}-{{ item }} {{ _name }}
+      vars:
+        _name: "{{ _prefix }}-{{ item }}-alertmanager"
+        _service: "{{ _compose[item].services.alertmanager }}"
+      loop: "{{ _replicas }}"
+      changed_when: true
+
+    - name: Start each replica's vmalert as the compose has it
+      ansible.builtin.shell: >-
+        docker run -d --name {{ _name }} --network {{ _prefix }}-{{ item }}
+        {% for volume in _service.volumes | select('match', '/') %}-v {{ volume }} {% endfor %}
+        {{ monitoring_vmalert_image }} {{ _service.command | map('quote') | join(' ') }}
+        && docker network connect --alias {{ item }}-vmalert {{ _shared }} {{ _name }}
+      vars:
+        _name: "{{ _prefix }}-{{ item }}-vmalert"
+        _service: "{{ _compose[item].services.vmalert }}"
+      loop: "{{ _replicas }}"
+      changed_when: true
+
+    - name: Wait for the cluster and count what reaches the receiver
+      ansible.builtin.command:
+        argv: "{{ _probe_run + [_probe, _spec | to_json] }}"
+      vars:
+        _spec:
+          stage: cluster
+          replicas: {a: "{{ _ips.a }}", b: "{{ _ips.b }}"}
+          reader: "dashboard:dashboard-test-only"
+      register: _probe_cluster
+      changed_when: false
+
+    - name: Start an outsider with a cert from the same CA under another name
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name
+          - "{{ _prefix }}-rogue"
+          - --network
+          - "{{ _shared }}"
+          - --ip
+          - "{{ _ips.rogue }}"
+          - -v
+          - "{{ _dir }}/a/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"
+          - -v
+          - "{{ _dir }}/a/alertmanager-cluster.yml:/etc/alertmanager/cluster/tls.yml:ro"
+          - -v
+          - "{{ _dir }}/certs/rogue.crt:/etc/alertmanager/cluster/cert.pem:ro"
+          - -v
+          - "{{ _dir }}/certs/rogue.key:/etc/alertmanager/cluster/key.pem:ro"
+          - -v
+          - "{{ _dir }}/certs/ca.crt:/etc/alertmanager/cluster/ca.pem:ro"
+          - "{{ monitoring_alertmanager_image }}"
+          - --config.file=/etc/alertmanager/alertmanager.yml
+          - --cluster.listen-address=0.0.0.0:9094
+          - --cluster.advertise-address={{ _ips.rogue }}:9094
+          - --cluster.peer={{ _ips.a }}:9094
+          - --cluster.label=cluster.test
+          - --cluster.tls-config=/etc/alertmanager/cluster/tls.yml
+      changed_when: true
+
+    - name: Ask who the outsider and a see
+      ansible.builtin.command:
+        argv: "{{ _probe_run + [_probe, _spec | to_json] }}"
+      vars:
+        _spec:
+          stage: rogue
+          replicas: {a: "{{ _ips.a }}"}
+          rogue: "{{ _ips.rogue }}"
+          reader: "dashboard:dashboard-test-only"
+      register: _probe_rogue
+      changed_when: false
+
+    - name: Keep the logs for a failure
+      ansible.builtin.shell: >-
+        {% for name in _containers if name is search('alertmanager|vmalert|rogue') %}
+        echo '== {{ name }}'; docker logs --tail 8 {{ name }} 2>&1;
+        {% endfor %}
+      register: _logs
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the containers and networks
+      ansible.builtin.shell: >-
+        docker rm -f {{ _containers | join(' ') }}; docker network rm {{ _networks | join(' ') }}
+      changed_when: true
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert the Alertmanagers cluster, notify once and keep outsiders out
+      vars:
+        _seen: "{{ _probe_cluster.stdout | from_json }}"
+        _outsider: "{{ _probe_rogue.stdout | from_json }}"
+        _pair: "{{ [_ips.a ~ ':9094', _ips.b ~ ':9094'] }}"
+        _refused: "{{ _run_refused.results }}"
+        _lone: >-
+          {{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2',
+             template_vars=_settings | combine({'monitoring_peer_addresses': []})) | from_yaml }}
+        _a: "{{ _compose.a.services }}"
+        _urls: ["http://alertmanager:9093", "http://{{ _ips.b }}:9093"]
+        _sent_a: "{{ _seen.sent.a }}"
+        _sent_b: "{{ _seen.sent.b }}"
+      ansible.builtin.assert:
+        that:
+          - "'restart requested' in _run_first.stdout"
+          - "'changed=0' in _run_again.stdout"
+          - "'restart requested' not in _run_again.stdout"
+          - "'restart requested' in _run_none.stdout"
+          - _refused | rejectattr('rc') | list | length == 0
+          - _refused | rejectattr('stdout', 'search', 'Alertmanager peers need') | list | length == 0
+          - _mode.stdout == '0 644'
+          - _gone.rc != 0
+          - "_seen.clusters.a == {'status': 'ready', 'peers': _pair}"
+          - "_seen.clusters.b == {'status': 'ready', 'peers': _pair}"
+          - _seen.posts == [['AlwaysFiring']]
+          - _sent_a.vmalert_alerts_sent_total | dict2items | selectattr('value', '>', 0) | list | length == 2
+          - _sent_a.vmalert_alerts_send_errors_total | default({}) | dict2items | selectattr('value', '>', 0) | list | length == 0
+          - _sent_b.vmalert_alerts_sent_total | dict2items | selectattr('value', '>', 0) | list | length == 2
+          - _sent_b.vmalert_alerts_send_errors_total | default({}) | dict2items | selectattr('value', '>', 0) | list | length == 0
+          - "_outsider.a == {'status': 'ready', 'peers': _pair}"
+          - _outsider.rogue.peers == [_ips.rogue ~ ':9094']
+          - _a.alertmanager.ports == ['9093:9093', '9094:9094']
+          - _a.vmalert.command | select('match', '--notifier.url=') | list == _urls | map('regex_replace', '^', '--notifier.url=') | list
+          - _a.vmalert.command | select('match', '--notifier.basicAuth.username=vmalert$') | list | length == 2
+          - _a.vmalert.command | select('match', '--notifier.basicAuth.passwordFile=/etc/vmalert/notifier-password$') | list | length == 2
+          - ('--remoteWrite.url=http://' ~ _ips.b ~ ':8428/api/v1/write') in _a.vmagent.command
+          - _lone.services.alertmanager.command | select('match', '--cluster') | list | length == 0
+          - _lone.services.alertmanager.ports == ['9093:9093']
+        fail_msg: >-
+          {{ _probe_cluster.stdout }} {{ _probe_rogue.stdout }} {{ _mode.stdout }}
+          {{ _run_again.stdout[-300:] }} {{ _refused | map(attribute='stdout') | map('regex_search', 'msg.{0,200}') | list }}
+          {{ _a.alertmanager.command }} {{ _a.vmalert.command }} {{ _logs.stdout[-3000:] }}

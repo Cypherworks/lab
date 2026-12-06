@@ -1,6 +1,6 @@
 # monitoring
 
-Deploys the lab observability stack (VictoriaMetrics, VictoriaLogs, vmalert, Alertmanager to Discord and healthchecks.io, plus exporters) on one Incus host via docker compose.
+Deploys the lab observability stack (VictoriaMetrics, VictoriaLogs, vmalert, Alertmanager to Discord and healthchecks.io, plus exporters) on one Incus host via docker compose, or on several as replicas that each hold every metric.
 
 Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a generic, parameterised role. Supply site data (IPs, secrets, hostnames) from your inventory and SOPS, not from the role.
 
@@ -21,7 +21,8 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `monitoring_compose_dir` | `/opt/monitoring` | Host directory for the compose file, `.env`, and data/config trees. |
 | `monitoring_data_dir` | `{{ monitoring_compose_dir }}/data` | Persistent data root. |
 | `monitoring_config_dir` | `{{ monitoring_compose_dir }}/config` | Rendered config root (scrape, rules, Alertmanager, exporters, etc.). |
-| `monitoring_vmsingle_image` | `victoriametrics/victoria-metrics:v1.102.1` | VictoriaMetrics single-node (storage + scraping). |
+| `monitoring_vmsingle_image` | `victoriametrics/victoria-metrics:v1.102.1` | VictoriaMetrics single-node (storage). |
+| `monitoring_vmagent_image` | `victoriametrics/vmagent:v1.102.1` | vmagent, which scrapes and takes writers' imports, then writes to this vmsingle and each peer's. Keep it on vmsingle's version. |
 | `monitoring_vmalert_image` | `victoriametrics/vmalert:v1.102.1` | vmalert (rule evaluation). |
 | `monitoring_vmauth_image` | `victoriametrics/vmauth:v1.102.1` | vmauth, the only way in to vmsingle and VictoriaLogs from outside the stack. Keep it on vmsingle's version. |
 | `monitoring_alertmanager_image` | `prom/alertmanager:v0.34.2` | Alertmanager. `webhook_url_file` needs 0.28 or later. |
@@ -40,28 +41,43 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `monitoring_victorialogs_syslog_port` | `null` | Host UDP port published to VictoriaLogs' syslog listener, for devices with no log shipper. Lines are stamped on receipt and carry the sender as `remote_ip`; fields are `app_name`, `hostname`, `level` and `_msg`, with `{app_name, hostname}` as the stream. Unauthenticated and cleartext, like the HTTP ingest on 9428. `null` leaves the listener off. |
 | `monitoring_scrape_interval` | `"30s"` | Global scrape interval. |
 | `monitoring_vmsingle_latency_offset` | `"30s"` | vmsingle's `-search.latencyOffset`: queries near now leave out samples younger than this, so a dashboard reads at least this far behind. vmalert's own `-rule.evalDelay` (30s) still sets when rules look, so alert timing doesn't follow it. |
+| `monitoring_dedup_interval` | `monitoring_scrape_interval` | vmsingle's `-dedup.minScrapeInterval`: it keeps one sample per series per interval, so replicas scraping the same target store one copy. Set it no slower than the fastest scrape job, or that job loses samples. |
 
 ### vmsingle access
 
-vmsingle is never published. vmauth answers on 8428 in its place, and only when there are readers or writers; with neither, vmsingle is reachable only on the compose network. vmalert stays on the compose network and talks to vmsingle directly.
+vmsingle is never published. vmauth answers on 8428 in its place, and only when there are readers, writers or a replica password; with none, vmsingle is reachable only on the compose network. vmalert stays on the compose network and talks to vmsingle directly. Writers' imports go to vmagent, which writes them to every replica.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `monitoring_vmsingle_readers` | `[]` | Secrets. `{name, password}` users who may run instant and range queries (`/api/v1/query`, `/api/v1/query_range`) and nothing else. A reader with `ui: true` may also load vmui at `/vmui/`, which asks under `/prometheus/`: its timezone and custom dashboards, queries, and metric and label names. vmui's cardinality, top queries, relabel and export pages get "missing route". |
 | `monitoring_vmsingle_writers` | `[]` | Secrets. `{name, password, job, instance}` users who may import Prometheus text (`/api/v1/import/prometheus`) and nothing else. vmauth pins `job` and `instance` on every series a writer sends and drops any `extra_label` it asks for, so a writer's password can't write under another source's name. |
-| `monitoring_vmsingle_admin_key` | `""` | Secret, required. The key vmsingle's admin endpoints (delete, snapshots, force merge and flush, cache reset, config, reload, flags, pprof, metrics) and vmauth's own (metrics, flags, pprof, reload) want as `authKey`. vmauth routes no admin path to anyone, so only something on the compose network can use it. |
+| `monitoring_vmsingle_admin_key` | `""` | Secret, required. The key vmsingle's admin endpoints (delete, snapshots, force merge and flush, cache reset, config, reload, flags, pprof, metrics), vmagent's (config, reload, flags, pprof, metrics) and vmauth's own (metrics, flags, pprof, reload) want as `authKey`. vmauth routes no admin path to anyone, so only something on the compose network can use it. |
 
 ### VictoriaLogs access
 
-VictoriaLogs' HTTP port is never published either. The same vmauth answers on 9428 in its place, only when there are VictoriaLogs readers or writers. vmalert-logs reads it on the compose network directly, and vmsingle scrapes its metrics there. The syslog port, when `monitoring_victorialogs_syslog_port` is set, is published as it is: UDP syslog can't sign in, so anything that reaches it can write lines, under any `hostname`.
+VictoriaLogs' HTTP port is never published either. The same vmauth answers on 9428 in its place, only when there are VictoriaLogs readers or writers. vmalert-logs reads it on the compose network directly, and vmagent scrapes its metrics there. The syslog port, when `monitoring_victorialogs_syslog_port` is set, is published as it is: UDP syslog can't sign in, so anything that reaches it can write lines, under any `hostname`.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `monitoring_victorialogs_readers` | `[]` | Secrets. `{name, password}` users who may use `/select/`: LogsQL queries and the UI at `/select/vmui/`. They can't ingest or reach the admin endpoints. |
 | `monitoring_victorialogs_writers` | `[]` | Secrets. `{name, password, host}` users who may send Elasticsearch bulk lines (`/insert/elasticsearch/_bulk`, as the vector role ships) and nothing else. vmauth sets `host` on every line a writer sends, over whatever host the line, an `extra_fields` argument or a `VL-Extra-Fields` header names, so a writer's password can't write under another host's name. `host` is letters, digits, dots, dashes and underscores. |
-| `monitoring_victorialogs_admin_key` | `""` | Secret, required. The key VictoriaLogs' partition, force merge and flush, new-stream logging, flags and pprof endpoints want as `authKey`; without it anything that reached the port could detach a day's partition and hide its logs. Its `/metrics` stays open for vmsingle's scrape. `/delete/*` is off, as the role never passes `-delete.enable`. |
+| `monitoring_victorialogs_admin_key` | `""` | Secret, required. The key VictoriaLogs' partition, force merge and flush, new-stream logging, flags and pprof endpoints want as `authKey`; without it anything that reached the port could detach a day's partition and hide its logs. Its `/metrics` stays open for vmagent's scrape. `/delete/*` is off, as the role never passes `-delete.enable`. |
 
-Names are unique across all four lists, and a password can't hold `%{`, which vmauth reads as an environment placeholder. vmauth compares passwords in plain text, so its config is a root-only `0600` file.
+Names are unique across all four lists and `replica`, and a password can't hold `%{`, which vmauth reads as an environment placeholder. vmauth compares passwords in plain text, so its config is a root-only `0600` file.
+
+### Replicas
+
+Each replica runs the whole stack. Its vmagent writes what it scraped or was sent to its own vmsingle and, signed in as `replica`, to each peer's vmauth on 8428, which routes only `/api/v1/write` to vmsingle. vmagent queues writes on disk for a store that is down and sends them once it is back. Every replica scrapes every target, and `monitoring_dedup_interval` keeps one copy.
+
+Each vmalert evaluates its own vmsingle and sends to every Alertmanager on 9093, signed in as `vmalert`, so the API must be published (`monitoring_alertmanager_api_users`) and `monitoring_alertmanager_vmalert_password` the same on every replica. The Alertmanagers gossip on 9094/tcp over mutual TLS, so the first to send a notification tells the rest, and each alert goes once. Both ends of every gossip connection must present a cert for `monitoring_alertmanager_cluster_name` from the CA in `monitoring_alertmanager_cluster_ca_file`, so another cert from the same CA can't join. Alertmanager marks `--cluster.tls-config` experimental. `tests/alertmanager_ha.yml` runs two replicas and an outsider on real images.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `monitoring_peer_addresses` | `[]` | The other replicas' host names or IP addresses. Empty runs a lone stack. |
+| `monitoring_replica_address` | `""` | This replica's address as its peers reach it, which its Alertmanager advertises. Required with peers. |
+| `monitoring_replica_password` | `""` | Secret, the same on every replica, needed with peers. Set, vmauth takes the `replica` user; with peers, it is written to a root-only `0400` file vmagent reads. |
+| `monitoring_alertmanager_cluster_name` | `""` | The DNS name the cluster cert carries; also the gossip `--cluster.label`. Required with peers. |
+| `monitoring_alertmanager_cluster_cert_file` / `_key_file` / `_ca_file` | `""` | Host paths of the cluster cert, its key and the CA that signed it, such as `openbao_cert` writes with `openbao_cert_shared_hosts` naming every replica. The key must be readable by `monitoring_alertmanager_uid`. Required with peers. |
 
 ### Scrape targets (from inventory, no IPs in the role)
 
@@ -109,7 +125,7 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_incus_metrics_key` | `""` | Metrics scraper client key (PEM); mounted as a docker secret. |
 | `monitoring_headscale_target` | `""` | Headscale control-plane `/metrics` over the overlay (`tailnet-ip:9090`). |
 | `monitoring_hass_target` | `""` | Home Assistant Prometheus scrape via Caddy (`host:443`). |
-| `monitoring_hass_token` | `""` | HASS long-lived token (SOPS); rendered to a `0600` file mounted into vmsingle as a docker secret and read via `credentials_file`, never written into the scrape config. |
+| `monitoring_hass_token` | `""` | HASS long-lived token (SOPS); rendered to a `0600` file mounted into vmagent as a docker secret and read via `credentials_file`, never written into the scrape config. |
 
 ### Alert thresholds
 
@@ -130,7 +146,7 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_redis_password` | `""` | SOPS — redis_exporter connection password. |
 | `monitoring_alertmanager_api_users` | `[]` | Secrets. Readers of the Alertmanager API from outside the instance, as `{name, password}`. Set, Alertmanager is published on 9093 behind basic auth (`--web.config.file`). Empty keeps it on the compose network only. |
 | `monitoring_alertmanager_vmalert_password` | `""` | Secret, needed with API users. vmalert signs in to Alertmanager as `vmalert` with it; that name is reserved. |
-| `monitoring_alertmanager_vmsingle_password` | `""` | Secret, needed with API users. vmsingle signs in to Alertmanager as `vmsingle` with it to scrape its metrics; that name is reserved. |
+| `monitoring_alertmanager_vmsingle_password` | `""` | Secret, needed with API users. vmagent signs in to Alertmanager as `vmsingle` with it to scrape its metrics; that name is reserved. |
 
 ### SNMPv3 (Synology NAS, authPriv)
 
@@ -160,7 +176,7 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 
 ## What it does
 
-Creates the compose and config directories, then renders every config file: the scrape config, alert rules, Alertmanager config and its text template, and the blackbox and snmp exporter configs. It then removes the dropped ntfy and go2rtc config files and Grafana's config directory. Secrets (the `.env`, the HASS token file, and — when Incus metrics targets are set — the metrics client cert/key, all at mode `0600` docker-secret sources) are rendered separately. With API users set, it hashes each password on the host with `htpasswd` (bcrypt, read from stdin), rehashing only one that changed, drops users the deploy removed, and writes Alertmanager's web config and the password files vmalert and vmsingle sign in with; with none, it removes those files. It writes the vmsingle and VictoriaLogs admin keys (`0400`) and, with readers or writers set, vmauth's users (`0600`), removing those when there are none. With an unpoller URL set, it writes unpoller's config (`0644`, no password) and its password file (`0600`), and removes both when the URL is empty. It then brings the stack up with `docker_compose_v2`, removing the container of any service the compose doesn't define, and deletes the dropped ntfy volumes, which held its user database, and Grafana's.
+Creates the compose and config directories, then renders every config file: the scrape config, alert rules, Alertmanager config and its text template, and the blackbox and snmp exporter configs. It then removes the dropped ntfy and go2rtc config files and Grafana's config directory. Secrets (the `.env`, the HASS token file, and — when Incus metrics targets are set — the metrics client cert/key, all at mode `0600` docker-secret sources) are rendered separately. With API users set, it hashes each password on the host with `htpasswd` (bcrypt, read from stdin), rehashing only one that changed, drops users the deploy removed, and writes Alertmanager's web config and the password files vmalert and vmagent sign in with; with none, it removes those files. It writes the vmsingle and VictoriaLogs admin keys (`0400`) and, with readers, writers or a replica password set, vmauth's users (`0600`), removing those when there are none. With peers set, it writes the replica password (`0400`) and Alertmanager's gossip TLS config (`0644`, paths only), after checking the cert, key and CA are on the host, removing both when there are none. With an unpoller URL set, it writes unpoller's config (`0644`, no password) and its password file (`0600`), and removes both when the URL is empty. It then brings the stack up with `docker_compose_v2`, removing the container of any service the compose doesn't define, and deletes the dropped ntfy volumes, which held its user database, and Grafana's.
 
 vmsingle is used instead of Prometheus for lighter storage and better compaction on the resource- and heat-constrained rig; it is PromQL-compatible, and its own UI, vmui, is the place to run a query by hand (see `monitoring_vmsingle_readers`). Any config, env, or compose change restarts the stack.
 
@@ -182,7 +198,7 @@ vmsingle is used instead of Prometheus for lighter storage and better compaction
 
 ## Notes
 
-vmauth uses basic auth over plain HTTP, as Alertmanager's API does, so a password crosses the network in the clear. Containers on the compose network can still query and write vmsingle without signing in (not its admin endpoints): vmauth v1.102.1 couldn't be made to sign in to a vmsingle that demands basic auth. The same goes for VictoriaLogs: containers on the compose network can query and ingest without signing in, though not reach its admin endpoints. `tests/vmsingle_auth.yml` and `tests/victorialogs_auth.yml` check who gets in where, on real vmsingle, VictoriaLogs, vmauth and vmalert.
+vmauth uses basic auth over plain HTTP, as Alertmanager's API does, so a password crosses the network in the clear. Containers on the compose network can still query and write vmsingle without signing in (not its admin endpoints): vmauth v1.102.1 couldn't be made to sign in to a vmsingle that demands basic auth. The same goes for VictoriaLogs: containers on the compose network can query and ingest without signing in, though not reach its admin endpoints. Replicas write to each other the same way, so put them on a network only they and the stack's clients reach. `tests/vmsingle_auth.yml` and `tests/victorialogs_auth.yml` check who gets in where, on real vmsingle, vmagent, VictoriaLogs, vmauth and vmalert; `tests/replication.yml` runs two replicas and checks each holds what the other scraped or was sent, including what it missed while down.
 
 unpoller signs in with a username and password, not an API key: a key makes it use UniFi OS paths, which a self-hosted controller doesn't serve. It finds the controller's API paths itself and logs and skips the newer endpoints a controller lacks. Its port is never published, as client data passes through it. `tests/unpoller.yml` converges its files and starts the real image on them.
 

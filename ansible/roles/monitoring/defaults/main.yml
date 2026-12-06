@@ -30,10 +30,18 @@ monitoring_vmsingle_latency_offset: "30s"  # how old a sample is before queries 
 # One sample per series per interval: no slower than the fastest scrape.
 monitoring_dedup_interval: "{{ monitoring_scrape_interval }}"
 
-# Other replicas' vmauth base URLs, e.g. http://192.0.2.12:8428.
-monitoring_peer_urls: []
+# Other replicas' host names or IP addresses, e.g. 192.0.2.12.
+monitoring_peer_addresses: []
+# This replica's address as its peers reach it; Alertmanager advertises it.
+monitoring_replica_address: ""
 # SOPS, the same on every replica: how replicas write to each other.
 monitoring_replica_password: ""
+# The DNS name the Alertmanager cluster cert carries; also its gossip label.
+monitoring_alertmanager_cluster_name: ""
+# Host paths of that cert, its key (readable by the Alertmanager uid) and CA.
+monitoring_alertmanager_cluster_cert_file: ""
+monitoring_alertmanager_cluster_key_file: ""
+monitoring_alertmanager_cluster_ca_file: ""
 
 # Who reaches vmsingle through vmauth on 8428 (SOPS); none leaves it internal.
 monitoring_vmsingle_readers: []      # [{name, password, ui}]: queries; ui adds vmui
