@@ -6,9 +6,7 @@ skip-check:
   # non-secrets — e.g. etcd_cluster_token ("authentik-etcd"), a public bootstrap
   # cluster identifier, not a credential.
   - CKV_SECRET_6
-  # Our only http uri calls are to loopback (127.0.0.1 Grafana admin API during
-  # provisioning) and the internal Patroni REST API (no TLS by default). No external
-  # http, no MITM surface.
+  # http uri calls go only to Technitium on 127.0.0.1 and Patroni's REST API.
   - CKV2_ANSIBLE_1
   # Config task blocks group steps under a shared environment/become and are
   # intentionally fail-fast; a rescue would mask real configuration errors.

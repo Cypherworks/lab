@@ -34,7 +34,7 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `openbao` | OpenBao secrets manager — PKI, KMS auto-unseal, OIDC, SSH CA, snapshots. |
 | `openbao_cert` | A host's TLS cert from OpenBao PKI, reissued only when due. |
 | `authentik_app` | Authentik app tier against an external HA database, with an LDAP outpost. |
-| `monitoring` | VictoriaMetrics, vmalert, Alertmanager, Grafana, VictoriaLogs, and exporters. |
+| `monitoring` | VictoriaMetrics, vmalert, Alertmanager, VictoriaLogs, and exporters. |
 | `node_exporter` | Prometheus node_exporter on bare-metal hosts. |
 | `cable_modem_metrics` | A cable modem's upstream and downstream line state for node_exporter's textfile collector. |
 | `vector` | Per-host log shipping of the systemd journal to VictoriaLogs. |
