@@ -87,9 +87,11 @@ groups:
           summary: "Patroni has no primary: {{ '{{ $labels.cluster }}' }}"
           description: "No PostgreSQL primary in the {{ '{{ $labels.cluster }}' }} cluster. Auto-failover may be stuck."
 {% if monitoring_blackbox_targets %}
+{# A URL's host label is its first name past any www, so www.a.com reads "a". #}
+{% set _host_from_instance = '"host", "$1", "instance", "(?:https://)?(?:www[.])?([^.]+).*"' %}
 
       - alert: CertExpiringSoon
-        expr: label_replace(probe_ssl_earliest_cert_expiry - time() < 86400 * {{ monitoring_cert_expiry_warn_days }}, "host", "$1", "instance", "(?:https://)?([^.]+).*")
+        expr: label_replace(probe_ssl_earliest_cert_expiry - time() < 86400 * {{ monitoring_cert_expiry_warn_days }}, {{ _host_from_instance }})
         for: 1h
         labels:
           severity: warning
@@ -98,19 +100,20 @@ groups:
           description: "Under {{ monitoring_cert_expiry_warn_days }} days left, so renewal has been failing."
 
       # A failed probe reports no expiry, so the rule above can't fire for it.
+      # up exists per target even when the exporter is down.
       - alert: CertNotProbed
-        expr: (count(probe_ssl_earliest_cert_expiry) or vector(0)) < {{ (monitoring_blackbox_targets + monitoring_blackbox_node_tls_targets) | length }}
+        expr: label_replace(up{job=~"blackbox-https|blackbox-tls"} unless on (instance) probe_ssl_earliest_cert_expiry, {{ _host_from_instance }})
         for: 1h
         labels:
           severity: warning
         annotations:
-          summary: "TLS cert probe not reporting"
-          description: "Fewer targets reporting a cert than configured, so an expiry could go unseen."
+          summary: "TLS cert probe not reporting: {{ '{{ $labels.host }}' }}"
+          description: "The probe gets no cert, so its expiry would go unseen: the name doesn't resolve, the handshake fails, or the exporter is down."
 {% if monitoring_blackbox_verify_certs %}
 
       # A site that's down fails both probes, and the site's own alert covers it.
       - alert: CertUntrusted
-        expr: label_replace(probe_success{job="blackbox-https-verified"} == 0 unless on (instance) probe_success{job="blackbox-https"} == 0, "host", "$1", "instance", "(?:https://)?([^.]+).*")
+        expr: label_replace(probe_success{job="blackbox-https-verified"} == 0 unless on (instance) probe_success{job="blackbox-https"} == 0, {{ _host_from_instance }})
         for: 1h
         labels:
           severity: warning
