@@ -1,6 +1,6 @@
 # monitoring
 
-Deploys the lab observability stack (VictoriaMetrics, VictoriaLogs, vmalert, Alertmanager to Discord and healthchecks.io, Grafana, plus exporters) on one Incus host via docker compose.
+Deploys the lab observability stack (VictoriaMetrics, VictoriaLogs, vmalert, Alertmanager to Discord and healthchecks.io, plus exporters) on one Incus host via docker compose.
 
 Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a generic, parameterised role. Supply site data (IPs, secrets, hostnames) from your inventory and SOPS, not from the role.
 
@@ -8,9 +8,8 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 
 - `community.docker` collection.
 - A container/host the `docker` role can install Docker Engine and Compose v2 onto.
-- Secrets (Grafana admin/OIDC, Discord and healthchecks.io URLs, SNMPv3 creds, HASS token, UniFi controller password) supplied from SOPS.
+- Secrets (vmauth users and admin keys, Discord and healthchecks.io URLs, SNMPv3 creds, HASS token, UniFi controller password) supplied from SOPS.
 - For unpoller, a local View Only admin on the UniFi controller, with remote access and device adoption off.
-- An Authentik instance for Grafana OIDC.
 - Root via `become`.
 
 ## Role variables
@@ -21,17 +20,16 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 |----------|---------|-------------|
 | `monitoring_compose_dir` | `/opt/monitoring` | Host directory for the compose file, `.env`, and data/config trees. |
 | `monitoring_data_dir` | `{{ monitoring_compose_dir }}/data` | Persistent data root. |
-| `monitoring_config_dir` | `{{ monitoring_compose_dir }}/config` | Rendered config root (scrape, rules, Grafana provisioning, etc.). |
+| `monitoring_config_dir` | `{{ monitoring_compose_dir }}/config` | Rendered config root (scrape, rules, Alertmanager, exporters, etc.). |
 | `monitoring_vmsingle_image` | `victoriametrics/victoria-metrics:v1.102.1` | VictoriaMetrics single-node (storage + scraping). |
 | `monitoring_vmalert_image` | `victoriametrics/vmalert:v1.102.1` | vmalert (rule evaluation). |
 | `monitoring_vmauth_image` | `victoriametrics/vmauth:v1.102.1` | vmauth, the only way in to vmsingle and VictoriaLogs from outside the stack. Keep it on vmsingle's version. |
 | `monitoring_alertmanager_image` | `prom/alertmanager:v0.34.2` | Alertmanager. `webhook_url_file` needs 0.28 or later. |
-| `monitoring_grafana_image` | `grafana/grafana:13.3.0` | Grafana. 13.0 moves dashboards into unified storage with a one-way migration, so roll back from a snapshot, not by pinning an older image. Grafana runs only the plugins the image ships: startup plugin installs are off and the plugins directory is an empty read-only mount. |
 | `monitoring_redis_exporter_image` | `oliver006/redis_exporter:v1.62.0` | Redis exporter. |
 | `monitoring_blackbox_image` | `prom/blackbox-exporter:v0.25.0` | Blackbox exporter (https probes). |
 | `monitoring_snmp_exporter_image` | `prom/snmp-exporter:v0.26.0` | SNMP exporter. |
 | `monitoring_unpoller_image` | `ghcr.io/unpoller/unpoller:v5.12.0` | unpoller, the UniFi controller's API as metrics. |
-| `monitoring_victorialogs_image` | `victoriametrics/victoria-logs:v1.51.0` | VictoriaLogs (log storage + query). Not a Grafana datasource: Viewer can query any datasource, and anonymous Viewer can be on. Read it in its own UI at `/select/vmui/`, behind your proxy's login, as a VictoriaLogs reader. |
+| `monitoring_victorialogs_image` | `victoriametrics/victoria-logs:v1.51.0` | VictoriaLogs (log storage + query). Read it in its own UI at `/select/vmui/`, behind your proxy's login, as a VictoriaLogs reader. |
 
 ### Retention and scrape
 
@@ -42,15 +40,14 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `monitoring_victorialogs_syslog_port` | `null` | Host UDP port published to VictoriaLogs' syslog listener, for devices with no log shipper. Lines are stamped on receipt and carry the sender as `remote_ip`; fields are `app_name`, `hostname`, `level` and `_msg`, with `{app_name, hostname}` as the stream. Unauthenticated and cleartext, like the HTTP ingest on 9428. `null` leaves the listener off. |
 | `monitoring_scrape_interval` | `"30s"` | Global scrape interval. |
 | `monitoring_vmsingle_latency_offset` | `"30s"` | vmsingle's `-search.latencyOffset`: queries near now leave out samples younger than this, so a dashboard reads at least this far behind. vmalert's own `-rule.evalDelay` (30s) still sets when rules look, so alert timing doesn't follow it. |
-| `monitoring_grafana_anonymous_enabled` | `false` | Anonymous view-only Grafana access (for the wall kiosk); admin/edit stays behind Authentik OIDC. |
 
 ### vmsingle access
 
-vmsingle is never published. vmauth answers on 8428 in its place, and only when there are readers or writers; with neither, vmsingle is reachable only on the compose network. vmalert and Grafana stay on the compose network and talk to vmsingle directly.
+vmsingle is never published. vmauth answers on 8428 in its place, and only when there are readers or writers; with neither, vmsingle is reachable only on the compose network. vmalert stays on the compose network and talks to vmsingle directly.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `monitoring_vmsingle_readers` | `[]` | Secrets. `{name, password}` users who may run instant and range queries (`/api/v1/query`, `/api/v1/query_range`) and nothing else. |
+| `monitoring_vmsingle_readers` | `[]` | Secrets. `{name, password}` users who may run instant and range queries (`/api/v1/query`, `/api/v1/query_range`) and nothing else. A reader with `ui: true` may also load vmui at `/vmui/`, which asks under `/prometheus/`: its timezone and custom dashboards, queries, and metric and label names. vmui's cardinality, top queries, relabel and export pages get "missing route". |
 | `monitoring_vmsingle_writers` | `[]` | Secrets. `{name, password, job, instance}` users who may import Prometheus text (`/api/v1/import/prometheus`) and nothing else. vmauth pins `job` and `instance` on every series a writer sends and drops any `extra_label` it asks for, so a writer's password can't write under another source's name. |
 | `monitoring_vmsingle_admin_key` | `""` | Secret, required. The key vmsingle's admin endpoints (delete, snapshots, force merge and flush, cache reset, config, reload, flags, pprof, metrics) and vmauth's own (metrics, flags, pprof, reload) want as `authKey`. vmauth routes no admin path to anyone, so only something on the compose network can use it. |
 
@@ -122,21 +119,6 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_disk_used_percent` | `85` | Disk-used warning threshold. |
 | `monitoring_maintenance_overdue_days` | `8` | Days since a system's last successful `apt_maintenance` run before `MaintenanceOverdue` fires. A system with no good run on record fires at once, as the dashboard counts it. |
 
-### Grafana and OIDC
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `monitoring_grafana_root_url` | `""` | Public Grafana URL (e.g. `https://grafana.example.com`). |
-| `monitoring_grafana_admin_user` | `"admin"` | Grafana admin username. |
-| `monitoring_grafana_oidc_auth_url` | `""` | Authentik global authorize endpoint. |
-| `monitoring_grafana_oidc_token_url` | `""` | Authentik global token endpoint. |
-| `monitoring_grafana_oidc_api_url` | `""` | Authentik global userinfo endpoint. |
-| `monitoring_grafana_oidc_signout_url` | `""` | Authentik end-session endpoint. |
-| `monitoring_grafana_role_path` | `contains(groups[*], 'grafana-admins') && 'Admin' \|\| 'Editor'` | JMESPath mapping Authentik groups to Grafana roles (`grafana-admins` to Admin, otherwise Editor). |
-| `monitoring_grafana_admin_password` | `""` | SOPS. |
-| `monitoring_grafana_oidc_client_id` | `""` | SOPS. |
-| `monitoring_grafana_oidc_client_secret` | `""` | SOPS. |
-
 ### Alert receivers
 
 | Variable | Default | Description |
@@ -172,27 +154,15 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_unpoller_scrape_interval` | `monitoring_scrape_interval` | How often job `unifi` scrapes unpoller. |
 | `monitoring_unpoller_client_metrics` | `false` | Keep the `unpoller_client_*` series, which name every client by name, MAC and IP. False drops them at scrape; site and device series still count clients. |
 
-### CCTV embed
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `monitoring_go2rtc_public_url` | `""` | Browser-facing go2rtc base URL (Caddy front) the Grafana CCTV iframe points at. go2rtc itself runs elsewhere, from the `go2rtc` role. |
-
-### Power sensors (Home Assistant)
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `monitoring_power_sensors` | *map of nine `""` keys* | HASS power/energy sensor entity IDs for the kiosk's power tiles (now W plus day/month kWh, per location: rack, desk, office). Site-specific; empty leaves those blocks with no data. |
-
 ## Dependencies
 
 - `docker` role (meta dependency) — installs Docker Engine and Compose v2.
 
 ## What it does
 
-Creates the compose, config, and Grafana provisioning directories, then renders every config file: the scrape config, alert rules, Alertmanager config and its text template, blackbox and snmp exporter configs, Grafana datasource and dashboard provisioning, and the `lab-kiosk` dashboard laid out for a 1080p wall screen. It then removes dropped provisioned dashboards (`cctv.json`, `lab-services-nas.json`, `lab-overview.json`) so Grafana stops serving them, and the dropped ntfy and go2rtc config files. Secrets (the `.env`, the HASS token file, and — when Incus metrics targets are set — the metrics client cert/key, all at mode `0600` docker-secret sources) are rendered separately. With API users set, it hashes each password on the host with `htpasswd` (bcrypt, read from stdin), rehashing only one that changed, drops users the deploy removed, and writes Alertmanager's web config and the password files vmalert and vmsingle sign in with; with none, it removes those files. It writes the vmsingle and VictoriaLogs admin keys (`0400`) and, with readers or writers set, vmauth's users (`0600`), removing those when there are none. With an unpoller URL set, it writes unpoller's config (`0644`, no password) and its password file (`0600`), and removes both when the URL is empty. It then brings the stack up with `docker_compose_v2`, removing the container of any service the compose doesn't define, and deletes the dropped ntfy volumes, which held its user database.
+Creates the compose and config directories, then renders every config file: the scrape config, alert rules, Alertmanager config and its text template, and the blackbox and snmp exporter configs. It then removes the dropped ntfy and go2rtc config files and Grafana's config directory. Secrets (the `.env`, the HASS token file, and — when Incus metrics targets are set — the metrics client cert/key, all at mode `0600` docker-secret sources) are rendered separately. With API users set, it hashes each password on the host with `htpasswd` (bcrypt, read from stdin), rehashing only one that changed, drops users the deploy removed, and writes Alertmanager's web config and the password files vmalert and vmsingle sign in with; with none, it removes those files. It writes the vmsingle and VictoriaLogs admin keys (`0400`) and, with readers or writers set, vmauth's users (`0600`), removing those when there are none. With an unpoller URL set, it writes unpoller's config (`0644`, no password) and its password file (`0600`), and removes both when the URL is empty. It then brings the stack up with `docker_compose_v2`, removing the container of any service the compose doesn't define, and deletes the dropped ntfy volumes, which held its user database, and Grafana's.
 
-vmsingle is used instead of Prometheus for lighter storage and better compaction on the resource- and heat-constrained rig; it is PromQL-compatible, so Grafana treats it as a Prometheus datasource. Any config, env, or compose change restarts the stack.
+vmsingle is used instead of Prometheus for lighter storage and better compaction on the resource- and heat-constrained rig; it is PromQL-compatible, and its own UI, vmui, is the place to run a query by hand (see `monitoring_vmsingle_readers`). Any config, env, or compose change restarts the stack.
 
 ## Example
 
@@ -201,22 +171,19 @@ vmsingle is used instead of Prometheus for lighter storage and better compaction
   roles:
     - role: monitoring
       vars:
-        monitoring_grafana_root_url: "https://grafana.example.com"
-        monitoring_grafana_admin_password: "{{ vault_grafana_admin_password }}"
-        monitoring_grafana_oidc_client_id: "{{ vault_grafana_oidc_client_id }}"
-        monitoring_grafana_oidc_client_secret: "{{ vault_grafana_oidc_client_secret }}"
+        monitoring_vmsingle_admin_key: "{{ vault_vmsingle_admin_key }}"
+        monitoring_victorialogs_admin_key: "{{ vault_victorialogs_admin_key }}"
+        monitoring_vmsingle_readers:
+          - { name: metricsui, password: "{{ vault_vmsingle_metricsui_password }}", ui: true }
         monitoring_node_targets:
           - { target: "10.0.30.11:9100", instance: "node-a" }
           - { target: "10.0.30.12:9100", instance: "node-b" }
-        monitoring_go2rtc_public_url: "https://cctv.example.com"
 ```
 
 ## Notes
 
-vmauth uses basic auth over plain HTTP, as Alertmanager's API does, so a password crosses the network in the clear. Containers on the compose network can still query and write vmsingle without signing in (not its admin endpoints): vmauth v1.102.1 couldn't be made to sign in to a vmsingle that demands basic auth. The same goes for VictoriaLogs: containers on the compose network can query and ingest without signing in, though not reach its admin endpoints. Grafana's anonymous Viewer, when on, can query every metric through Grafana. `tests/vmsingle_auth.yml` and `tests/victorialogs_auth.yml` check who gets in where, on real vmsingle, VictoriaLogs, vmauth and vmalert.
+vmauth uses basic auth over plain HTTP, as Alertmanager's API does, so a password crosses the network in the clear. Containers on the compose network can still query and write vmsingle without signing in (not its admin endpoints): vmauth v1.102.1 couldn't be made to sign in to a vmsingle that demands basic auth. The same goes for VictoriaLogs: containers on the compose network can query and ingest without signing in, though not reach its admin endpoints. `tests/vmsingle_auth.yml` and `tests/victorialogs_auth.yml` check who gets in where, on real vmsingle, VictoriaLogs, vmauth and vmalert.
 
 unpoller signs in with a username and password, not an API key: a key makes it use UniFi OS paths, which a self-hosted controller doesn't serve. It finds the controller's API paths itself and logs and skips the newer endpoints a controller lacks. Its port is never published, as client data passes through it. `tests/unpoller.yml` converges its files and starts the real image on them.
-
-Grafana OIDC uses Authentik's global (not per-application) endpoints. Group-to-role mapping is done through `monitoring_grafana_role_path`.
 
 The HASS scrape token is a secret: a `0600` docker secret that the scrape job reads via `credentials_file`, never written in plaintext into the on-disk config.

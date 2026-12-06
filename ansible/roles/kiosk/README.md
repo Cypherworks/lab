@@ -17,8 +17,8 @@ at a single URL. No desktop environment, no window manager.
 
 ## Required variables
 
-Set either `kiosk_url`, or `kiosk_grafana_url` + `kiosk_grafana_playlist_name`
-(the role resolves the Grafana playlist's UID by name and builds the URL).
+Set `kiosk_url`, the page Chromium shows. The role stops before installing
+anything without it. `tests/kiosk_url.yml` checks that.
 
 ## Key defaults
 

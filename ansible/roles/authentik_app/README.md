@@ -35,7 +35,6 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `authentik_login_title` | `""` | Login card heading (default flow title); empty keeps the stock text. |
 | `headscale_oidc_redirect_uri` | `""` | Headscale OIDC callback (site data). |
 | `nas_oidc_redirect_uris` | `[]` | NAS (DSM) OIDC base URLs, internal + external (site data). |
-| `grafana_oidc_redirect_uri` | `""` | Grafana `generic_oauth` callback (site data). |
 | `authentik_admin_email` | `""` | Email set on the bootstrap superuser (akadmin) by the core blueprint (site data). |
 | `authentik_admin_user_enabled` | `false` | Provision an operator admin account via the user blueprint (email + password from SOPS). |
 | `authentik_admin_user_groups` | `[]` | Groups the operator admin account joins (superadmin + per-app + host login). |
@@ -61,8 +60,6 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `headscale_oidc_client_secret` | `""` | Headscale OIDC client secret (from SOPS). |
 | `nas_oidc_client_id` | `""` | NAS OIDC client id (from SOPS). |
 | `nas_oidc_client_secret` | `""` | NAS OIDC client secret (from SOPS). |
-| `grafana_oidc_client_id` | `""` | Grafana OIDC client id (from SOPS). |
-| `grafana_oidc_client_secret` | `""` | Grafana OIDC client secret (from SOPS). |
 | `openbao_oidc_client_id` | `""` | OpenBao OIDC client id (from SOPS; blueprint reads via `!Env`). |
 | `openbao_oidc_client_secret` | `""` | OpenBao OIDC client secret (from SOPS). |
 | `openbao_oidc_redirect_uris` | `[]` | OpenBao UI + CLI callbacks; must match the openbao role's `allowed_redirect_uris` (site data). |
@@ -86,7 +83,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 1. Creates the compose, blueprints, and media directories, and writes the database CA beside the compose (`postgres_ca.yml`), stopping first if `authentik_pg_tls_name` or `authentik_pg_ca_cert` is unset.
 2. Copies branding assets into `<media>/public`.
 3. When `authentik_ldaps_pki_role` is set, issues the LDAPS outpost cert from OpenBao PKI (`ldaps_cert.yml`) before the blueprint and compose consume it.
-4. Renders the twelve integration blueprints into `authentik_blueprints_dir`: `headscale`, `core`, `recovery`, `invitation`, `nas`, `grafana`, `openbao`, `vcenter`, `technitium`, `ldap`, `user`, `forward_auth`.
+4. Renders the twelve integration blueprints into `authentik_blueprints_dir`: `headscale`, `core`, `recovery`, `invitation`, `nas`, `grafana`, `openbao`, `vcenter`, `technitium`, `ldap`, `user`, `forward_auth`. `grafana` only deletes Grafana's SSO app, provider and `grafana-users` group: authentik keeps a dropped blueprint's objects, so the deletions need a blueprint of their own. `tests/grafana_blueprint.yml` checks it.
 5. Renders the `.env` and compose file.
 6. Starts the stack (server + worker) with `docker_compose_v2`, pulling missing images.
 7. When LDAPS issuance is enabled, bounces the outpost until it serves the CA-issued cert (SAN = this node's IP).

@@ -1,12 +1,13 @@
 ---
 # Runs the role's vmsingle auth tasks on a throwaway Debian 13 container, then
 # real vmsingle, vmauth and vmalert on what they wrote, each started with the
-# command the rendered compose gives it. Checks readers can only query,
-# writers can only import and only under their pinned job and instance, the
-# admin endpoints of vmsingle and vmauth refuse without the key, vmalert still
-# records into vmsingle inside the stack, a second run changes nothing, a
-# changed password or dropped user stops working, and bad settings fail the
-# run. Also renders the compose with and without users. Needs Docker, and
+# command the rendered compose gives it. Checks readers can only query, a
+# UI reader can also use vmui and its name lookups, writers can only import
+# and only under their pinned job and instance, the admin endpoints of
+# vmsingle and vmauth refuse without the key, vmalert still records into
+# vmsingle inside the stack, a second run changes nothing, a changed
+# password or dropped user stops working, and bad settings fail the run.
+# Also renders the compose with and without users. Needs Docker, and
 # internet for the images and apt. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/vmsingle_auth.yml
@@ -33,6 +34,7 @@
       monitoring_vmsingle_readers:
         - {name: dashboard, password: first-test-only}
         - {name: retired, password: retired-test-only}
+        - {name: metricsui, password: ui-test-only, ui: true}
       monitoring_vmsingle_writers:
         - {name: headscale, password: writer-test-only, job: headscale, instance: headscale-1}
     _second:
@@ -93,6 +95,20 @@
       reader_export: {url: "{{ _vmauth_url }}/api/v1/export?match[]=up", cred: "dashboard:first-test-only"}
       reader_import: {url: "{{ _vmauth_url }}/api/v1/import/prometheus", cred: "dashboard:first-test-only", body: "forged 1"}
       reader_delete: {url: "{{ _vmauth_url }}/api/v1/admin/tsdb/delete_series?match[]=up", cred: "dashboard:first-test-only"}
+      reader_ui: {url: "{{ _vmauth_url }}/vmui/", cred: "dashboard:first-test-only"}
+      reader_labels: {url: "{{ _vmauth_url }}/prometheus/api/v1/labels", cred: "dashboard:first-test-only"}
+      ui_page: {url: "{{ _vmauth_url }}/vmui/", cred: "metricsui:ui-test-only"}
+      ui_timezone: {url: "{{ _vmauth_url }}/prometheus/vmui/timezone", cred: "metricsui:ui-test-only"}
+      ui_dashboards: {url: "{{ _vmauth_url }}/prometheus/vmui/custom-dashboards", cred: "metricsui:ui-test-only"}
+      ui_query: {url: "{{ _vmauth_url }}/prometheus/api/v1/query?query=up", cred: "metricsui:ui-test-only"}
+      ui_range: {url: "{{ _vmauth_url }}/prometheus/api/v1/query_range?query=up&start=1&end=61&step=60", cred: "metricsui:ui-test-only"}
+      ui_labels: {url: "{{ _vmauth_url }}/prometheus/api/v1/labels", cred: "metricsui:ui-test-only"}
+      ui_label_values: {url: "{{ _vmauth_url }}/prometheus/api/v1/label/__name__/values", cred: "metricsui:ui-test-only"}
+      ui_export: {url: "{{ _vmauth_url }}/prometheus/api/v1/export?match[]=up", cred: "metricsui:ui-test-only"}
+      ui_import: {url: "{{ _vmauth_url }}/prometheus/api/v1/import/prometheus", cred: "metricsui:ui-test-only", body: "forged 1"}
+      ui_delete: {url: "{{ _vmauth_url }}/prometheus/api/v1/admin/tsdb/delete_series?match[]=up", cred: "metricsui:ui-test-only"}
+      ui_tsdb_status: {url: "{{ _vmauth_url }}/prometheus/api/v1/status/tsdb", cred: "metricsui:ui-test-only"}
+      ui_top_queries: {url: "{{ _vmauth_url }}/prometheus/api/v1/status/top_queries", cred: "metricsui:ui-test-only"}
       writer_import:
         url: "{{ _vmauth_url }}/api/v1/import/prometheus?extra_label=job=node&extra_label=instance=forged"
         cred: "headscale:writer-test-only"
@@ -187,6 +203,8 @@
           says: names must be unique
         - vars: {monitoring_vmsingle_readers: [{name: r, password: "a%{HOME}"}]}
           says: "%{"
+        - vars: {monitoring_vmsingle_readers: [{name: r, password: p, ui: "false"}]}
+          says: ui
       loop_control:
         label: "{{ item.says }}"
       register: _run_refused
@@ -338,6 +356,10 @@
           - _first_seen.recorded
           - "_first_seen.codes == {'nobody': 401, 'wrong': 401, 'reader_query': 200, 'reader_range': 200,
              'retired_query': 200, 'reader_export': 400, 'reader_import': 400, 'reader_delete': 400,
+             'reader_ui': 400, 'reader_labels': 400,
+             'ui_page': 200, 'ui_timezone': 200, 'ui_dashboards': 200, 'ui_query': 200, 'ui_range': 200,
+             'ui_labels': 200, 'ui_label_values': 200, 'ui_export': 400, 'ui_import': 400,
+             'ui_delete': 400, 'ui_tsdb_status': 400, 'ui_top_queries': 400,
              'writer_import': 204, 'writer_query': 400, 'writer_write': 400,
              'vmauth_metrics': 401, 'vmauth_metrics_key': 200, 'vmauth_flags': 401,
              'vmauth_reload': 401, 'vmauth_pprof': 401,

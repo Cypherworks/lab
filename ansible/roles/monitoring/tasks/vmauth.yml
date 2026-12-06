@@ -18,6 +18,7 @@
       - _vmauth_users | map(attribute='password', default='') | reject | list | length == 0
       - _vmauth_users | map(attribute='password') | select('search', '%\{') | list | length == 0
       - _vmauth_users | map(attribute='name') | unique | list | length == _vmauth_users | length
+      - monitoring_vmsingle_readers | map(attribute='ui', default=false) | reject('boolean') | list | length == 0
       - monitoring_vmsingle_writers | map(attribute='job', default='') | reject | list | length == 0
       - monitoring_vmsingle_writers | map(attribute='instance', default='') | reject | list | length == 0
       - monitoring_victorialogs_writers | map(attribute='host', default='') | reject('match', '^[A-Za-z0-9._-]+$') | list | length == 0
@@ -25,8 +26,9 @@
       Each reader and writer needs a name and a password, with no %{ in it
       (vmauth reads that as a placeholder), and names must be unique across
       monitoring_vmsingle_readers, monitoring_vmsingle_writers,
-      monitoring_victorialogs_readers and monitoring_victorialogs_writers. Each
-      vmsingle writer needs a job and an instance, each VictoriaLogs writer a
+      monitoring_victorialogs_readers and monitoring_victorialogs_writers. A
+      vmsingle reader's ui, if set, must be true or false. Each vmsingle
+      writer needs a job and an instance, each VictoriaLogs writer a
       host of letters, digits, dots, dashes and underscores, and
       monitoring_vmsingle_admin_key and monitoring_victorialogs_admin_key must
       be set.

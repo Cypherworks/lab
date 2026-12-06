@@ -1,10 +1,10 @@
 ---
-# Checks the role ships neither ntfy, the Lab Overview dashboard nor go2rtc
+# Checks the role ships neither ntfy, Grafana and its dashboards nor go2rtc
 # (now its own role), and clears them from a host that has them. From
 # ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/dropped_parts.yml
-- name: Verify ntfy, Lab Overview and go2rtc are gone
+- name: Verify ntfy, Grafana and go2rtc are gone
   hosts: localhost
   connection: local
   gather_facts: false
@@ -34,10 +34,10 @@
             mode: "0644"
           loop: [compose.yaml, alertmanager.yml]
 
-        - name: Find any ntfy, Lab Overview or go2rtc templates in the role
+        - name: Find any ntfy, Grafana, dashboard or go2rtc templates in the role
           ansible.builtin.find:
             paths: "{{ _role }}/templates"
-            patterns: ["ntfy*", "lab-overview*", "go2rtc*"]
+            patterns: ["ntfy*", "grafana*", "lab-*", "go2rtc*"]
             recurse: true
           register: _leftovers
 
@@ -45,24 +45,25 @@
           vars:
             _compose: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/compose.yaml') | from_yaml }}"
             _routing: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/alertmanager.yml') }}"
-            _cleared: "{{ _task['Remove dropped provisioned dashboards'].loop }}"
             _configs: "{{ (_task['Remove dropped config files'] | default({})).loop | default([]) }}"
             _volumes: "{{ (_task['Remove dropped volumes'] | default({})).loop | default([]) }}"
+            _dirs: "{{ _task['Create the monitoring directories'].loop | join(' ') }}"
+            _defaults: "{{ lookup('ansible.builtin.file', _role ~ '/defaults/main.yml') }}"
+            _env: "{{ lookup('ansible.builtin.file', _role ~ '/templates/env.j2') }}"
           ansible.builtin.assert:
             that:
               - _leftovers.files | length == 0
-              - "'ntfy' not in _rendered and 'lab-overview' not in _rendered"
-              - "'ntfy' not in _compose.services"
+              - "'ntfy' not in _rendered and 'grafana' not in _rendered and 'dashboards' not in _rendered"
+              - "'ntfy' not in _compose.services and 'grafana' not in _compose.services"
               - "'go2rtc' not in _compose.services and 'go2rtc' not in _rendered"
-              - "lookup('ansible.builtin.file', _role ~ '/templates/env.j2') is not search('GO2RTC')"
-              - "lookup('ansible.builtin.file', _role ~ '/defaults/main.yml') | regex_findall('(?m)^monitoring_go2rtc_\\w+') == ['monitoring_go2rtc_public_url']"
-              - "_compose.volumes | default({}) | select('search', 'ntfy') | list | length == 0"
+              - "'grafana' not in _dirs"
+              - _env is not search('GO2RTC') and _env is not search('GRAFANA')
+              - _defaults is not search('monitoring_(ntfy|grafana|go2rtc)_|monitoring_power_sensors')
+              - "_compose.volumes | default({}) | select('search', 'ntfy|grafana') | list | length == 0"
               - "'ntfy' not in _routing"
-              - "_tasks | map(attribute='name') | select('search', 'ntfy') | list | length == 0"
-              - "lookup('ansible.builtin.file', _role ~ '/defaults/main.yml') is not search('monitoring_ntfy_')"
-              - "'lab-overview.json' in _cleared"
-              - "_configs | sort == ['go2rtc.yaml', 'ntfy-alert.yml', 'ntfy.yml']"
-              - "_volumes | sort == ['ntfycache', 'ntfydata']"
+              - "_tasks | map(attribute='name') | select('search', 'ntfy|Grafana|dashboards') | list | length == 0"
+              - "_configs | sort == ['go2rtc.yaml', 'grafana', 'ntfy-alert.yml', 'ntfy.yml']"
+              - "_volumes | sort == ['grafanadata', 'ntfycache', 'ntfydata']"
               - _task['Start the monitoring stack']['community.docker.docker_compose_v2'].remove_orphans | default(false)
             fail_msg: "templates left: {{ _leftovers.files | map(attribute='path') | list }}; rendered: {{ _rendered }}"
       always:

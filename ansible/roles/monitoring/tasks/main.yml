@@ -11,13 +11,6 @@
   loop:
     - "{{ monitoring_compose_dir }}"
     - "{{ monitoring_config_dir }}"
-    - "{{ monitoring_config_dir }}/grafana/provisioning/datasources"
-    - "{{ monitoring_config_dir }}/grafana/provisioning/dashboards"
-    # Empty, but Grafana logs an error at every start if they're missing.
-    - "{{ monitoring_config_dir }}/grafana/provisioning/plugins"
-    - "{{ monitoring_config_dir }}/grafana/provisioning/alerting"
-    - "{{ monitoring_config_dir }}/grafana/dashboards"
-    - "{{ monitoring_config_dir }}/grafana/plugins"
     - "{{ monitoring_config_dir }}/alertmanager-templates"
 
 - name: Create the Alertmanager secrets directory
@@ -82,20 +75,6 @@
     - { src: alert-text.tmpl.j2, dest: alertmanager-templates/alert-text.tmpl }
     - { src: blackbox.yml.j2, dest: blackbox.yml }
     - { src: snmp.yml.j2, dest: snmp.yml }
-    - { src: grafana-datasource.yml.j2, dest: grafana/provisioning/datasources/datasource.yml }
-    - { src: grafana-dashboards.yml.j2, dest: grafana/provisioning/dashboards/dashboards.yml }
-    - { src: dashboards/lab-kiosk.json.j2, dest: grafana/dashboards/lab-kiosk.json }
-  notify: Restart monitoring
-
-- name: Remove dropped provisioned dashboards
-  become: true
-  ansible.builtin.file:
-    path: "{{ monitoring_config_dir }}/grafana/dashboards/{{ item }}"
-    state: absent
-  loop:
-    - cctv.json
-    - lab-services-nas.json
-    - lab-overview.json
   notify: Restart monitoring
 
 - name: Remove dropped config files
@@ -107,6 +86,7 @@
     - ntfy.yml
     - ntfy-alert.yml
     - go2rtc.yaml
+    - grafana
 
 - name: Render the HASS scrape token (0600 — docker-secret source for vmsingle)
   become: true
@@ -174,3 +154,4 @@
   loop:
     - ntfycache
     - ntfydata
+    - grafanadata

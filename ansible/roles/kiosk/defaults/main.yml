@@ -1,15 +1,10 @@
 ---
 # Wall-mounted fullscreen kiosk: a tty1 autologin starts X, which launches Chromium
 # in --kiosk at a single URL. The long-proven Pi kiosk stack. Generic; the deploy
-# sets the URL (a Grafana kiosk playlist here).
+# sets the URL.
 
-# The fullscreen URL. Either set kiosk_url directly, or set kiosk_grafana_url +
-# kiosk_grafana_playlist_name and the role resolves the playlist's UID from Grafana
-# and builds the kiosk-mode play URL (UIDs are generated, so resolving by name
-# survives rebuilds).
+# The fullscreen URL. Required.
 kiosk_url: ""
-kiosk_grafana_url: ""                 # e.g. https://grafana.example.com
-kiosk_grafana_playlist_name: ""       # e.g. "Lab Kiosk"
 
 kiosk_user: kiosk
 
