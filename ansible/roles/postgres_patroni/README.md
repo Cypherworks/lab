@@ -8,7 +8,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 
 - Debian/Ubuntu target with systemd; a minimal cloud image is fine (the role installs the Python prerequisites it needs).
 - The `community.postgresql` collection on the controller (used to create the application role and database).
-- OpenBao PKI and the `openbao_cert` role for each member's server cert. The deploy sets `openbao_cert_bao_addr`, `openbao_cert_pki_role`, `openbao_cert_ssm_param` and `openbao_cert_aws_env`; this role sets the cert's name, files and SANs.
+- OpenBao PKI and the `openbao_cert` role for each member's server cert. The deploy sets `openbao_cert_bao_addr`, `openbao_cert_pki_role`, `openbao_cert_ssm_param` and `openbao_cert_aws_env`, plus `openbao_cert_ca_path` when OpenBao's TLS cert isn't trusted by the controller's system store; this role sets the cert's name, files and SANs.
 - A reachable etcd cluster (see the `etcd` role) addressed by `patroni_etcd_hosts`.
 - Single-homed nodes so `ansible_default_ipv4.address` is the correct VLAN-30 address, or override `patroni_this_ip`.
 
@@ -86,6 +86,7 @@ Every host line is `scram-sha-256`, and the server's minimum is TLS 1.3. Patroni
           - { name: app, owner: app, password: "{{ vault_app_db_password }}", client_ips: [10.0.30.11, 10.0.30.12], conn_limit: 50 }
         patroni_tls_service_name: db.example.com
         openbao_cert_bao_addr: https://10.0.30.40:8200
+        openbao_cert_ca_path: "{{ playbook_dir }}/files/openbao-listener-ca.pem"
         openbao_cert_pki_role: infra
         openbao_cert_ssm_param: /openbao/provisioner
         # from SOPS:

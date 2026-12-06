@@ -11,6 +11,8 @@
 
 # OpenBao's API, e.g. https://<openbao>:8200. Site data.
 openbao_cert_bao_addr: ""
+# Controller-side PEM CA for OpenBao's TLS cert; empty uses the system store.
+openbao_cert_ca_path: ""
 openbao_cert_pki_mount: pki
 openbao_cert_pki_role: ""
 
