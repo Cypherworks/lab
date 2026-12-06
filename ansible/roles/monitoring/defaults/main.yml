@@ -1,7 +1,7 @@
 ---
-# Observability stack on one monitoring Incus instance, via docker compose:
-# VictoriaMetrics (vmsingle) for storage + scraping, vmalert for rules, Alertmanager
-# posting to Discord and healthchecks.io.
+# Observability stack on one monitoring Incus instance, or one per replica, via
+# docker compose: vmagent scraping into VictoriaMetrics (vmsingle) for storage,
+# vmalert for rules, Alertmanager posting to Discord and healthchecks.io.
 # vmsingle over Prometheus deliberately — lighter + better compaction on the
 # resource/heat-constrained rig. PromQL-compatible, and vmui is its query UI.
 
@@ -11,6 +11,7 @@ monitoring_config_dir: "{{ monitoring_compose_dir }}/config"
 
 # Pin to confirmed-current stable tags before apply (registry tag must exist).
 monitoring_vmsingle_image: "victoriametrics/victoria-metrics:v1.102.1"
+monitoring_vmagent_image: "victoriametrics/vmagent:v1.102.1"
 monitoring_vmalert_image: "victoriametrics/vmalert:v1.102.1"
 monitoring_vmauth_image: "victoriametrics/vmauth:v1.102.1"
 monitoring_vmalert_logs_image: "victoriametrics/vmalert:v1.154.0"  # LogsQL rules need >= v1.106.0
@@ -26,6 +27,13 @@ monitoring_logs_retention: "30d"     # VictoriaLogs retention, same constrained 
 monitoring_victorialogs_syslog_port: null  # UDP syslog into VictoriaLogs; null keeps it off
 monitoring_scrape_interval: "30s"
 monitoring_vmsingle_latency_offset: "30s"  # how old a sample is before queries see it
+# One sample per series per interval: no slower than the fastest scrape.
+monitoring_dedup_interval: "{{ monitoring_scrape_interval }}"
+
+# Other replicas' vmauth base URLs, e.g. http://192.0.2.12:8428.
+monitoring_peer_urls: []
+# SOPS, the same on every replica: how replicas write to each other.
+monitoring_replica_password: ""
 
 # Who reaches vmsingle through vmauth on 8428 (SOPS); none leaves it internal.
 monitoring_vmsingle_readers: []      # [{name, password, ui}]: queries; ui adds vmui
@@ -124,8 +132,8 @@ monitoring_alert_rules: []
 monitoring_headscale_target: ""
 
 # Home Assistant Prometheus scrape, via Caddy (TLS). Target is the Caddy host
-# (host:443). The bearer token is a SOPS secret, injected via the container env and
-# expanded by vmsingle (%{HASS_TOKEN}) — never written to the on-disk scrape config.
+# (host:443). The bearer token is a SOPS secret vmagent reads from a docker
+# secret, never written to the on-disk scrape config.
 monitoring_hass_target: ""           # e.g. hass.example.com:443
 monitoring_hass_token: ""            # SOPS — HASS long-lived access token
 

@@ -1,14 +1,33 @@
-{# Managed by the monitoring role. vmsingle (store+scrape) → vmalert (rules) →
-   Alertmanager → Discord and healthchecks.io. Secrets via ./.env
-   interpolation. #}
+{# Managed by the monitoring role. vmagent (scrape) → vmsingle (store, here and
+   on each peer) → vmalert (rules) → Alertmanager → Discord and healthchecks.io.
+   Secrets via ./.env interpolation. #}
 services:
   vmsingle:
     image: {{ monitoring_vmsingle_image }}
     restart: unless-stopped
+    command:
+      - "--storageDataPath=/victoria-metrics-data"
+      - "--retentionPeriod={{ monitoring_retention }}"
+      - "--httpListenAddr=:8428"
+      - "--search.latencyOffset={{ monitoring_vmsingle_latency_offset }}"
+      # Every replica writes the same scrape here; this keeps one copy.
+      - "--dedup.minScrapeInterval={{ monitoring_dedup_interval }}"
+      # Delete, snapshots, flags, metrics and the rest refuse without the key.
+{% for flag in ['deleteAuthKey', 'snapshotAuthKey', 'forceMergeAuthKey', 'forceFlushAuthKey',
+                'search.resetCacheAuthKey', 'configAuthKey', 'reloadAuthKey', 'flagsAuthKey',
+                'pprofAuthKey', 'metricsAuthKey'] %}
+      - "--{{ flag }}=file:///etc/vm/admin-key"
+{% endfor %}
+    volumes:
+      - vmdata:/victoria-metrics-data
+      - {{ monitoring_config_dir }}/vmsingle-admin-key:/etc/vm/admin-key:ro
+
+  # Scrapes and takes pushes; writes to this vmsingle and each peer's.
+  vmagent:
+    image: {{ monitoring_vmagent_image }}
+    restart: unless-stopped
 {% if monitoring_hass_token or monitoring_incus_metrics_targets %}
-    # Docker secrets under /run/secrets, read by scrape.yml (HASS bearer token;
-    # Incus metrics mTLS client cert + key). Readable to vmsingle's user, never
-    # written into the on-disk config.
+    # Docker secrets scrape.yml reads, kept out of the on-disk config.
     secrets:
 {% if monitoring_hass_token %}
       - hass_token
@@ -19,27 +38,39 @@ services:
 {% endif %}
 {% endif %}
     command:
-      - "--storageDataPath=/victoria-metrics-data"
-      - "--retentionPeriod={{ monitoring_retention }}"
       - "--promscrape.config=/etc/vm/scrape.yml"
-      - "--httpListenAddr=:8428"
-      - "--search.latencyOffset={{ monitoring_vmsingle_latency_offset }}"
-      # Delete, snapshots, flags, metrics and the rest refuse without the key.
-{% for flag in ['deleteAuthKey', 'snapshotAuthKey', 'forceMergeAuthKey', 'forceFlushAuthKey',
-                'search.resetCacheAuthKey', 'configAuthKey', 'reloadAuthKey', 'flagsAuthKey',
-                'pprofAuthKey', 'metricsAuthKey'] %}
+      - "--httpListenAddr=:8429"
+      # A store that is down gets what it missed from here once it is back.
+      - "--remoteWrite.tmpDataPath=/vmagent-data"
+      - "--remoteWrite.url=http://vmsingle:8428/api/v1/write"
+{% for url in monitoring_peer_urls %}
+      - "--remoteWrite.url={{ url }}/api/v1/write"
+{% endfor %}
+{% if monitoring_peer_urls %}
+      # One per URL, in order; this replica's own vmsingle takes no sign-in.
+{% for url in [''] + monitoring_peer_urls %}
+      - "--remoteWrite.basicAuth.username={{ 'replica' if url else '' }}"
+      - "--remoteWrite.basicAuth.passwordFile={{ '/etc/vmagent/replica-password' if url else '' }}"
+{% endfor %}
+{% endif %}
+{% for flag in ['configAuthKey', 'reloadAuthKey', 'flagsAuthKey', 'pprofAuthKey', 'metricsAuthKey'] %}
       - "--{{ flag }}=file:///etc/vm/admin-key"
 {% endfor %}
     volumes:
-      - vmdata:/victoria-metrics-data
+      - vmagentdata:/vmagent-data
       - {{ monitoring_config_dir }}/scrape.yml:/etc/vm/scrape.yml:ro
       - {{ monitoring_config_dir }}/vmsingle-admin-key:/etc/vm/admin-key:ro
+{% if monitoring_peer_urls %}
+      - {{ monitoring_config_dir }}/replica-password:/etc/vmagent/replica-password:ro
+{% endif %}
 {% if monitoring_alertmanager_api_users %}
       - {{ monitoring_config_dir }}/vmsingle-alertmanager-password:/etc/vm/alertmanager-password:ro
 {% endif %}
+    depends_on:
+      - vmsingle
 {% set _vmsingle_users = monitoring_vmsingle_readers + monitoring_vmsingle_writers %}
 {% set _victorialogs_users = monitoring_victorialogs_readers + monitoring_victorialogs_writers %}
-{% if _vmsingle_users or _victorialogs_users %}
+{% if _vmsingle_users or _victorialogs_users or monitoring_replica_password %}
 
   # The only way in to vmsingle and VictoriaLogs from outside the stack, on
   # 8428 and 9428, the ports their clients know them by. Readers and writers
@@ -57,7 +88,7 @@ services:
       - {{ monitoring_config_dir }}/vmauth.yml:/etc/vmauth/auth.yml:ro
       - {{ monitoring_config_dir }}/vmsingle-admin-key:/etc/vmauth/admin-key:ro
     ports:
-{% if _vmsingle_users %}
+{% if _vmsingle_users or monitoring_replica_password %}
       - "8428:8427"
 {% endif %}
 {% if _victorialogs_users %}
@@ -65,6 +96,7 @@ services:
 {% endif %}
     depends_on:
       - vmsingle
+      - vmagent
       - victorialogs
 {% endif %}
 
@@ -131,7 +163,7 @@ services:
     ports:
       - "9121:9121"
 
-  # https cert-expiry probes. vmsingle drives it via the blackbox-https scrape job.
+  # https cert-expiry probes. vmagent drives it via the blackbox-https scrape job.
   blackbox:
     image: {{ monitoring_blackbox_image }}
     restart: unless-stopped
@@ -189,7 +221,7 @@ services:
       - "--syslog.useRemoteIP.udp=true"
 {% endif %}
       # Partitions, merges, flags and the rest refuse without the key. Its
-      # metrics stay open, as vmsingle scrapes them inside the stack.
+      # metrics stay open, as vmagent scrapes them inside the stack.
 {% for flag in ['flagsAuthKey', 'forceFlushAuthKey', 'forceMergeAuthKey', 'logNewStreamsAuthKey',
                 'partitionManageAuthKey', 'pprofAuthKey'] %}
       - "--{{ flag }}=file:///etc/victorialogs/admin-key"
@@ -204,6 +236,7 @@ services:
 
 volumes:
   vmdata:
+  vmagentdata:
   amdata:
   victorialogsdata:
 {% if monitoring_hass_token or monitoring_incus_metrics_targets or monitoring_unpoller_url %}

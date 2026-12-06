@@ -88,7 +88,7 @@
     - go2rtc.yaml
     - grafana
 
-- name: Render the HASS scrape token (0600 — docker-secret source for vmsingle)
+- name: Render the HASS scrape token (0600 — docker-secret source for vmagent)
   become: true
   ansible.builtin.template:
     src: hass_token.j2

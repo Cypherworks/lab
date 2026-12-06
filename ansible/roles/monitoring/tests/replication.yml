@@ -1,0 +1,265 @@
+---
+# Runs two replicas of the metrics path, a and b, each a vmsingle, vmagent and
+# vmauth started with the command the rendered compose gives it, plus a
+# stand-in target only its own vmagent scrapes. Checks each replica's scrape
+# lands in both stores, a push to one replica's vmauth lands in both under
+# its pinned labels, and a push made while the other store is down reaches
+# it once it is back. Needs Docker, and internet for the images. From
+# ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/replication.yml
+- name: Verify the metrics replicate between replicas
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _prefix: monitoring-repl
+    _shared: "{{ _prefix }}-shared"
+    _replicas: [a, b]
+    _parts: [vmsingle, vmauth, target, vmagent]
+    _dir: "{{ playbook_dir }}/.replication"
+    _common:
+      monitoring_vmsingle_admin_key: admin-test-only
+      monitoring_victorialogs_admin_key: logs-admin-test-only
+      monitoring_replica_password: replica-test-only
+      monitoring_scrape_interval: 2s
+      monitoring_vmsingle_writers:
+        - {name: headscale, password: writer-test-only, job: headscale, instance: headscale-1}
+    _vars:
+      a: "{{ _common | combine({'monitoring_peer_urls': ['http://b-vmauth:8427']}) }}"
+      b: "{{ _common | combine({'monitoring_peer_urls': ['http://a-vmauth:8427']}) }}"
+    _scrape: |
+      scrape_configs:
+        - job_name: marker
+          static_configs:
+            - targets: ["target:9100"]
+    _probe: |
+      import base64, json, sys, time, urllib.error, urllib.parse, urllib.request
+      spec = json.loads(sys.argv[1])
+      def ask(url, cred="", body=None):
+          request = urllib.request.Request(url, data=body.encode() if body else None)
+          if cred:
+              token = base64.b64encode(cred.encode()).decode()
+              request.add_header("Authorization", "Basic " + token)
+          try:
+              with urllib.request.urlopen(request, timeout=5) as reply:
+                  return reply.status, reply.read().decode()
+          except urllib.error.HTTPError as err:
+              return err.code, err.read().decode()[:300]
+          except OSError as err:
+              return 0, str(err)
+      def series(store, match):
+          ask("http://" + store + ":8428/internal/force_flush?authKey=" + spec["key"])
+          body = ask("http://" + store + ":8428/api/v1/export?"
+                     + urllib.parse.urlencode({"match[]": match}))[1]
+          return [json.loads(line)["metric"] for line in body.splitlines() if line.startswith("{")]
+      def wait(store, match):
+          for _ in range(90):
+              found = series(store, match)
+              if found:
+                  return found
+              time.sleep(1)
+          return []
+      seen = {}
+      for name, push in spec.get("pushes", {}).items():
+          seen["push_" + name] = ask(push["url"], spec["writer"], push["body"])[0]
+      for name, look in spec.get("looks", {}).items():
+          seen[name] = wait(look["store"], look["match"])
+      print(json.dumps(seen))
+    _probe_run: >-
+      docker run --rm --network {{ _shared }} python:3.13-alpine python3 -c
+    _key: admin-test-only
+    _writer: "headscale:writer-test-only"
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {% for r in _replicas %}{% for p in _parts %}{{ _prefix }}-{{ r }}-{{ p }} {% endfor %}{% endfor %}
+        2>/dev/null; docker network rm {{ _shared }} {% for r in _replicas %}{{ _prefix }}-{{ r }} {% endfor %}
+        2>/dev/null; true
+      changed_when: false
+
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Render each replica's compose
+      ansible.builtin.set_fact:
+        _compose: >-
+          {{ _compose | default({}) | combine({item: lookup('ansible.builtin.template',
+             '../templates/compose.yaml.j2', template_vars=_vars[item]) | from_yaml}) }}
+      loop: "{{ _replicas }}"
+
+    - name: Create the working directories
+      ansible.builtin.file:
+        path: "{{ _dir }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: "{{ _replicas }}"
+
+    - name: Write each replica's configs, keys and target
+      ansible.builtin.copy:
+        content: "{{ _content[item.1] }}"
+        dest: "{{ _dir }}/{{ item.0 }}/{{ item.1 }}"
+        mode: "0644"
+      loop: "{{ _replicas | product(['scrape.yml', 'metrics', 'admin-key', 'replica-password', 'vmauth.yml']) | list }}"
+      vars:
+        _content:
+          scrape.yml: "{{ _scrape }}"
+          metrics: "replica_marker{from=\"{{ item.0 }}\"} 1\n"
+          admin-key: "{{ _key }}"
+          replica-password: "{{ _common.monitoring_replica_password }}"
+          vmauth.yml: "{{ lookup('ansible.builtin.template', '../templates/vmauth.yml.j2', template_vars=_vars[item.0]) }}"
+      loop_control:
+        label: "{{ item.0 }}/{{ item.1 }}"
+
+    - name: Make the networks
+      ansible.builtin.command: docker network create {{ item }}
+      loop: "{{ [_shared] + _replicas | map('regex_replace', '^', _prefix ~ '-') | list }}"
+      changed_when: true
+
+    - name: Start each replica's vmsingle as the compose has it
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'run', '-d', '--name', _prefix ~ '-' ~ item ~ '-vmsingle',
+                  '--network', _prefix ~ '-' ~ item, '--network-alias', 'vmsingle',
+                  '-v', _dir ~ '/' ~ item ~ '/admin-key:/etc/vm/admin-key:ro',
+                  monitoring_vmsingle_image] + _compose[item].services.vmsingle.command }}"
+      loop: "{{ _replicas }}"
+      changed_when: true
+
+    - name: Start each replica's vmauth as the compose has it
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'run', '-d', '--name', _prefix ~ '-' ~ item ~ '-vmauth',
+                  '--network', _prefix ~ '-' ~ item, '--network-alias', 'vmauth',
+                  '-v', _dir ~ '/' ~ item ~ '/vmauth.yml:/etc/vmauth/auth.yml:ro',
+                  '-v', _dir ~ '/' ~ item ~ '/admin-key:/etc/vmauth/admin-key:ro',
+                  monitoring_vmauth_image] + _compose[item].services.vmauth.command }}"
+      loop: "{{ _replicas }}"
+      changed_when: true
+
+    - name: Start each replica's target, serving its own marker
+      ansible.builtin.command:
+        argv: ['docker', 'run', '-d', '--name', '{{ _prefix }}-{{ item }}-target',
+               '--network', '{{ _prefix }}-{{ item }}', '--network-alias', 'target',
+               '-v', '{{ _dir }}/{{ item }}/metrics:/srv/metrics:ro',
+               'python:3.13-alpine', 'python3', '-m', 'http.server', '9100', '--directory', '/srv']
+      loop: "{{ _replicas }}"
+      changed_when: true
+
+    - name: Start each replica's vmagent as the compose has it
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'run', '-d', '--name', _prefix ~ '-' ~ item ~ '-vmagent',
+                  '--network', _prefix ~ '-' ~ item, '--network-alias', 'vmagent',
+                  '-v', _dir ~ '/' ~ item ~ '/scrape.yml:/etc/vm/scrape.yml:ro',
+                  '-v', _dir ~ '/' ~ item ~ '/replica-password:/etc/vmagent/replica-password:ro',
+                  monitoring_vmagent_image] + _compose[item].services.vmagent.command }}"
+      loop: "{{ _replicas }}"
+      changed_when: true
+
+    - name: Put each replica's vmsingle, vmauth and vmagent on the shared network
+      ansible.builtin.command: >-
+        docker network connect --alias {{ item.0 }}-{{ item.1 }}
+        {{ _shared }} {{ _prefix }}-{{ item.0 }}-{{ item.1 }}
+      loop: "{{ _replicas | product(['vmsingle', 'vmauth', 'vmagent']) | list }}"
+      changed_when: true
+
+    - name: Wait for each scrape in both stores, and push to a
+      ansible.builtin.command:
+        argv: "{{ _probe_run.split() + [_probe, _spec | to_json] }}"
+      vars:
+        _spec:
+          key: "{{ _key }}"
+          writer: "{{ _writer }}"
+          pushes:
+            both: {url: "http://a-vmauth:8427/api/v1/import/prometheus", body: "pushed_probe 1"}
+          looks:
+            a_in_b: {store: b-vmsingle, match: 'replica_marker{from="a"}'}
+            b_in_a: {store: a-vmsingle, match: 'replica_marker{from="b"}'}
+            pushed_in_a: {store: a-vmsingle, match: pushed_probe}
+            pushed_in_b: {store: b-vmsingle, match: pushed_probe}
+      register: _probe_up
+      changed_when: false
+
+    - name: Stop b's store
+      ansible.builtin.command: docker stop {{ _prefix }}-b-vmsingle
+      changed_when: true
+
+    - name: Push to a while b's store is down
+      ansible.builtin.command:
+        argv: "{{ _probe_run.split() + [_probe, _spec | to_json] }}"
+      vars:
+        _spec:
+          key: "{{ _key }}"
+          writer: "{{ _writer }}"
+          pushes:
+            gap: {url: "http://a-vmauth:8427/api/v1/import/prometheus", body: "gap_probe 1"}
+          looks:
+            gap_in_a: {store: a-vmsingle, match: gap_probe}
+      register: _probe_down
+      changed_when: false
+
+    - name: Start b's store again
+      ansible.builtin.command: docker start {{ _prefix }}-b-vmsingle
+      changed_when: true
+
+    - name: Wait for the missed push in b's store
+      ansible.builtin.command:
+        argv: "{{ _probe_run.split() + [_probe, _spec | to_json] }}"
+      vars:
+        _spec:
+          key: "{{ _key }}"
+          writer: "{{ _writer }}"
+          looks:
+            gap_in_b: {store: b-vmsingle, match: gap_probe}
+      register: _probe_back
+      changed_when: false
+
+    - name: Keep the logs for a failure
+      ansible.builtin.shell: >-
+        {% for r in _replicas %}{% for p in ['vmagent', 'vmauth', 'vmsingle'] %}
+        echo '== {{ r }}-{{ p }}'; docker logs --tail 8 {{ _prefix }}-{{ r }}-{{ p }} 2>&1;
+        {% endfor %}{% endfor %}
+      register: _logs
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the containers and networks
+      ansible.builtin.shell: >-
+        docker rm -f {% for r in _replicas %}{% for p in _parts %}{{ _prefix }}-{{ r }}-{{ p }} {% endfor %}{% endfor %};
+        docker network rm {{ _shared }} {% for r in _replicas %}{{ _prefix }}-{{ r }} {% endfor %}
+      changed_when: true
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert both stores hold both replicas' data
+      vars:
+        _up: "{{ _probe_up.stdout | from_json }}"
+        _down: "{{ _probe_down.stdout | from_json }}"
+        _back: "{{ _probe_back.stdout | from_json }}"
+        _pinned: {__name__: pushed_probe, job: headscale, instance: headscale-1}
+        _a: "{{ _compose.a.services }}"
+      ansible.builtin.assert:
+        that:
+          - _up.a_in_b | length == 1
+          - _up.b_in_a | length == 1
+          - _up.push_both == 204
+          - _up.pushed_in_a == [_pinned]
+          - _up.pushed_in_b == [_pinned]
+          - _down.push_gap == 204
+          - _down.gap_in_a | length == 1
+          - _back.gap_in_b | length == 1
+          - _a.vmsingle.command | select('match', '--promscrape') | list | length == 0
+          - "'--dedup.minScrapeInterval=2s' in _a.vmsingle.command"
+          - "'--promscrape.config=/etc/vm/scrape.yml' in _a.vmagent.command"
+          - "_a.vmagent.command | select('match', '--remoteWrite.url=') | list
+             == ['--remoteWrite.url=http://vmsingle:8428/api/v1/write',
+                 '--remoteWrite.url=http://b-vmauth:8427/api/v1/write']"
+          - "_a.vmagent.volumes | select('search', '/etc/vm/scrape.yml:ro') | list | length == 1"
+          - "_a.vmagent.volumes | select('search', '/etc/vmagent/replica-password:ro') | list | length == 1"
+        fail_msg: >-
+          {{ _probe_up.stdout }} {{ _probe_down.stdout }} {{ _probe_back.stdout }}
+          {{ _a.vmsingle.command }} {{ _a.vmagent.command | default('') }}
+          {{ _logs.stdout[-3000:] }}

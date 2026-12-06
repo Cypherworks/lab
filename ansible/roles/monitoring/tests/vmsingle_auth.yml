@@ -1,14 +1,16 @@
 ---
 # Runs the role's vmsingle auth tasks on a throwaway Debian 13 container, then
-# real vmsingle, vmauth and vmalert on what they wrote, each started with the
-# command the rendered compose gives it. Checks readers can only query, a
-# UI reader can also use vmui and its name lookups, writers can only import
-# and only under their pinned job and instance, the admin endpoints of
-# vmsingle and vmauth refuse without the key, vmalert still records into
-# vmsingle inside the stack, a second run changes nothing, a changed
-# password or dropped user stops working, and bad settings fail the run.
-# Also renders the compose with and without users. Needs Docker, and
-# internet for the images and apt. From ansible/:
+# real vmsingle, vmagent, vmauth and vmalert on what they wrote, each started
+# with the command the rendered compose gives it. Checks readers can only
+# query, a UI reader can also use vmui and its name lookups, writers can only
+# import and only under their pinned job and instance, the replica user can
+# only remote-write, the admin endpoints of vmsingle, vmagent and vmauth
+# refuse without the key, vmalert still records into vmsingle inside the
+# stack, a second run changes nothing, a changed password or dropped user
+# stops working, the replica password is written root-only only while there
+# are peers, and bad settings fail the run. Also renders the compose with and
+# without users. Needs Docker, and internet for the images and apt. From
+# ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/vmsingle_auth.yml
 - name: Verify the vmsingle auth
@@ -20,6 +22,7 @@
     _host: monitoring-vmauth-host
     _net: monitoring-vmauth-test
     _vm: monitoring-vmauth-vmsingle
+    _vmagent: monitoring-vmauth-vmagent
     _vmauth: monitoring-vmauth-vmauth
     _vmalert: monitoring-vmauth-vmalert
     _dir: "{{ playbook_dir }}/.vmauth"
@@ -37,6 +40,7 @@
         - {name: metricsui, password: ui-test-only, ui: true}
       monitoring_vmsingle_writers:
         - {name: headscale, password: writer-test-only, job: headscale, instance: headscale-1}
+      monitoring_replica_password: replica-test-only
     _second:
       monitoring_vmsingle_admin_key: admin-test-only
       monitoring_victorialogs_admin_key: logs-admin-test-only
@@ -86,6 +90,8 @@
       print(json.dumps({"recorded": recorded, "codes": codes, "labels": labels}))
     _vmauth_url: http://vmauth:8427
     _vm_url: http://vmsingle:8428
+    _vmagent_url: http://vmagent:8429
+    _peer: {monitoring_peer_urls: ["http://192.0.2.12:8428"]}
     _first_requests:
       nobody: {url: "{{ _vmauth_url }}/api/v1/query?query=up"}
       wrong: {url: "{{ _vmauth_url }}/api/v1/query?query=up", cred: "dashboard:not-it"}
@@ -115,6 +121,14 @@
         body: 'probe_metric{a="1"} 7'
       writer_query: {url: "{{ _vmauth_url }}/api/v1/query?query=up", cred: "headscale:writer-test-only"}
       writer_write: {url: "{{ _vmauth_url }}/api/v1/write", cred: "headscale:writer-test-only", body: "x"}
+      replica_query: {url: "{{ _vmauth_url }}/api/v1/query?query=up", cred: "replica:replica-test-only"}
+      replica_import: {url: "{{ _vmauth_url }}/api/v1/import/prometheus", cred: "replica:replica-test-only", body: "forged 1"}
+      vmagent_config: {url: "{{ _vmagent_url }}/config"}
+      vmagent_reload: {url: "{{ _vmagent_url }}/-/reload"}
+      vmagent_flags: {url: "{{ _vmagent_url }}/flags"}
+      vmagent_pprof: {url: "{{ _vmagent_url }}/debug/pprof/"}
+      vmagent_metrics: {url: "{{ _vmagent_url }}/metrics"}
+      vmagent_metrics_key: {url: "{{ _vmagent_url }}/metrics?authKey={{ _key }}"}
       vmauth_metrics: {url: "{{ _vmauth_url }}/metrics"}
       vmauth_metrics_key: {url: "{{ _vmauth_url }}/metrics?authKey={{ _key }}"}
       vmauth_flags: {url: "{{ _vmauth_url }}/flags"}
@@ -143,7 +157,7 @@
   tasks:
     - name: Clear what a failed run left behind for debugging
       ansible.builtin.shell: >-
-        docker rm -f {{ _host }} {{ _vm }} {{ _vmauth }} {{ _vmalert }} 2>/dev/null;
+        docker rm -f {{ _host }} {{ _vm }} {{ _vmagent }} {{ _vmauth }} {{ _vmalert }} 2>/dev/null;
         docker network rm {{ _net }} 2>/dev/null; true
       changed_when: false
 
@@ -205,17 +219,46 @@
           says: "%{"
         - vars: {monitoring_vmsingle_readers: [{name: r, password: p, ui: "false"}]}
           says: ui
+        - vars: {monitoring_vmsingle_readers: [{name: replica, password: p}]}
+          says: replica is taken
+        - vars: {monitoring_replica_password: "a%{HOME}"}
+          says: replica password has %{
+        - vars: {monitoring_peer_urls: ["http://192.0.2.12:8428"], monitoring_replica_password: ""}
+          says: peers need the replica password
+        - vars: {monitoring_peer_urls: ["http://192.0.2.12:8428/"]}
+          says: peer url has a path
       loop_control:
         label: "{{ item.says }}"
       register: _run_refused
       changed_when: false
       failed_when: false
 
+    - name: Read whether the replica password waits for a peer
+      ansible.builtin.command: docker exec {{ _host }} test -e {{ _config }}/replica-password
+      register: _no_peer
+      changed_when: false
+      failed_when: false
+
+    - name: Converge with a peer
+      ansible.builtin.command: "{{ _converge }}/first.json -e '{{ _peer | to_json }}'"
+      register: _run_peer
+      changed_when: true
+
+    - name: Converge with the peer again
+      ansible.builtin.command: "{{ _converge }}/first.json -e '{{ _peer | to_json }}'"
+      register: _run_peer_again
+      changed_when: false
+
     - name: Read how the auth files are kept
       ansible.builtin.command: >-
         docker exec {{ _host }} stat -c '%n %u %a'
-        {{ _config }}/vmauth.yml {{ _config }}/vmsingle-admin-key
+        {{ _config }}/vmauth.yml {{ _config }}/vmsingle-admin-key {{ _config }}/replica-password
       register: _modes
+      changed_when: false
+
+    - name: Read the replica password the peer run wrote
+      ansible.builtin.command: docker exec {{ _host }} cat {{ _config }}/replica-password
+      register: _replica_password
       changed_when: false
 
     - name: Copy out what the first run wrote
@@ -235,6 +278,12 @@
         docker cp {{ _host }}:{{ _config }}/vmauth.yml {{ _dir }}/second/vmauth.yml
         && chmod 0644 {{ _dir }}/second/vmauth.yml
       changed_when: true
+
+    - name: Read whether the replica password went with the peer
+      ansible.builtin.command: docker exec {{ _host }} test -e {{ _config }}/replica-password
+      register: _peer_gone
+      changed_when: false
+      failed_when: false
 
     - name: Converge with no readers or writers
       ansible.builtin.command: >-
@@ -260,9 +309,16 @@
     - name: Start vmsingle as the compose has it
       ansible.builtin.command:
         argv: "{{ ['docker', 'run', '-d', '--name', _vm, '--network', _net, '--network-alias', 'vmsingle',
-                  '-v', _dir ~ '/config/scrape.yml:/etc/vm/scrape.yml:ro',
                   '-v', _dir ~ '/first/vmsingle-admin-key:/etc/vm/admin-key:ro',
                   monitoring_vmsingle_image] + _published.services.vmsingle.command }}"
+      changed_when: true
+
+    - name: Start vmagent as the compose has it
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'run', '-d', '--name', _vmagent, '--network', _net, '--network-alias', 'vmagent',
+                  '-v', _dir ~ '/config/scrape.yml:/etc/vm/scrape.yml:ro',
+                  '-v', _dir ~ '/first/vmsingle-admin-key:/etc/vm/admin-key:ro',
+                  monitoring_vmagent_image] + _published.services.vmagent.command }}"
       changed_when: true
 
     - name: Start vmauth on the first run's config, as the compose has it
@@ -312,14 +368,14 @@
     - name: Keep the logs for a failure
       ansible.builtin.shell: >-
         docker logs --tail 10 {{ _vmauth }} 2>&1; docker logs --tail 10 {{ _vmalert }} 2>&1;
-        docker logs --tail 10 {{ _vm }} 2>&1
+        docker logs --tail 10 {{ _vmagent }} 2>&1; docker logs --tail 10 {{ _vm }} 2>&1
       register: _logs
       changed_when: false
       failed_when: false
 
     - name: Remove the containers
       ansible.builtin.shell: >-
-        docker rm -f {{ _host }} {{ _vm }} {{ _vmauth }} {{ _vmalert }};
+        docker rm -f {{ _host }} {{ _vm }} {{ _vmagent }} {{ _vmauth }} {{ _vmalert }};
         docker network rm {{ _net }}
       changed_when: true
 
@@ -346,12 +402,18 @@
           - "'restart requested' not in _run_again.stdout"
           - "'restart requested' in _run_second.stdout"
           - "'restart requested' in _run_none.stdout"
+          - "'restart requested' in _run_peer.stdout"
+          - "'changed=0' in _run_peer_again.stdout"
           - _refused | rejectattr('rc') | list | length == 0
           - _refused | selectattr('stdout', 'search', 'msg') | list | length == _refused | length
           - _refused | rejectattr('stdout', 'search', 'Each reader') | list | length == 0
           - _refused[0].stdout is search('monitoring_vmsingle_admin_key')
           - _modes.stdout_lines[0].endswith(' 0 600')
           - _modes.stdout_lines[1].endswith(' 0 400')
+          - _modes.stdout_lines[2].endswith(' 0 400')
+          - _replica_password.stdout == 'replica-test-only'
+          - _no_peer.rc != 0
+          - _peer_gone.rc != 0
           - _gone.rc != 0
           - _first_seen.recorded
           - "_first_seen.codes == {'nobody': 401, 'wrong': 401, 'reader_query': 200, 'reader_range': 200,
@@ -361,6 +423,9 @@
              'ui_labels': 200, 'ui_label_values': 200, 'ui_export': 400, 'ui_import': 400,
              'ui_delete': 400, 'ui_tsdb_status': 400, 'ui_top_queries': 400,
              'writer_import': 204, 'writer_query': 400, 'writer_write': 400,
+             'replica_query': 400, 'replica_import': 400,
+             'vmagent_config': 401, 'vmagent_reload': 401, 'vmagent_flags': 401,
+             'vmagent_pprof': 401, 'vmagent_metrics': 401, 'vmagent_metrics_key': 200,
              'vmauth_metrics': 401, 'vmauth_metrics_key': 200, 'vmauth_flags': 401,
              'vmauth_reload': 401, 'vmauth_pprof': 401,
              'vm_delete': 401, 'vm_delete_key': 204, 'vm_snapshot': 401, 'vm_force_merge': 401,
@@ -370,6 +435,7 @@
           - "_second_seen.codes == {'old': 401, 'reader_query': 200, 'retired_query': 401, 'writer_import': 204}"
           - _published.services.vmsingle.ports is not defined
           - _internal.services.vmsingle.ports is not defined
+          - _published.services.vmagent.ports is not defined
           - _key_flags | difference(_published.services.vmsingle.command) | length == 0
           - _key_flags | difference(_internal.services.vmsingle.command) | length == 0
           - _vmauth_up.ports == ['8428:8427']

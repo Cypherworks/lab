@@ -1,8 +1,9 @@
 ---
 # Runs the role's Alertmanager API auth tasks on a throwaway Debian 13
-# container, then real Alertmanager, vmalert, VictoriaLogs and vmsingle on what
-# they wrote. Checks who gets in, that vmalert's alerts arrive signed in, that
-# vmsingle scrapes the stack's own metrics with Alertmanager signed in, that a
+# container, then real Alertmanager, vmalert, VictoriaLogs, vmagent and
+# vmsingle on what they wrote. Checks who gets in, that vmalert's alerts arrive
+# signed in, that vmagent scrapes the stack's own metrics into vmsingle with
+# Alertmanager signed in, that a
 # second run changes nothing, and that a changed password or dropped user stops
 # working. Also renders the compose and scrape config both ways. Needs Docker, and internet for the images and
 # apt. From ansible/:
@@ -18,6 +19,7 @@
     _net: monitoring-amapi-test
     _am: monitoring-amapi-alertmanager
     _vm: monitoring-amapi-vmsingle
+    _vmagent: monitoring-amapi-vmagent
     _vmalert: monitoring-amapi-vmalert
     _vl: monitoring-amapi-victorialogs
     _dir: "{{ playbook_dir }}/.amapi"
@@ -103,7 +105,7 @@
   tasks:
     - name: Clear what a failed run left behind for debugging
       ansible.builtin.shell: >-
-        docker rm -f {{ _host }} {{ _am }} {{ _vm }} {{ _vmalert }} {{ _vl }} 2>/dev/null;
+        docker rm -f {{ _host }} {{ _am }} {{ _vm }} {{ _vmagent }} {{ _vmalert }} {{ _vl }} 2>/dev/null;
         docker network rm {{ _net }} 2>/dev/null; true
       changed_when: false
 
@@ -208,18 +210,24 @@
         dest: "{{ _dir }}/config/scrape.yml"
         mode: "0644"
 
-    - name: Start VictoriaLogs for vmsingle to scrape
+    - name: Start VictoriaLogs for vmagent to scrape
       ansible.builtin.command: >-
         docker run -d --name {{ _vl }} --network {{ _net }} --network-alias victorialogs
         {{ monitoring_victorialogs_image }}
       changed_when: true
 
-    - name: Start VictoriaMetrics, scraping and signing in as the compose has it
+    - name: Start VictoriaMetrics to store what vmagent scrapes
       ansible.builtin.command: >-
-        docker run -d --name {{ _vm }} --network {{ _net }}
+        docker run -d --name {{ _vm }} --network {{ _net }} {{ monitoring_vmsingle_image }}
+      changed_when: true
+
+    - name: Start vmagent, scraping and signing in as the compose has it
+      ansible.builtin.command: >-
+        docker run -d --name {{ _vmagent }} --network {{ _net }}
         -v {{ _dir }}/config/scrape.yml:/etc/vm/scrape.yml:ro
         -v {{ _dir }}/first/vmsingle-password:/etc/vm/alertmanager-password:ro
-        {{ monitoring_vmsingle_image }} -promscrape.config=/etc/vm/scrape.yml
+        {{ monitoring_vmagent_image }} -promscrape.config=/etc/vm/scrape.yml
+        -remoteWrite.url=http://{{ _vm }}:8428/api/v1/write
       changed_when: true
 
     - name: Start Alertmanager behind the first run's web config
@@ -303,7 +311,7 @@
 
     - name: Remove the containers
       ansible.builtin.shell: >-
-        docker rm -f {{ _host }} {{ _am }} {{ _vm }} {{ _vmalert }} {{ _vl }};
+        docker rm -f {{ _host }} {{ _am }} {{ _vm }} {{ _vmagent }} {{ _vmalert }} {{ _vl }};
         docker network rm {{ _net }}
       changed_when: true
 
@@ -341,8 +349,8 @@
           - _scraped.present | length == 4
           - "_am_job.basic_auth == {'username': 'vmsingle', 'password_file': '/etc/vm/alertmanager-password'}"
           - "'basic_auth' not in _am_job_internal"
-          - _vm_password in _published.services.vmsingle.volumes
-          - _vm_password not in _internal.services.vmsingle.volumes
+          - _vm_password in _published.services.vmagent.volumes
+          - _vm_password not in _internal.services.vmagent.volumes
           - "'--web.config.file=/etc/alertmanager/secrets/web.yml' in _am_up.command"
           - _am_up.ports == ['9093:9093']
           - "'--notifier.basicAuth.username=vmalert' in _vmalert_up.command"

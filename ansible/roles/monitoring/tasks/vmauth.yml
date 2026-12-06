@@ -6,7 +6,9 @@
   ansible.builtin.set_fact:
     _vmauth_users: >-
       {{ monitoring_vmsingle_readers + monitoring_vmsingle_writers
-         + monitoring_victorialogs_readers + monitoring_victorialogs_writers }}
+         + monitoring_victorialogs_readers + monitoring_victorialogs_writers
+         + ([{'name': 'replica', 'password': monitoring_replica_password}]
+            if monitoring_replica_password else []) }}
   no_log: true
 
 - name: Require the admin keys, and valid readers and writers
@@ -22,6 +24,8 @@
       - monitoring_vmsingle_writers | map(attribute='job', default='') | reject | list | length == 0
       - monitoring_vmsingle_writers | map(attribute='instance', default='') | reject | list | length == 0
       - monitoring_victorialogs_writers | map(attribute='host', default='') | reject('match', '^[A-Za-z0-9._-]+$') | list | length == 0
+      - monitoring_replica_password | length > 0 or monitoring_peer_urls | length == 0
+      - monitoring_peer_urls | reject('match', '^https?://[^/\s]+$') | list | length == 0
     fail_msg: >-
       Each reader and writer needs a name and a password, with no %{ in it
       (vmauth reads that as a placeholder), and names must be unique across
@@ -31,7 +35,9 @@
       writer needs a job and an instance, each VictoriaLogs writer a
       host of letters, digits, dots, dashes and underscores, and
       monitoring_vmsingle_admin_key and monitoring_victorialogs_admin_key must
-      be set.
+      be set. The name replica is taken once monitoring_replica_password is
+      set, and monitoring_peer_urls need it set, each URL a scheme and host
+      with no path.
 
 - name: Write the key for vmsingle's and vmauth's admin endpoints
   become: true
@@ -53,6 +59,26 @@
     group: root
     mode: "0400"
   no_log: true
+  notify: Restart monitoring
+
+- name: Write the password this replica writes to its peers with
+  become: true
+  ansible.builtin.copy:
+    content: "{{ monitoring_replica_password }}"
+    dest: "{{ monitoring_config_dir }}/replica-password"
+    owner: root
+    group: root
+    mode: "0400"
+  when: monitoring_peer_urls | length > 0
+  no_log: true
+  notify: Restart monitoring
+
+- name: Remove the replica password when there are no peers
+  become: true
+  ansible.builtin.file:
+    path: "{{ monitoring_config_dir }}/replica-password"
+    state: absent
+  when: monitoring_peer_urls | length == 0
   notify: Restart monitoring
 
 - name: Write vmauth's users
