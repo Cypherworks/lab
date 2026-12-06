@@ -1,0 +1,33 @@
+---
+# Runs the role with no URL and checks it stops before installing anything,
+# asking only for kiosk_url. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/kiosk/tests/kiosk_url.yml
+- name: Verify the kiosk needs a URL
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _defaults: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../defaults/main.yml') }}"
+  tasks:
+    - name: Run the role with no URL
+      block:
+        - name: Include the kiosk role
+          ansible.builtin.include_role:
+            name: kiosk
+          vars:
+            kiosk_url: ""
+
+        - name: Fail, as the role carried on without a URL
+          ansible.builtin.fail:
+            msg: the role ran on with no kiosk_url
+      rescue:
+        - name: Assert it stopped at the URL check, naming only kiosk_url
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Require the kiosk URL'
+              - ansible_failed_result.msg == 'Set kiosk_url.'
+              - _defaults is not search('grafana')
+            fail_msg: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg }}"
