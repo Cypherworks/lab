@@ -1,0 +1,170 @@
+---
+# Runs the role's LDAPS cert tasks on two throwaway Debian 13 app nodes, one
+# at a time as the deploy does, against a dev OpenBao with moto as SSM, and
+# renders the LDAP blueprint and the compose from the result. Proves both
+# nodes get one cert between them, so their blueprints and composes match; a
+# re-run changes nothing; a new cert changes the blueprint, so authentik
+# re-applies it, under the same keypair name; and the cert's expiry metric
+# is written. Then checks the outpost is restarted only when it serves a
+# different cert from the node's. Uses openbao_cert's pki_services.yml, so
+# it needs what openbao_cert's tests need and can't run alongside them.
+# From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/authentik_app/tests/ldaps_cert.yml
+- name: Verify the app nodes share one LDAPS cert and keep it
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  # The nested converge resolves a relative roles path against its own dir.
+  environment:
+    ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: authentik-ldaps-test
+    _targets: [authentik-ldaps-a, authentik-ldaps-b]
+    _bao: authentik-ldaps-bao
+    _ssm: authentik-ldaps-ssm
+    _bao_port: 18210
+    _ssm_port: 18211
+    _ssm_param: /openbao-cert-test/approle
+    _domain: example.test
+    _aws_env:
+      AWS_ENDPOINT_URL: "http://127.0.0.1:{{ _ssm_port }}"
+      AWS_ACCESS_KEY_ID: test-only
+      AWS_SECRET_ACCESS_KEY: test-only
+      AWS_DEFAULT_REGION: eu-west-2
+    _converge: >-
+      ansible-playbook -i {{ _targets | join(',') }}, -c community.docker.docker
+      -e @{{ playbook_dir }}/ldaps_vars.yml {{ playbook_dir }}/converge_ldaps.yml
+    _keypair: 'name: "ldaps-outpost"'
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _targets | join(' ') }} {{ _bao }} {{ _ssm }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create {{ _net }}
+      changed_when: true
+
+    - name: Start OpenBao and SSM
+      ansible.builtin.include_tasks: ../../openbao_cert/tests/pki_services.yml
+
+    - name: Start the app nodes, with the dirs the rest of the role makes
+      ansible.builtin.command: >-
+        docker run -d --name {{ item }} --network {{ _net }} debian:13 sh -c
+        'apt-get update -qq && apt-get install -y -qq python3 sudo &&
+        mkdir -p /opt/authentik/blueprints /var/lib/prometheus/node-exporter &&
+        touch /ready && exec sleep infinity'
+      loop: "{{ _targets }}"
+      changed_when: true
+
+    - name: Wait for the app nodes' Python
+      ansible.builtin.command: docker exec {{ item }} test -f /ready
+      loop: "{{ _targets }}"
+      register: _ready
+      until: _ready.rc == 0
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: First run
+      ansible.builtin.command: "{{ _converge }}"
+      changed_when: true
+
+    - name: Read both nodes after the first run
+      ansible.builtin.include_tasks: read_ldaps_state.yml
+
+    - name: Both nodes carry one cert, for both nodes' addresses, under one keypair name
+      vars:
+        _a: "{{ _nodes['authentik-ldaps-a'] }}"
+        _b: "{{ _nodes['authentik-ldaps-b'] }}"
+      ansible.builtin.assert:
+        that:
+          - _a.serial == _b.serial
+          - _a.blueprint == _b.blueprint
+          - _a.compose_sha == _b.compose_sha
+          - _a.key_matches and _b.key_matches
+          - _a.sans == ['DNS:ldap.example.test', 'IP:192.0.2.31', 'IP:192.0.2.32']
+          - _a.blueprint is search(_keypair ~ '\n')
+          - "'ldaps-outpost-' not in _a.blueprint"
+          - _a.metric is search('tls_cert_not_after_seconds\{cert="ldaps"\} \d+')
+        fail_msg: >-
+          serials {{ _a.serial }} {{ _b.serial }};
+          keypair lines {{ _a.blueprint | regex_findall('name: "ldaps-outpost.*') }}
+        quiet: true
+
+    - name: Keep the first run's blueprint and cert
+      ansible.builtin.set_fact:
+        _first: "{{ _nodes['authentik-ldaps-a'] }}"
+
+    - name: Second run
+      ansible.builtin.command: "{{ _converge }}"
+      register: _again
+      changed_when: false
+
+    - name: Read both nodes after the second run
+      ansible.builtin.include_tasks: read_ldaps_state.yml
+
+    - name: The second run changed nothing on either node
+      ansible.builtin.assert:
+        that:
+          - _again.stdout is not search('changed=[1-9]')
+          - _nodes['authentik-ldaps-a'].serial == _first.serial
+          - _nodes['authentik-ldaps-b'].blueprint == _first.blueprint
+        fail_msg: "{{ _again.stdout_lines | select('search', 'changed') | list }}"
+        quiet: true
+
+    - name: Move the app nodes to new addresses
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"authentik_ldaps_ip_sans": ["192.0.2.41", "192.0.2.42"]}'
+      changed_when: true
+
+    - name: Read both nodes after the new cert
+      ansible.builtin.include_tasks: read_ldaps_state.yml
+
+    - name: A new cert changes the blueprint authentik re-applies, under the same keypair name
+      vars:
+        _a: "{{ _nodes['authentik-ldaps-a'] }}"
+        _b: "{{ _nodes['authentik-ldaps-b'] }}"
+      ansible.builtin.assert:
+        that:
+          - _a.serial != _first.serial
+          - _a.serial == _b.serial
+          - _a.blueprint != _first.blueprint
+          - _a.blueprint == _b.blueprint
+          - _a.blueprint is search(_keypair ~ '\n')
+          - _a.sans == ['DNS:ldap.example.test', 'IP:192.0.2.41', 'IP:192.0.2.42']
+        fail_msg: "serials {{ _first.serial }} {{ _a.serial }} {{ _b.serial }}; sans {{ _a.sans }}"
+        quiet: true
+
+    - name: Remove the test containers and network
+      ansible.builtin.shell: >-
+        docker rm -f {{ _targets | join(' ') }} {{ _bao }} {{ _ssm }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+- name: Verify the outpost is restarted only when it serves another cert
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _tasks: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../tasks/main.yml') | from_yaml }}"
+    _task: "{{ dict(_tasks | map(attribute='name') | zip(_tasks)) }}"
+    _compare: >-
+      {{ _task["Compare the cert the LDAP outpost serves with the node's"] | default({}) }}
+    _restart: >-
+      {{ _task["Restart the LDAP outpost until it serves the node's cert"] | default({}) }}
+  tasks:
+    - name: Assert the compare changes nothing and gates the restart
+      ansible.builtin.assert:
+        that:
+          - _compare.changed_when | default(true) is false
+          - _compare.register | default('') == 'authentik_ldaps_fingerprints'
+          - "[_restart.when | default([])] | flatten | select('search', 'authentik_ldaps_fingerprints') | list | length > 0"
+        fail_msg: "compare: {{ _compare | to_json }}; restart: {{ _restart | to_json }}"
+        quiet: true

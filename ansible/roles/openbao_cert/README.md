@@ -27,6 +27,23 @@ so an alert can see a cert nobody has renewed.
 After the role, `openbao_cert_needs_issue` is true on each host that got a new cert
 this run, so a caller can reload whatever serves it.
 
+### Hosts sharing one cert
+
+Hosts that serve one name between them, such as the nodes a client fails over
+across, can hold one cert. List all of them in `openbao_cert_shared_hosts`, with SANs
+that cover every one. Each host then reads the cert every listed host holds and keeps
+the first one that passes the checks above, in list order; a listed host that's down
+or has no cert drops out of the choice. Only when none passes does the batch issue a
+cert, once, and every host in it writes that one. A host that holds no cert or a
+different one (a rebuild, say) takes the chosen holder's cert and key, read from that
+host through the controller.
+
+This works under `serial`, since each batch reads the hosts written by the ones
+before it, and under `--limit`, since the list names hosts outside the play. List
+every sharing host, not just the play's. A host running the role that isn't in the
+list stops with a message saying so. `openbao_cert_needs_issue` stays true only where
+the batch issued; a host that took another's cert shows it as a changed write.
+
 OpenBao's CA is fetched with `validate_certs: false`, as SSSD's CA is: the CA is the
 thing later trust is built on, so there is nothing yet to verify it against.
 
@@ -53,6 +70,7 @@ thing later trust is built on, so there is nothing yet to verify it against.
 | `openbao_cert_name` | `""` | File stem, and the metric's `cert` label. |
 | `openbao_cert_dir` | `""` | Directory for the files (created 0750). |
 | `openbao_cert_owner` / `_group` | `root` | Owner of the directory and files. |
+| `openbao_cert_shared_hosts` | `[]` | Every host that serves this one cert; empty gives each host its own. |
 | `openbao_cert_metrics_dir` | `""` | node_exporter textfile dir; empty writes no metric. |
 
 ## Tests
@@ -66,4 +84,15 @@ the cert alone. Needs Docker, the AWS CLI and internet for the images. From
 
 ```sh
 ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, roles/openbao_cert/tests/issue.yml
+```
+
+`tests/shared.yml` runs the role one host at a time on two containers sharing a cert.
+It checks that the first run issues one cert both hold with its key, a re-run changes
+nothing, a rebuilt host takes its peer's cert, a changed SAN issues once for both, a
+host holding a different cert takes the first listed host's, a peer that's down
+doesn't stop the run, and a host missing from the list stops with a clear message. It
+uses the same services and ports as `issue.yml`, so run the two one after the other:
+
+```sh
+ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, roles/openbao_cert/tests/shared.yml
 ```

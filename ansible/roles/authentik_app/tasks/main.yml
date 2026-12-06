@@ -116,18 +116,35 @@
     state: present
     pull: missing
 
-# Bounce the outpost until it serves the CA-issued cert (SAN = this node's IP).
-- name: Ensure the outpost serves the issued LDAPS cert
+# Prints the held cert's fingerprint, then the served one's (none if down).
+- name: Compare the cert the LDAP outpost serves with the node's
   become: true
   when: authentik_ldaps_pki_role | length > 0
   ansible.builtin.shell:
     cmd: >-
+      openssl x509 -noout -fingerprint -sha256 -in ldaps/ldaps.crt;
+      echo | openssl s_client -connect 127.0.0.1:636 2>/dev/null
+      | openssl x509 -noout -fingerprint -sha256 2>/dev/null; true
+    chdir: "{{ authentik_compose_dir }}"
+  register: authentik_ldaps_fingerprints
+  changed_when: false
+
+# Bounce the outpost until authentik has handed it the node's cert.
+- name: Restart the LDAP outpost until it serves the node's cert
+  become: true
+  when:
+    - authentik_ldaps_pki_role | length > 0
+    - >-
+      authentik_ldaps_fingerprints.stdout_lines | length != 2
+      or authentik_ldaps_fingerprints.stdout_lines | unique | length != 1
+  ansible.builtin.shell:
+    cmd: >-
       docker compose restart ldap-outpost >/dev/null 2>&1; sleep 6;
       echo | openssl s_client -connect 127.0.0.1:636 2>/dev/null
-      | openssl x509 -noout -ext subjectAltName
+      | openssl x509 -noout -fingerprint -sha256
     chdir: "{{ authentik_compose_dir }}"
   register: authentik_ldaps_served
   changed_when: true
-  until: ansible_default_ipv4.address in authentik_ldaps_served.stdout
+  until: authentik_ldaps_served.stdout == authentik_ldaps_fingerprints.stdout_lines[0]
   retries: 8
   delay: 12

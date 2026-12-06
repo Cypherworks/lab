@@ -89,8 +89,12 @@ authentik_ldaps_pki_role: ""
 authentik_ldaps_pki_mount: "pki"
 authentik_ldaps_common_name: ""
 # ip_sans MUST be the app-node IPs SSSD dials (from ip-plan), else TLS fails.
-authentik_ldaps_ip_sans: ""
+authentik_ldaps_ip_sans: []
 authentik_ldaps_ttl: "8760h"
+# Every app node sharing the cert, so a --limit run still finds the others.
+authentik_ldaps_hosts: "{{ ansible_play_hosts_all }}"
+# node_exporter's textfile dir for the cert's expiry; empty writes no metric.
+authentik_ldaps_metrics_dir: ""
 authentik_ldaps_bao_addr: ""
 # SSM param holding the provisioner AppRole creds used to issue.
 authentik_ldaps_ssm_provisioner_param: ""
