@@ -1,0 +1,27 @@
+---
+# Renders the Grafana blueprint and checks it only deletes what the old one
+# made: authentik keeps a dropped blueprint's objects, so only state: absent
+# entries remove them. authentik itself isn't run here. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/authentik_app/tests/grafana_blueprint.yml
+- name: Verify the Grafana blueprint removes Grafana's SSO
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _role: "{{ playbook_dir }}/.."
+    _rendered: "{{ lookup('ansible.builtin.template', '../templates/blueprints/grafana.yaml.j2') | from_yaml }}"
+    _removed:
+      - {model: authentik_core.application, state: absent, identifiers: {slug: grafana}}
+      - {model: authentik_providers_oauth2.oauth2provider, state: absent, identifiers: {name: Grafana}}
+      - {model: authentik_core.group, state: absent, identifiers: {name: grafana-users}}
+  tasks:
+    - name: Assert the app, provider and group go, and no secret is left
+      ansible.builtin.assert:
+        that:
+          - _rendered.entries == _removed
+          - lookup('ansible.builtin.file', _role ~ '/templates/env.j2') is not search('GRAFANA')
+          - lookup('ansible.builtin.file', _role ~ '/defaults/main.yml') is not search('grafana_')
+        fail_msg: "{{ _rendered | to_json }}"
