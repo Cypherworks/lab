@@ -167,9 +167,10 @@ groups:
           description: "Up and scraped, but no log line from it in {{ monitoring_not_logging_window }}."
 {% endif %}
 
-      # From the apt_maintenance role: a weekly slot missed, deferred or failed.
+      # From the apt_maintenance role: a weekly slot missed, deferred or failed,
+      # or a system with no good run on record, as the dashboard counts it.
       - alert: MaintenanceOverdue
-        expr: time() - apt_maintenance_last_success_timestamp_seconds > {{ monitoring_maintenance_overdue_days }} * 86400
+        expr: time() - apt_maintenance_last_success_timestamp_seconds > {{ monitoring_maintenance_overdue_days }} * 86400 or (node_reboot_required unless on (instance) apt_maintenance_last_success_timestamp_seconds)
         labels:
           severity: warning
         annotations:
