@@ -1,9 +1,9 @@
 ---
 # Runs the rendered Caddyfile on real Caddy, with clients at fixed addresses
 # inside and outside the allowed range, a stub backend and a stub Authentik
-# outpost that refuses everyone, plus one fixed page. Only the DNS-01 TLS line
-# changes, as the stock image has no route53 module. Needs Docker and internet
-# for images. From ansible/:
+# outpost that refuses everyone, plus one fixed page and one redirect. Only the
+# DNS-01 TLS line changes, as the stock image has no route53 module. Needs
+# Docker and internet for images. From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
 #     roles/caddy/tests/source_guard.yml
@@ -27,9 +27,12 @@
       - { name: scoped, host: gatedopen.guard.test, upstream: "http://stub:8080", any_source: true, sources: ["{{ _outside }}/32"], paths: ["/api/*"] }
       - { name: guardedpage, host: guarded.guard.test, paths: ["/page.html"], page: "{{ _page }}" }
       - { name: guarded, host: guarded.guard.test, upstream: "http://stub:8080" }
+      - { name: gatedmoved, host: gated.guard.test, paths: ["/old"], redirect: "/new/", authentik_gated: true }
       - { name: gated, host: gated.guard.test, upstream: "http://stub:8080", authentik_gated: true }
       - { name: open, host: open.guard.test, upstream: "http://stub:8080", any_source: true }
       - { name: gatedopen, host: gatedopen.guard.test, upstream: "http://stub:8080", authentik_gated: true, any_source: true }
+      - { name: movedold, host: moved.guard.test, paths: ["/", "/old"], redirect: "/new/" }
+      - { name: moved, host: moved.guard.test, upstream: "http://stub:8080" }
     # No doctype first, so Go's sniffing can't supply the content type.
     _page: |
       <meta charset="utf-8">
@@ -158,6 +161,21 @@
       changed_when: false
       failed_when: false
 
+    - name: Ask the redirected paths, the target, from outside, and behind a login
+      ansible.builtin.command: >-
+        docker run --rm --network {{ _net }} --ip {{ item.ip }} curlimages/curl:8.11.1
+        -sk -o /dev/null -w '%{http_code} %{redirect_url}' --resolve {{ item.host }}:443:{{ _caddy_ip }}
+        https://{{ item.host }}{{ item.path }}
+      loop:
+        - { ip: "{{ _inside }}", host: moved.guard.test, path: /, answer: "302 https://moved.guard.test/new/" }
+        - { ip: "{{ _inside }}", host: moved.guard.test, path: /old, answer: "302 https://moved.guard.test/new/" }
+        - { ip: "{{ _inside }}", host: moved.guard.test, path: /new/, answer: "200 " }
+        - { ip: "{{ _outside }}", host: moved.guard.test, path: /, answer: "403 " }
+        - { ip: "{{ _inside }}", host: gated.guard.test, path: /old, answer: "401 " }
+      register: _moved
+      changed_when: false
+      failed_when: false
+
     - name: Remove the containers
       ansible.builtin.shell: >-
         docker rm -f caddy-guard-caddy caddy-guard-stub;
@@ -196,6 +214,15 @@
       loop: "{{ _scoped.results }}"
       loop_control:
         label: "{{ item.item.ip }} {{ item.item.path }}"
+
+    - name: Assert old paths redirect, the target serves, and guard and login hold
+      ansible.builtin.assert:
+        that: item.stdout == item.item.answer
+        fail_msg: "{{ item.item.ip }} {{ item.item.host }}{{ item.item.path }}: {{ item.stdout }}"
+        quiet: true
+      loop: "{{ _moved.results }}"
+      loop_control:
+        label: "{{ item.item.ip }} {{ item.item.host }}{{ item.item.path }}"
 
 - name: Verify an empty allow list leaves every route open
   hosts: localhost
