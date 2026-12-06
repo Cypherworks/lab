@@ -50,14 +50,13 @@
   ignore_unreachable: true
 
 - name: Fetch OpenBao's CA cert
-  # checkov:skip=CKV_ANSIBLE_1: the CA is what later trust is built on
   delegate_to: localhost
   run_once: true
   become: false
   ansible.builtin.uri:
     url: "{{ openbao_cert_bao_addr }}/v1/{{ openbao_cert_pki_mount }}/ca/pem"
     return_content: true
-    validate_certs: false
+    ca_path: "{{ openbao_cert_ca_path | default(omit, true) }}"
   register: openbao_cert_ca
 
 - name: Read the CA's key identifier
@@ -122,7 +121,6 @@
       when: openbao_cert_ssm.rc != 0
 
     - name: Log in with the AppRole
-      # checkov:skip=CKV_ANSIBLE_1: the CA is what later trust is built on
       ansible.builtin.uri:
         url: "{{ openbao_cert_bao_addr }}/v1/auth/approle/login"
         method: POST
@@ -130,7 +128,7 @@
         body:
           role_id: "{{ (openbao_cert_ssm.stdout | from_json).role_id }}"
           secret_id: "{{ (openbao_cert_ssm.stdout | from_json).secret_id }}"
-        validate_certs: false
+        ca_path: "{{ openbao_cert_ca_path | default(omit, true) }}"
       register: openbao_cert_login
       failed_when: false
       no_log: true
@@ -146,7 +144,6 @@
   when: openbao_cert_needs_issue | bool
   block:
     - name: Issue the cert from OpenBao PKI
-      # checkov:skip=CKV_ANSIBLE_1: the CA is what later trust is built on
       delegate_to: localhost
       run_once: "{{ openbao_cert_shared_hosts | length > 0 }}"
       become: false
@@ -163,7 +160,7 @@
           alt_names: "{{ openbao_cert_dns_sans | join(',') }}"
           ip_sans: "{{ openbao_cert_ip_sans | join(',') }}"
           ttl: "{{ openbao_cert_ttl }}"
-        validate_certs: false
+        ca_path: "{{ openbao_cert_ca_path | default(omit, true) }}"
       register: openbao_cert_issue
       changed_when: openbao_cert_issue.status | default(-1) == 200
       failed_when: false

@@ -3,9 +3,11 @@
 # AppRole read from moto standing in for SSM, as the lab issues from its own
 # OpenBao. Proves the first run issues the names asked for with a matching key,
 # the CA and an expiry metric; a re-run changes nothing; a changed SAN, the
-# renewal window and a new CA each reissue; and a failed SSM read or a missing
-# setting stops the run with a clear message and leaves the cert alone. Needs
-# Docker, the aws CLI and the community.docker and community.crypto
+# renewal window and a new CA each reissue; a failed SSM read or a missing
+# setting stops the run with a clear message and leaves the cert alone; and
+# behind a TLS front, as Caddy fronts the lab's, OpenBao is reached only when
+# the front's cert verifies against the system store or openbao_cert_ca_path.
+# Needs Docker, the aws CLI and the community.docker and community.crypto
 # collections, plus internet for the images and pip. From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
@@ -25,6 +27,8 @@
     _ssm: openbao-cert-ssm
     _bao_port: 18210
     _ssm_port: 18211
+    _front: openbao-cert-front
+    _front_addr: https://localhost:18212
     _ssm_param: /openbao-cert-test/approle
     _domain: example.test
     _aws_env:
@@ -40,9 +44,14 @@
   tasks:
     - name: Clear what a failed run left behind for debugging
       ansible.builtin.shell: >-
-        docker rm -f {{ _target }} {{ _bao }} {{ _ssm }} 2>/dev/null;
+        docker rm -f {{ _target }} {{ _bao }} {{ _ssm }} {{ _front }} 2>/dev/null;
         docker network rm {{ _net }} 2>/dev/null; true
       changed_when: false
+
+    - name: Assert no task turns off TLS verification
+      ansible.builtin.assert:
+        that: lookup('ansible.builtin.file', playbook_dir ~ '/../tasks/main.yml') is not search('validate_certs')
+        quiet: true
 
     - name: Make the test network
       ansible.builtin.command: docker network create {{ _net }}
@@ -232,8 +241,76 @@
           - "'openbao_cert needs' in _no_cn.stdout"
         quiet: true
 
+    - name: Front OpenBao with TLS from a CA the controller doesn't trust
+      ansible.builtin.command: >-
+        docker run -d --name {{ _front }} --network {{ _net }}
+        -p 127.0.0.1:18212:443 caddy:2.11.9 caddy reverse-proxy
+        --from localhost:443 --to {{ _bao }}:8200 --internal-certs --disable-redirects
+      changed_when: true
+
+    - name: Wait for the front's CA
+      ansible.builtin.command: docker exec {{ _front }} cat /data/caddy/pki/authorities/local/root.crt
+      register: _front_root
+      until: _front_root.rc == 0
+      retries: 20
+      delay: 2
+      changed_when: false
+
+    - name: Run through the front without its CA, inside the renewal window
+      ansible.builtin.command: >-
+        {{ _converge }} -e openbao_cert_renew_days=400
+        -e openbao_cert_bao_addr={{ _front_addr }}
+      register: _unverified
+      changed_when: false
+      failed_when: false
+
+    - name: Read the cert after the unverified run
+      ansible.builtin.include_tasks: read_state.yml
+
+    - name: A cert that doesn't verify stops the run and leaves the cert alone
+      ansible.builtin.assert:
+        that:
+          - _unverified.rc != 0
+          - "'CERTIFICATE_VERIFY_FAILED' in _unverified.stdout"
+          - _serial == _after_ca
+        quiet: true
+
+    - name: Make a file for the front's CA
+      ansible.builtin.tempfile:
+        suffix: -front-ca.pem
+      register: _front_ca
+
+    - name: Write the front's CA where the controller reads it
+      ansible.builtin.copy:
+        content: "{{ _front_root.stdout }}\n"
+        dest: "{{ _front_ca.path }}"
+        mode: "0644"
+
+    - name: Run through the front with its CA, inside the renewal window
+      ansible.builtin.command: >-
+        {{ _converge }} -e openbao_cert_renew_days=400
+        -e openbao_cert_bao_addr={{ _front_addr }}
+        -e openbao_cert_ca_path={{ _front_ca.path }}
+      changed_when: true
+
+    - name: Read the cert after the verified run
+      ansible.builtin.include_tasks: read_state.yml
+
+    - name: With the front's CA the cert is reissued from OpenBao's CA
+      ansible.builtin.assert:
+        that:
+          - _serial != _after_ca
+          - _cert.authority_key_identifier == _ca.subject_key_identifier
+          - _files.results[1].stdout | trim == _new_ca.content | trim
+        quiet: true
+
+    - name: Remove the front's CA file
+      ansible.builtin.file:
+        path: "{{ _front_ca.path }}"
+        state: absent
+
     - name: Remove the test containers and network
       ansible.builtin.shell: >-
-        docker rm -f {{ _target }} {{ _bao }} {{ _ssm }} 2>/dev/null;
+        docker rm -f {{ _target }} {{ _bao }} {{ _ssm }} {{ _front }} 2>/dev/null;
         docker network rm {{ _net }} 2>/dev/null; true
       changed_when: false

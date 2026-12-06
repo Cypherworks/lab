@@ -27,6 +27,13 @@ so an alert can see a cert nobody has renewed.
 After the role, `openbao_cert_needs_issue` is true on each host that got a new cert
 this run, so a caller can reload whatever serves it.
 
+Every call to OpenBao verifies TLS: the CA fetch, the AppRole login and the issue.
+The CA fetch is included because the CA it returns is what clients on the host trust,
+so an unchecked fetch would let anyone on the path swap it. By default the controller
+checks OpenBao's cert against its system trust store, which is enough when a publicly
+trusted cert fronts OpenBao (the lab's Caddy route, with its ACME wildcard). There is
+no switch to turn verification off; see below for a private CA.
+
 ### Hosts sharing one cert
 
 Hosts that serve one name between them, such as the nodes a client fails over
@@ -44,8 +51,20 @@ every sharing host, not just the play's. A host running the role that isn't in t
 list stops with a message saying so. `openbao_cert_needs_issue` stays true only where
 the batch issued; a host that took another's cert shows it as a changed write.
 
-OpenBao's CA is fetched with `validate_certs: false`, as SSSD's CA is: the CA is the
-thing later trust is built on, so there is nothing yet to verify it against.
+### OpenBao behind a private CA
+
+When the controller reaches OpenBao's own listener (`https://<openbao>:8200`), or a
+front whose cert comes from a private CA, set `openbao_cert_ca_path` to a PEM file on
+the controller holding that CA. For a listener on a self-signed cert, such as the
+package's bootstrap cert, the file is that cert itself:
+
+```yaml
+openbao_cert_bao_addr: https://openbao-1.example.internal:8200
+openbao_cert_ca_path: "{{ inventory_dir }}/files/openbao-listener-ca.pem"
+```
+
+The path is read on the controller, not on the managed host, and the file is passed
+as `ca_path` to each `ansible.builtin.uri` call.
 
 ## Requirements
 
@@ -58,6 +77,7 @@ thing later trust is built on, so there is nothing yet to verify it against.
 | Variable | Default | Purpose |
 |---|---|---|
 | `openbao_cert_bao_addr` | `""` | OpenBao's API, e.g. `https://<openbao>:8200`. |
+| `openbao_cert_ca_path` | `""` | Controller-side PEM CA for OpenBao's TLS cert; empty uses the system store. |
 | `openbao_cert_pki_mount` | `pki` | PKI mount to issue from. |
 | `openbao_cert_pki_role` | `""` | PKI role to issue from. |
 | `openbao_cert_ssm_param` | `""` | SSM parameter holding the AppRole JSON. |
@@ -78,8 +98,10 @@ thing later trust is built on, so there is nothing yet to verify it against.
 `tests/issue.yml` issues to a throwaway Debian 13 container from a dev OpenBao, with
 moto standing in for SSM. It checks the names, key, CA and metric, that a re-run
 changes nothing, that a changed SAN, the renewal window and a new CA each reissue,
-and that a failed SSM read or a missing setting stops with a clear message and leaves
-the cert alone. Needs Docker, the AWS CLI and internet for the images. From
+that a failed SSM read or a missing setting stops with a clear message and leaves
+the cert alone, and that through a Caddy TLS front with its own internal CA the run
+stops on certificate verification until `openbao_cert_ca_path` names that CA. Needs
+Docker, the AWS CLI and internet for the images. From
 `ansible/`:
 
 ```sh
