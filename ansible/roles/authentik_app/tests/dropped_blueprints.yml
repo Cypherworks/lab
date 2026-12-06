@@ -1,0 +1,38 @@
+---
+# Checks the role neither ships nor renders grafana's blueprint, and clears it
+# from a host that still has it. authentik's clear_failed_blueprints task
+# deletes the instance of a blueprint file it can't read. From ansible/:
+#
+#   ansible-playbook -i localhost, \
+#     roles/authentik_app/tests/dropped_blueprints.yml
+- name: Verify dropped blueprints are gone and cleared from hosts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _role: "{{ playbook_dir }}/.."
+    _tasks: "{{ lookup('ansible.builtin.file', _role ~ '/tasks/main.yml') | from_yaml }}"
+    _task: "{{ dict(_tasks | map(attribute='name') | zip(_tasks)) }}"
+    _rendered: "{{ _task['Render the authentik blueprints'].loop }}"
+    _dropped: "{{ _task['Remove dropped blueprints'] | default({}) }}"
+  tasks:
+    - name: List the blueprint templates the role ships
+      ansible.builtin.find:
+        paths: "{{ _role }}/templates/blueprints"
+        patterns: ["*.yaml.j2"]
+      register: _templates
+
+    - name: Assert grafana's blueprint is gone and removed from hosts
+      vars:
+        _shipped: "{{ _templates.files | map(attribute='path') | map('basename') | map('regex_replace', '\\.yaml\\.j2$', '') | list }}"
+        _file: "{{ _dropped['ansible.builtin.file'] | default({}) }}"
+      ansible.builtin.assert:
+        that:
+          - "'grafana' not in _shipped"
+          - "'grafana' not in _rendered"
+          - _file.path | default('') is search('^\{\{ authentik_blueprints_dir \}\}/\{\{ item \}\}$')
+          - _file.state | default('') == 'absent'
+          - _dropped.loop | default([]) == ['grafana.yaml']
+          - _dropped.notify | default('') == 'Restart authentik'
+        fail_msg: "shipped: {{ _shipped | sort }}; rendered: {{ _rendered | sort }}; dropped: {{ _dropped | to_json }}"
