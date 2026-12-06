@@ -1,9 +1,9 @@
 ---
 # Runs the role's rendered alert rules through promtool against made-up
 # apt_maintenance data: a system whose last good maintenance run is over the
-# limit fires, one patched within it stays quiet, and one that has never
-# reported stays quiet (the dashboard row counts that one). Needs Docker, and
-# internet to pull the images once. From ansible/:
+# limit fires, one patched within it stays quiet, and one with no good run on
+# record fires, as the dashboard row counts it. Needs Docker, and internet to
+# pull the images once. From ansible/:
 #
 #   ansible-playbook -i localhost, \
 #     roles/monitoring/tests/maintenance_overdue.yml
@@ -27,7 +27,7 @@
               values: '0x200'
             - series: 'apt_maintenance_last_success_timestamp_seconds{job="node-instance",instance="etcd-1"}'
               values: '0+3600x200'
-            - series: 'node_reboot_required{job="node-instance",instance="pg-1"}'
+            - series: 'node_reboot_required{job="node-instance",instance="etcd-1"}'
               values: '0x200'
           alert_rule_test:
             - eval_time: 192h
@@ -41,6 +41,28 @@
                     instance: node-a
                   exp_annotations:
                     summary: "Not patched for 8 days: node-a"
+                    description: "No successful apt maintenance run in 8 days."
+        - name: a system with no good run on record fires under its name
+          interval: 1h
+          input_series:
+            - series: 'node_reboot_required{job="node-instance",instance="cctv"}'
+              values: '0x10'
+            - series: 'apt_maintenance_last_run_timestamp_seconds{job="node-instance",instance="cctv"}'
+              values: '0x10'
+            - series: 'node_reboot_required{job="node-instance",instance="etcd-1"}'
+              values: '0x10'
+            - series: 'apt_maintenance_last_success_timestamp_seconds{job="node-instance",instance="etcd-1"}'
+              values: '0+3600x10'
+          alert_rule_test:
+            - eval_time: 1h
+              alertname: MaintenanceOverdue
+              exp_alerts:
+                - exp_labels:
+                    severity: warning
+                    job: node-instance
+                    instance: cctv
+                  exp_annotations:
+                    summary: "Not patched for 8 days: cctv"
                     description: "No successful apt maintenance run in 8 days."
   tasks:
     - name: Read the role's defaults

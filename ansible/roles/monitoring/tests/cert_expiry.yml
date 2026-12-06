@@ -1,8 +1,8 @@
 ---
 # Runs the role's rendered alert rules through promtool against made-up probe
 # data: a cert close to expiry, on a URL and on a node, one with plenty of
-# time, and a target whose probe has stopped reporting. Needs Docker, and internet to pull the image
-# once. From ansible/:
+# time, and a target that reports no cert. Needs Docker, and internet to pull
+# the image once. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/cert_expiry.yml
 - name: Verify the cert expiry alerts
@@ -22,7 +22,19 @@
         - name: a cert inside the window fires, and one outside it doesn't
           interval: 1m
           input_series:
+            - series: 'up{job="blackbox-https", instance="https://soon.example.test"}'
+              values: '1+0x180'
+            - series: 'up{job="blackbox-https", instance="https://www.near.example.test"}'
+              values: '1+0x180'
+            - series: 'up{job="blackbox-https", instance="https://fine.example.test"}'
+              values: '1+0x180'
+            - series: 'up{job="blackbox-tls", instance="node-1"}'
+              values: '1+0x180'
+            - series: 'up{job="node-instance", instance="pg-1"}'
+              values: '1+0x180'
             - series: 'probe_ssl_earliest_cert_expiry{instance="https://soon.example.test"}'
+              values: '{{ 10 * _day }}+0x180'
+            - series: 'probe_ssl_earliest_cert_expiry{instance="https://www.near.example.test"}'
               values: '{{ 10 * _day }}+0x180'
             - series: 'probe_ssl_earliest_cert_expiry{instance="https://fine.example.test"}'
               values: '{{ 45 * _day }}+0x180'
@@ -38,6 +50,13 @@
                     host: soon
                   exp_annotations:
                     summary: "TLS cert expiring soon: soon"
+                    description: "Under {{ monitoring_cert_expiry_warn_days }} days left, so renewal has been failing."
+                - exp_labels:
+                    severity: warning
+                    instance: https://www.near.example.test
+                    host: near
+                  exp_annotations:
+                    summary: "TLS cert expiring soon: near"
                     description: "Under {{ monitoring_cert_expiry_warn_days }} days left, so renewal has been failing."
             - eval_time: 2h
               alertname: CertNotProbed
@@ -61,9 +80,17 @@
                   exp_annotations:
                     summary: "TLS cert expiring soon: node-1"
                     description: "Under {{ monitoring_cert_expiry_warn_days }} days left, so renewal has been failing."
-        - name: a target that stops reporting fires, counting node targets
+        - name: a target that reports no cert fires under its name, a URL or a node
           interval: 1m
           input_series:
+            - series: 'up{job="blackbox-https", instance="https://www.gone.example.test"}'
+              values: '1+0x180'
+            - series: 'up{job="blackbox-https", instance="https://fine.example.test"}'
+              values: '1+0x180'
+            - series: 'up{job="blackbox-tls", instance="node-1"}'
+              values: '1+0x180'
+            - series: 'up{job="blackbox-tls", instance="node-2"}'
+              values: '1+0x180'
             - series: 'probe_ssl_earliest_cert_expiry{instance="https://fine.example.test"}'
               values: '{{ 45 * _day }}+0x180'
             - series: 'probe_ssl_earliest_cert_expiry{instance="node-1"}'
@@ -74,9 +101,47 @@
               exp_alerts:
                 - exp_labels:
                     severity: warning
+                    job: blackbox-https
+                    instance: https://www.gone.example.test
+                    host: gone
                   exp_annotations:
-                    summary: "TLS cert probe not reporting"
-                    description: "Fewer targets reporting a cert than configured, so an expiry could go unseen."
+                    summary: "TLS cert probe not reporting: gone"
+                    description: "The probe gets no cert, so its expiry would go unseen: the name doesn't resolve, the handshake fails, or the exporter is down."
+                - exp_labels:
+                    severity: warning
+                    job: blackbox-tls
+                    instance: node-2
+                    host: node-2
+                  exp_annotations:
+                    summary: "TLS cert probe not reporting: node-2"
+                    description: "The probe gets no cert, so its expiry would go unseen: the name doesn't resolve, the handshake fails, or the exporter is down."
+        - name: an exporter that's down fires for every target it probes
+          interval: 1m
+          input_series:
+            - series: 'up{job="blackbox-https", instance="https://fine.example.test"}'
+              values: '0+0x180'
+            - series: 'up{job="blackbox-tls", instance="node-1"}'
+              values: '0+0x180'
+          alert_rule_test:
+            - eval_time: 2h
+              alertname: CertNotProbed
+              exp_alerts:
+                - exp_labels:
+                    severity: warning
+                    job: blackbox-https
+                    instance: https://fine.example.test
+                    host: fine
+                  exp_annotations:
+                    summary: "TLS cert probe not reporting: fine"
+                    description: "The probe gets no cert, so its expiry would go unseen: the name doesn't resolve, the handshake fails, or the exporter is down."
+                - exp_labels:
+                    severity: warning
+                    job: blackbox-tls
+                    instance: node-1
+                    host: node-1
+                  exp_annotations:
+                    summary: "TLS cert probe not reporting: node-1"
+                    description: "The probe gets no cert, so its expiry would go unseen: the name doesn't resolve, the handshake fails, or the exporter is down."
         - name: a cert a browser refuses fires, and a site that's down doesn't
           interval: 1m
           input_series:
@@ -92,6 +157,10 @@
               values: '1+0x180'
             - series: 'probe_success{job="blackbox-https-verified", instance="https://fine.example.test"}'
               values: '1+0x180'
+            - series: 'probe_success{job="blackbox-https", instance="https://www.refused.example.test"}'
+              values: '1+0x180'
+            - series: 'probe_success{job="blackbox-https-verified", instance="https://www.refused.example.test"}'
+              values: '0+0x180'
           alert_rule_test:
             - eval_time: 2h
               alertname: CertUntrusted
@@ -103,6 +172,14 @@
                     host: bad
                   exp_annotations:
                     summary: "TLS cert untrusted: bad"
+                    description: "The site answers, but a browser would refuse its cert: wrong name, expired or an unknown issuer."
+                - exp_labels:
+                    severity: warning
+                    job: blackbox-https-verified
+                    instance: https://www.refused.example.test
+                    host: refused
+                  exp_annotations:
+                    summary: "TLS cert untrusted: refused"
                     description: "The site answers, but a browser would refuse its cert: wrong name, expired or an unknown issuer."
         - name: a cert file inside its renewal window fires, and one outside doesn't
           interval: 1m

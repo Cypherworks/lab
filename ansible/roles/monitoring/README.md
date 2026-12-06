@@ -93,7 +93,7 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_blackbox_node_tls_targets` | `[]` | HA nodes to read a cert from directly, past their VIP: `{target: "ip:443", instance}`. Scraped as job `blackbox-tls`. |
 | `monitoring_blackbox_node_tls_server_name` | `""` | SNI name those nodes are asked for. |
 | `monitoring_blackbox_tls_skip_verify` | `false` | Skip verification on https probes. A cert that fails verification reports no expiry at all, so set this to see an expired cert. |
-| `monitoring_cert_expiry_warn_days` | `14` | `CertExpiringSoon` fires under this many days left. `CertNotProbed` fires when fewer targets report a cert than are configured. |
+| `monitoring_cert_expiry_warn_days` | `14` | `CertExpiringSoon` fires under this many days left. `CertNotProbed` fires for each target that reports no cert, named like the others. |
 | `monitoring_blackbox_dns_targets` | `[]` | DNS resolvers to probe, as `{target: "ip:53", instance}`. Scraped as job `dns`; `probe_success` is 1 when one answers, and `ServiceDown` fires when one fails for five minutes. |
 | `monitoring_blackbox_dns_query` | `""` | The name each resolver is asked. Choose one it answers itself, so the check survives an upstream outage. |
 | `monitoring_snmp_targets` | `[]` | SNMPv3 targets (the Synology NAS): `{target: "ip:161", instance}`. |
@@ -120,7 +120,7 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 |----------|---------|-------------|
 | `monitoring_temp_warn_celsius` | `75` | CPU temperature warning threshold. |
 | `monitoring_disk_used_percent` | `85` | Disk-used warning threshold. |
-| `monitoring_maintenance_overdue_days` | `8` | Days since a system's last successful `apt_maintenance` run before `MaintenanceOverdue` fires. A system that has never reported doesn't fire; the dashboard counts it. |
+| `monitoring_maintenance_overdue_days` | `8` | Days since a system's last successful `apt_maintenance` run before `MaintenanceOverdue` fires. A system with no good run on record fires at once, as the dashboard counts it. |
 
 ### Grafana and OIDC
 
