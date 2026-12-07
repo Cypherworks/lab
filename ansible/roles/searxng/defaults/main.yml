@@ -1,0 +1,22 @@
+---
+# SearXNG, a private metasearch engine, on one host via docker compose. Meant
+# for a private instance behind a reverse proxy that does sign-in, so the
+# limiter, its Valkey and the public-instance features stay off. Stateless
+# apart from a favicon cache, so two hosts behind one proxy make a pair.
+
+searxng_compose_dir: /opt/searxng
+
+# Rolling releases, tagged <date>-<commit>.
+searxng_image: "searxng/searxng:2026.12.6-410179429"
+searxng_logging_driver: journald  # so the host's log shipper sees it
+
+# Host port for the container's HTTP (:8080); the proxy health-checks /healthz.
+searxng_http_port: 8080
+
+# The proxied URL with its trailing slash; set by the deploy (see the README).
+searxng_base_url: ""
+
+searxng_instance_name: SearXNG
+
+# Secret, at least 32 characters; every host of a pair takes the same key.
+searxng_secret_key: ""

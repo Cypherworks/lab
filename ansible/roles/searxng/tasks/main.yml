@@ -1,0 +1,51 @@
+---
+# Docker itself comes from the shared `docker` role (meta dependency).
+- name: Check the secret key and base URL
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Create the searxng directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ searxng_compose_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Render the searxng env (secret key)
+  become: true
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ searxng_compose_dir }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart searxng
+
+- name: Render the searxng settings
+  become: true
+  ansible.builtin.template:
+    src: settings.yml.j2
+    dest: "{{ searxng_compose_dir }}/settings.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart searxng
+
+- name: Render the searxng compose
+  become: true
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ searxng_compose_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart searxng
+
+- name: Start searxng
+  become: true
+  community.docker.docker_compose_v2:
+    project_src: "{{ searxng_compose_dir }}"
+    state: present
+    pull: missing

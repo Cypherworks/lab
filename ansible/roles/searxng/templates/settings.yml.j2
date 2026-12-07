@@ -1,0 +1,16 @@
+{# Managed by the searxng role. Laid over SearXNG's own defaults, so only this
+   instance's values live here. The secret key comes from the env
+   (SEARXNG_SECRET), never this file. #}
+use_default_settings: true
+
+general:
+  instance_name: {{ searxng_instance_name | to_json }}
+
+server:
+  base_url: {{ searxng_base_url | to_json }}
+  limiter: false
+  public_instance: false
+  image_proxy: false
+
+valkey:
+  url: false

@@ -1,0 +1,182 @@
+---
+# Boots systemd in a privileged Debian 13 container with its own dockerd and
+# converges the role, with its docker dependency. Checks SearXNG answers its
+# health check, runs with the instance name and base URL it was given and
+# with the limiter and public-instance features off, the secret key only ever
+# sits in the root-only env, a second run changes nothing, a changed instance
+# name restarts SearXNG onto it, and a missing secret key fails the run.
+# Needs Docker, community.docker, and internet for the images and Docker's apt
+# repo. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/searxng/tests/converge.yml
+- name: Verify SearXNG on a host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: searxng-converge-test
+    _run_vars:
+      searxng_secret_key: "{{ _secret_key }}"
+      searxng_base_url: https://search.example.com/
+      searxng_instance_name: Converge Search
+    _boot: >-
+      rm -f /usr/sbin/policy-rc.d
+      && apt-get update -qq
+      && apt-get install -y -qq systemd systemd-sysv python3
+      && exec /lib/systemd/systemd
+    _converge_cmd: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/converge_target.yml
+    _converge: "{{ _converge_cmd }} -e '{{ _run_vars | to_json }}'"
+    # The inner run resolves a relative roles path against its own playbook.
+    _converge_env:
+      ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+    _in_target: docker exec {{ _target }}
+    # Each path's status and body, one JSON object per line.
+    _probe: |
+      import json, urllib.error, urllib.request
+      for path in ['/healthz', '/config', '/opensearch.xml']:
+          try:
+              r = urllib.request.urlopen('http://127.0.0.1:8080' + path, timeout=10)
+              code, body = r.status, r.read().decode()
+          except urllib.error.HTTPError as e:
+              code, body = e.code, ''
+          print(json.dumps({'path': path, 'code': code, 'body': body}))
+    _read_name: >-
+      import json, urllib.request;
+      print(json.load(urllib.request.urlopen('http://127.0.0.1:8080/config', timeout=10))['instance_name'])
+  tasks:
+    # Fixed once: a lookup in a var would draw a new key at every use.
+    - name: Draw a throwaway secret key for this run
+      ansible.builtin.set_fact:
+        _secret_key: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
+
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Boot systemd on Debian 13
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --privileged
+          - --cgroupns=host
+          - --volume=/sys/fs/cgroup:/sys/fs/cgroup:rw
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          # Inner overlays can't sit on the outer one (Docker 29: containerd).
+          - --tmpfs=/var/lib/docker
+          - --tmpfs=/var/lib/containerd
+          - debian:13
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: "{{ _in_target }} systemctl is-system-running"
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge SearXNG
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_first
+      changed_when: true
+
+    - name: Wait for SearXNG's health check
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", python3, -c, "{{ _probe }}"]
+      register: _paths
+      until: _paths.rc == 0 and (_paths.stdout_lines | first | from_json).code == 200
+      retries: 30
+      delay: 3
+      changed_when: false
+
+    - name: Read the files and their modes
+      ansible.builtin.shell: |
+        set -e
+        echo "env: $({{ _in_target }} stat -c '%a %U' /opt/searxng/.env)"
+        echo "settings: $({{ _in_target }} stat -c '%a %U' /opt/searxng/settings.yml)"
+        echo "secret: $({{ _in_target }} grep -cF {{ _secret_key }} /opt/searxng/.env /opt/searxng/settings.yml /opt/searxng/compose.yaml | xargs)"
+      register: _files
+      changed_when: false
+
+    - name: Assert SearXNG runs with its settings and the secret stays in the env
+      vars:
+        _by_path: "{{ _paths.stdout_lines | map('from_json') | items2dict(key_name='path', value_name='body') }}"
+        _codes: "{{ _paths.stdout_lines | map('from_json') | map(attribute='code') | list }}"
+        _config: "{{ _by_path['/config'] | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - _codes == [200, 200, 200]
+          - _by_path['/healthz'] == 'OK'
+          - _config.instance_name == 'Converge Search'
+          - _config.limiter.enabled == false
+          - _config.public_instance == false
+          - "'https://search.example.com/' in _by_path['/opensearch.xml']"
+          - "_files.stdout is search('(?m)^env: 600 root$')"
+          - "_files.stdout is search('(?m)^settings: 644 root$')"
+          - "_files.stdout is search('(?m)^secret: /opt/searxng/.env:1 /opt/searxng/settings.yml:0 /opt/searxng/compose.yaml:0$')"
+        fail_msg: >-
+          codes={{ _codes }}
+          files={{ _files.stdout }}
+          converge={{ _run_first.stdout[-600:] }}
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_again
+      changed_when: false
+
+    - name: Converge with a new instance name
+      ansible.builtin.command: >-
+        {{ _converge_cmd }} -e '{{ _run_vars | combine({"searxng_instance_name": "Renamed Search"}) | to_json }}'
+      environment: "{{ _converge_env }}"
+      register: _run_renamed
+      changed_when: true
+
+    - name: Read the instance name SearXNG serves after the rename
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", python3, -c, "{{ _read_name }}"]
+      register: _served_name
+      until: _served_name.rc == 0 and _served_name.stdout == 'Renamed Search'
+      retries: 30
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge with no secret key
+      ansible.builtin.command: >-
+        {{ _converge_cmd }} -e '{{ _run_vars | combine({"searxng_secret_key": ""}) | to_json }}'
+      environment: "{{ _converge_env }}"
+      register: _run_no_secret
+      changed_when: false
+      failed_when: false
+
+    - name: Assert reruns are clean, a change lands and a missing secret fails
+      ansible.builtin.assert:
+        that:
+          - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _served_name.stdout == 'Renamed Search'
+          - _run_no_secret.rc != 0
+          - _run_no_secret.stdout is search('searxng_secret_key is required')
+        fail_msg: >-
+          again={{ _run_again.stdout[-400:] }}
+          renamed={{ _served_name.stdout }}
+          no_secret={{ _run_no_secret.stdout[-600:] }}
+
+    - name: Remove the test host
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: true

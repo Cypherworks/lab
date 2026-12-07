@@ -1,0 +1,27 @@
+---
+# Refuses bad input before anything is written. An assert prints its
+# expression and message, never the key's value, so it needs no no_log.
+- name: Check the secret key is set
+  ansible.builtin.assert:
+    that: searxng_secret_key | length > 0
+    fail_msg: searxng_secret_key is required
+    quiet: true
+
+# SearXNG refuses to start on its sample key, which is shorter than this.
+- name: Check the secret key is long enough
+  ansible.builtin.assert:
+    that: searxng_secret_key | length >= 32
+    fail_msg: searxng_secret_key needs at least 32 characters
+    quiet: true
+
+- name: Check the base URL is set
+  ansible.builtin.assert:
+    that: searxng_base_url | length > 0
+    fail_msg: searxng_base_url is required
+    quiet: true
+
+- name: Check the base URL is a web address
+  ansible.builtin.assert:
+    that: searxng_base_url is match('https?://')
+    fail_msg: "searxng_base_url must start with http:// or https://: {{ searxng_base_url }}"
+    quiet: true
