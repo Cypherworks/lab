@@ -1,0 +1,17 @@
+{# Managed by the searxng role. The settings file is mounted read-only, so the
+   image's entrypoint never rewrites it; the secret key comes from ./.env. #}
+services:
+  searxng:
+    image: {{ searxng_image }}
+    restart: unless-stopped
+    env_file: ./.env
+    logging:
+      driver: {{ searxng_logging_driver }}
+    volumes:
+      - {{ searxng_compose_dir }}/settings.yml:/etc/searxng/settings.yml:ro
+      - searxng-cache:/var/cache/searxng
+    ports:
+      - "{{ searxng_http_port }}:8080"
+
+volumes:
+  searxng-cache:

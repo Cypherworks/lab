@@ -1,0 +1,86 @@
+---
+# Renders the role's settings, env and compose and checks them: SearXNG keeps
+# its upstream defaults with only the instance's own values laid over them,
+# the limiter, public-instance features, image proxy and Valkey stay off, the
+# secret key reaches SearXNG only through the root-only env (with compose's
+# $ interpolation escaped), and the settings file is mounted read-only. Then
+# feeds bad input to the role's checks and asserts each fails with the
+# expected message and never prints the secret. No Docker. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/searxng/tests/settings.yml
+- name: Verify the SearXNG settings
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _secret: "test-secret-$with-dollars-0123456789abcdef"
+    _good:
+      searxng_secret_key: "{{ _secret }}"
+      searxng_base_url: https://search.example.com/
+      searxng_instance_name: Example Search
+    # Each case: the role's input, then text its failure must hold.
+    _bad_inputs:
+      - vars: {searxng_secret_key: "", searxng_base_url: https://search.example.com/}
+        message: searxng_secret_key is required
+      - vars: {searxng_secret_key: ultrasecretkey, searxng_base_url: https://search.example.com/}
+        message: searxng_secret_key needs at least 32 characters
+      - vars: {searxng_secret_key: "short-but-secret", searxng_base_url: https://search.example.com/}
+        message: searxng_secret_key needs at least 32 characters
+      - vars: {searxng_secret_key: "{{ _secret }}", searxng_base_url: ""}
+        message: searxng_base_url is required
+      - vars: {searxng_secret_key: "{{ _secret }}", searxng_base_url: search.example.com}
+        message: "searxng_base_url must start with http:// or https://: search.example.com"
+  # Play vars, below the task vars each case sets (include_vars would win).
+  vars_files:
+    - ../defaults/main.yml
+  tasks:
+    - name: Render the settings, env and compose
+      ansible.builtin.set_fact:
+        _settings: "{{ lookup('ansible.builtin.template', '../templates/settings.yml.j2', template_vars=_good) | from_yaml }}"
+        _settings_text: "{{ lookup('ansible.builtin.template', '../templates/settings.yml.j2', template_vars=_good) }}"
+        _env: "{{ lookup('ansible.builtin.template', '../templates/env.j2', template_vars=_good) }}"
+        _compose: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) | from_yaml }}"
+        _compose_text: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) }}"
+
+    - name: Assert the settings keep upstream's defaults and turn the public features off
+      ansible.builtin.assert:
+        that:
+          - _settings.use_default_settings == true
+          - _settings.general.instance_name == 'Example Search'
+          - _settings.server.base_url == 'https://search.example.com/'
+          - _settings.server.limiter == false
+          - _settings.server.public_instance == false
+          - _settings.server.image_proxy == false
+          - _settings.valkey.url == false
+          - "'secret_key' not in _settings.server"
+          - _secret not in _settings_text
+        fail_msg: "{{ _settings | to_json }}"
+
+    - name: Assert the secret sits only in the env, escaped for compose
+      ansible.builtin.assert:
+        that:
+          - "_env is search('(?m)^SEARXNG_SECRET=test-secret-\\$\\$with-dollars-0123456789abcdef$')"
+          - _secret not in _compose_text
+          - "'with-dollars' not in _compose_text"
+        fail_msg: "env lines={{ _env.splitlines() | map('regex_replace', '=.*', '=...') | list }}"
+
+    - name: Assert the compose runs the pinned image on the port with the settings read-only
+      vars:
+        _svc: "{{ _compose.services.searxng }}"
+      ansible.builtin.assert:
+        that:
+          - _svc.image == searxng_image
+          - _svc.env_file == './.env'
+          - _svc.ports == [searxng_http_port ~ ':8080']
+          - (searxng_compose_dir ~ '/settings.yml:/etc/searxng/settings.yml:ro') in _svc.volumes
+          - "'searxng-cache:/var/cache/searxng' in _svc.volumes"
+          - "_svc.logging == {'driver': 'journald'}"
+        fail_msg: "{{ _svc | to_json }}"
+
+    - name: Assert each bad input fails for the right reason
+      ansible.builtin.include_tasks: _bad_input.yml
+      loop: "{{ _bad_inputs }}"
+      loop_control:
+        loop_var: _case
+        label: "{{ _case.message }}"
