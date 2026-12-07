@@ -1,0 +1,11 @@
+---
+# Refuses settings that would leave Alertmanager unable to load its config.
+- name: Check the intake's URLs and token are set together
+  ansible.builtin.assert:
+    that: >-
+      (monitoring_alertmanager_intake_urls | length > 0) ==
+      (monitoring_alertmanager_intake_token | length > 0)
+    fail_msg: >-
+      Set monitoring_alertmanager_intake_urls and
+      monitoring_alertmanager_intake_token together, or leave both empty.
+    quiet: true

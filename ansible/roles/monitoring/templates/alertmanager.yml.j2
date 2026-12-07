@@ -22,6 +22,13 @@ route:
   group_interval: 30s
   repeat_interval: {{ monitoring_alertmanager_repeat_interval }}
   routes:
+{% if monitoring_alertmanager_intake_urls %}
+    # Every alert goes to the incident tracker at once, then on down the list.
+    - matchers: ['alertname!="Watchdog"']
+      receiver: intake
+      group_by: [alertname]
+      continue: true
+{% endif %}
 {% if monitoring_healthchecks_ping_url %}
     - matchers: ['alertname="Watchdog"']
       receiver: heartbeat
@@ -33,9 +40,15 @@ route:
       receiver: critical
       # One outage takes many targets down at once: one post per alert name.
       group_by: [alertname]
-    - matchers: ['severity="warning"']
+{% set _names = monitoring_alertmanager_warning_alertnames | map('regex_escape') | join('|') %}
+    - matchers: ['severity="warning"'{% if _names %}, 'alertname=~"{{ _names }}"'{% endif %}]
       receiver: warning
       group_wait: {{ monitoring_alertmanager_warning_wait }}
+{% if _names %}
+    # The tracker pages for the other warnings, when the lab can't settle them.
+    - matchers: ['severity="warning"']
+      receiver: discard
+{% endif %}
 
 receivers:
 {{ receiver('critical', monitoring_discord_critical_webhook_url) -}}
@@ -45,4 +58,18 @@ receivers:
     webhook_configs:
       - url_file: /etc/alertmanager/secrets/healthchecks-ping
         send_resolved: false
+{% endif %}
+{% if monitoring_alertmanager_intake_urls %}
+  - name: intake
+    webhook_configs:
+{% for url in monitoring_alertmanager_intake_urls %}
+      - url: {{ url }}
+        send_resolved: false
+        http_config:
+          authorization:
+            credentials_file: /etc/alertmanager/secrets/intake-token
+{% endfor %}
+{% endif %}
+{% if monitoring_alertmanager_warning_alertnames %}
+  - name: discard
 {% endif %}
