@@ -10,7 +10,11 @@ acl clients src {{ squid_clients | join(' ') }}
 acl allowed_domains dstdomain -n {{ squid_allowed_domains | join(' ') }}
 acl allowed_ports port {{ squid_allowed_ports | join(' ') }}
 acl CONNECT method CONNECT
-acl private_dst dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 ::1 fc00::/7 fe80::/10
+# Anything not a public unicast address, however an allowed name resolves.
+acl private_dst dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12
+acl private_dst dst 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4
+acl private_dst dst ::/128 ::1/128 ::ffff:0:0/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2002::/16
+acl private_dst dst fc00::/7 fe80::/10 ff00::/8
 
 http_access deny !clients
 http_access deny !CONNECT

@@ -51,6 +51,19 @@
       changed_when: false
       failed_when: false
 
+    - name: Pin names to special addresses, as a hostile DNS answer would
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ _target }}"
+          - sh
+          - -c
+          - >-
+            printf '%s\n' ':: unspec.test' '::ffff:127.0.0.1 mapped.test' '64:ff9b::7f00:1 nat64.test'
+            '2002:7f00:1:: sixtofour.test' '198.18.0.1 bench.test' >> /etc/hosts
+      changed_when: true
+
     - name: Address the target through Docker
       ansible.builtin.add_host:
         name: "{{ _target }}"
@@ -63,7 +76,8 @@
   gather_facts: true
   vars:
     squid_clients: [127.0.0.1/32]
-    squid_allowed_domains: [deb.debian.org, localhost]
+    squid_allowed_domains: [deb.debian.org, localhost, unspec.test, mapped.test, nat64.test, sixtofour.test,
+                            bench.test]
   tasks:
     - name: Refuse an empty allowlist
       block:
@@ -112,7 +126,10 @@
       curl -s -o /dev/null -w '%{http_connect}\n' -x {{ _proxy }} https://localhost/;
       curl -s -o /dev/null -w '%{http_connect}\n' -x http://$(hostname -i | awk '{print $1}'):3128
       https://deb.debian.org/debian/;
-      journalctl -q --no-pager SYSLOG_IDENTIFIER=squid | grep -c 'TCP_DENIED.*example.com'
+      journalctl -q --no-pager SYSLOG_IDENTIFIER=squid | grep -c 'TCP_DENIED.*example.com';
+      for name in unspec mapped nat64 sixtofour bench; do
+      curl -s -o /dev/null -w '%{http_connect}\n' -x {{ _proxy }} https://$name.test/; done;
+      true
   tasks:
     - name: Ask the proxy for what it should tunnel and what it shouldn't
       ansible.builtin.command:
@@ -139,7 +156,9 @@
           - _lines[6] == '403'
           - _lines[7] == '403'
           - _lines[8] | int >= 1
+          - _lines[9:14] == ['403'] * 5
         fail_msg: >-
           second run changed: {{ hostvars[_target]._second_run_changed }};
           active, allowed, other name, plain GET, other port, address, loopback,
-          other client, logged denials: {{ _lines }}
+          other client, logged denials, then names on ::, v4-mapped loopback,
+          NAT64, 6to4 and benchmarking addresses: {{ _lines }}

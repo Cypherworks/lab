@@ -4,8 +4,9 @@ A forward proxy that only tunnels. A client from `squid_clients` may send
 `CONNECT` for a name in `squid_allowed_domains` on a port in
 `squid_allowed_ports`, and Squid opens a TCP tunnel for it. Everything else
 is refused with 403: plain HTTP requests, other names, other ports, an
-address instead of a name, any name that resolves to a private, loopback or
-link-local address, and any other client. Nothing is cached and TLS is never
+address instead of a name, any name that resolves to an address that isn't
+public unicast (private, loopback, link-local, multicast, reserved,
+benchmarking, `::`, v4-mapped, NAT64 or 6to4), and any other client. Nothing is cached and TLS is never
 decrypted, so the client checks the far end's certificate itself.
 
 Names are matched as the client sent them (`dstdomain -n`), never by
