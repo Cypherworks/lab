@@ -53,6 +53,9 @@
   when: monitoring_alertmanager_api_users | length == 0
   notify: Restart monitoring
 
+- name: Check the replica cert and cluster Alertmanager with the peers
+  ansible.builtin.include_tasks: replicas.yml
+
 - name: Put vmauth in front of vmsingle and lock the admin endpoints
   ansible.builtin.include_tasks: vmauth.yml
 
@@ -88,7 +91,7 @@
     - go2rtc.yaml
     - grafana
 
-- name: Render the HASS scrape token (0600 — docker-secret source for vmsingle)
+- name: Render the HASS scrape token (0600 — docker-secret source for vmagent)
   become: true
   ansible.builtin.template:
     src: hass_token.j2

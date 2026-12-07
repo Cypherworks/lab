@@ -154,6 +154,25 @@ groups:
           summary: "No metrics pushed from {{ source.name }}"
           description: "Its last push is over {{ monitoring_pushed_metrics_stale_seconds }} seconds old, or there has been none."
 {% endfor %}
+{% if monitoring_peer_addresses %}
+
+      # vmagent and vlagent push their own counts here. A blackholed peer
+      # shows no errors for minutes, only no accepted writes. Their url label
+      # leads with the URL's place in the list: 1:http://vmsingle:8428/...
+{% set _writes = '{__name__=~"vmagent_remotewrite_requests_total|vlagent_remotewrite_requests_total", status_code="2XX"' %}
+      - alert: ReplicaWritesFailing
+        expr: >-
+          label_replace(sum by (job, instance, url) (increase({{ _writes }}, url=~"[0-9]+:https://.*"}[5m])) == 0,
+            "url", "$1", "url", "[0-9]+:(.*)")
+          and on (job, instance)
+          sum by (job, instance) (increase({{ _writes }}, url!~"[0-9]+:https://.*"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ '{{ $labels.instance }}' }} can't write to {{ '{{ $labels.url }}' }}"
+          description: "Its own store took writes, but this peer accepted none for 5 minutes. It queues them on disk and catches the peer up once writes go through."
+{% endif %}
 {% if monitoring_not_logging_metric %}
 
       # A down system is TargetDown's; an absent log count fires for every system.

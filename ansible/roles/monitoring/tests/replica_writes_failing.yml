@@ -1,0 +1,138 @@
+---
+# Runs the role's rendered alert rules through promtool against made-up
+# write counts from vmagent and vlagent, and checks the rule is left out
+# with no peers. Needs Docker, and internet to pull the images once. From
+# ansible/:
+#
+#   ansible-playbook -i localhost, \
+#     roles/monitoring/tests/replica_writes_failing.yml
+- name: Verify the replica writes failing alert
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _dir: "{{ playbook_dir }}/.replica_writes_failing"
+    _image: prom/prometheus:v2.53.4
+    _local: 'vmagent_remotewrite_requests_total{job="vmagent",instance="a",url="1:http://vmsingle:8428/api/v1/write",status_code="2XX"}'
+    _peer: 'vmagent_remotewrite_requests_total{job="vmagent",instance="a",url="2:https://b:8443/api/v1/write",status_code="2XX"}'
+    _logs_local: 'vlagent_remotewrite_requests_total{job="vlagent",instance="a",url="1:http://victorialogs:9428/insert/native",status_code="2XX"}'
+    _logs_peer: 'vlagent_remotewrite_requests_total{job="vlagent",instance="a",url="2:https://b:8443/insert/native",status_code="2XX"}'
+    _description: >-
+      Its own store took writes, but this peer accepted none for 5 minutes.
+      It queues them on disk and catches the peer up once writes go through.
+    _spec: |
+      rule_files:
+        - alert-rules.yml
+      evaluation_interval: 30s
+      tests:
+        - name: a peer taking writes stays quiet
+          interval: 1m
+          input_series:
+            - {series: '{{ _local }}', values: '0+60x30'}
+            - {series: '{{ _peer }}', values: '0+60x30'}
+          alert_rule_test:
+            - eval_time: 25m
+              alertname: ReplicaWritesFailing
+        - name: a peer that stops taking writes fires
+          interval: 1m
+          input_series:
+            - {series: '{{ _local }}', values: '0+60x30'}
+            - {series: '{{ _peer }}', values: '0+60x5 300x25'}
+          alert_rule_test:
+            - eval_time: 12m
+              alertname: ReplicaWritesFailing
+            - eval_time: 17m
+              alertname: ReplicaWritesFailing
+              exp_alerts:
+                - exp_labels: {severity: warning, job: vmagent, instance: a, url: "https://b:8443/api/v1/write"}
+                  exp_annotations:
+                    summary: "a can't write to https://b:8443/api/v1/write"
+                    description: "{{ _description }}"
+        - name: nothing to write anywhere stays quiet
+          interval: 1m
+          input_series:
+            - {series: '{{ _logs_local }}', values: '0x30'}
+            - {series: '{{ _logs_peer }}', values: '0x30'}
+          alert_rule_test:
+            - eval_time: 25m
+              alertname: ReplicaWritesFailing
+        - name: vlagent's peer that stops taking writes fires too
+          interval: 1m
+          input_series:
+            - {series: '{{ _logs_local }}', values: '0+60x30'}
+            - {series: '{{ _logs_peer }}', values: '0+60x5 300x25'}
+          alert_rule_test:
+            - eval_time: 17m
+              alertname: ReplicaWritesFailing
+              exp_alerts:
+                - exp_labels: {severity: warning, job: vlagent, instance: a, url: "https://b:8443/insert/native"}
+                  exp_annotations:
+                    summary: "a can't write to https://b:8443/insert/native"
+                    description: "{{ _description }}"
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Create the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Render the role's rules with no peers
+      ansible.builtin.template:
+        src: ../templates/alert-rules.yml.j2
+        dest: "{{ _dir }}/alert-rules.yml"
+        mode: "0644"
+
+    - name: Read the rules rendered with no peers
+      ansible.builtin.slurp:
+        src: "{{ _dir }}/alert-rules.yml"
+      register: _lone
+
+    - name: Give this replica a peer
+      ansible.builtin.set_fact:
+        monitoring_peer_addresses: [b]
+
+    - name: Render the role's rules
+      ansible.builtin.template:
+        src: ../templates/alert-rules.yml.j2
+        dest: "{{ _dir }}/alert-rules.yml"
+        mode: "0644"
+
+    - name: Write the test cases
+      ansible.builtin.copy:
+        content: "{{ _spec }}"
+        dest: "{{ _dir }}/rules_test.yml"
+        mode: "0644"
+
+    - name: Run promtool
+      ansible.builtin.command: >-
+        docker run --rm -v {{ _dir }}:/work -w /work --entrypoint promtool
+        {{ _image }} test rules rules_test.yml
+      register: _promtool
+      changed_when: false
+      failed_when: false
+
+    - name: Load the rules in vmalert, the engine that runs them
+      ansible.builtin.command: >-
+        docker run --rm -v {{ _dir }}:/work {{ monitoring_vmalert_image }}
+        -rule=/work/alert-rules.yml -dryRun
+      register: _vmalert
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert the alert behaves
+      ansible.builtin.assert:
+        that:
+          - "'ReplicaWritesFailing' not in (_lone.content | b64decode)"
+          - _promtool.rc == 0
+          - _vmalert.rc == 0
+        fail_msg: "{{ _promtool.stdout }} {{ _promtool.stderr }} {{ _vmalert.stderr }}"

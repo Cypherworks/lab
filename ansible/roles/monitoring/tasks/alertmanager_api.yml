@@ -106,7 +106,7 @@
   no_log: true
   notify: Restart monitoring
 
-- name: Write the Alertmanager passwords vmalert and vmsingle sign in with
+- name: Write the Alertmanager passwords vmalert and vmagent sign in with
   become: true
   ansible.builtin.copy:
     content: "{{ item.password }}"

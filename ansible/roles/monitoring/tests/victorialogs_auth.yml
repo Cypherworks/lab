@@ -341,7 +341,8 @@
           - "_second_seen.codes == {'old': 401, 'reader_query': 200, 'retired_query': 401}"
           - _both.services.victorialogs.ports is not defined
           - _internal.services.victorialogs.ports is not defined
-          - _syslog.services.victorialogs.ports == ['5514:514/udp']
+          - _syslog.services.victorialogs.ports is not defined
+          - _syslog.services.vlagent.ports == ['5514:514/udp']
           - _key_flags | difference(_both.services.victorialogs.command) | length == 0
           - _key_flags | difference(_internal.services.victorialogs.command) | length == 0
           - "'--metricsAuthKey=file:///etc/victorialogs/admin-key' not in _both.services.victorialogs.command"

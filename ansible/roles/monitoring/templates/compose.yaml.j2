@@ -1,14 +1,55 @@
-{# Managed by the monitoring role. vmsingle (store+scrape) → vmalert (rules) →
-   Alertmanager → Discord and healthchecks.io. Secrets via ./.env
-   interpolation. #}
+{# Managed by the monitoring role. vmagent (scrape) → vmsingle (store, here and
+   on each peer) → vmalert (rules) → Alertmanager → Discord and healthchecks.io.
+   Secrets via ./.env interpolation. #}
+{# An agent's writes: its own store, then each peer's over TLS on 8443,
+   signed in as replica with the files mounted under dir. With peers, the
+   agent pushes its own metrics, as job, for ReplicaWritesFailing. #}
+{% macro peer_writes(job, local_url, path, dir) %}
+      - "--remoteWrite.url={{ local_url }}"
+{% for peer in monitoring_peer_addresses %}
+      - "--remoteWrite.url=https://{{ peer }}:8443{{ path }}"
+{% endfor %}
+{% if monitoring_peer_addresses %}
+      # One per URL, in order; this replica's own store takes no sign-in.
+{% for peer in [''] + monitoring_peer_addresses %}
+      - "--remoteWrite.basicAuth.username={{ 'replica' if peer else '' }}"
+      - "--remoteWrite.basicAuth.passwordFile={{ dir ~ '/replica-password' if peer else '' }}"
+      - "--remoteWrite.tlsCAFile={{ dir ~ '/ca.pem' if peer else '' }}"
+      - "--remoteWrite.tlsServerName={{ monitoring_replica_cert_name if peer else '' }}"
+{% endfor %}
+      - "--remoteWrite.showURL=true"
+      - "--pushmetrics.url=http://vmsingle:8428/api/v1/import/prometheus"
+      - '--pushmetrics.extraLabel=job="{{ job }}"'
+      - '--pushmetrics.extraLabel=instance="{{ monitoring_replica_address }}"'
+{% endif %}
+{% endmacro %}
 services:
   vmsingle:
     image: {{ monitoring_vmsingle_image }}
     restart: unless-stopped
+    command:
+      - "--storageDataPath=/victoria-metrics-data"
+      - "--retentionPeriod={{ monitoring_retention }}"
+      - "--httpListenAddr=:8428"
+      - "--search.latencyOffset={{ monitoring_vmsingle_latency_offset }}"
+      # Every replica writes the same scrape here; this keeps one copy.
+      - "--dedup.minScrapeInterval={{ monitoring_dedup_interval }}"
+      # Delete, snapshots, flags, metrics and the rest refuse without the key.
+{% for flag in ['deleteAuthKey', 'snapshotAuthKey', 'forceMergeAuthKey', 'forceFlushAuthKey',
+                'search.resetCacheAuthKey', 'configAuthKey', 'reloadAuthKey', 'flagsAuthKey',
+                'pprofAuthKey', 'metricsAuthKey'] %}
+      - "--{{ flag }}=file:///etc/vm/admin-key"
+{% endfor %}
+    volumes:
+      - vmdata:/victoria-metrics-data
+      - {{ monitoring_config_dir }}/vmsingle-admin-key:/etc/vm/admin-key:ro
+
+  # Scrapes and takes pushes; writes to this vmsingle and each peer's.
+  vmagent:
+    image: {{ monitoring_vmagent_image }}
+    restart: unless-stopped
 {% if monitoring_hass_token or monitoring_incus_metrics_targets %}
-    # Docker secrets under /run/secrets, read by scrape.yml (HASS bearer token;
-    # Incus metrics mTLS client cert + key). Readable to vmsingle's user, never
-    # written into the on-disk config.
+    # Docker secrets scrape.yml reads, kept out of the on-disk config.
     secrets:
 {% if monitoring_hass_token %}
       - hass_token
@@ -19,27 +60,30 @@ services:
 {% endif %}
 {% endif %}
     command:
-      - "--storageDataPath=/victoria-metrics-data"
-      - "--retentionPeriod={{ monitoring_retention }}"
       - "--promscrape.config=/etc/vm/scrape.yml"
-      - "--httpListenAddr=:8428"
-      - "--search.latencyOffset={{ monitoring_vmsingle_latency_offset }}"
-      # Delete, snapshots, flags, metrics and the rest refuse without the key.
-{% for flag in ['deleteAuthKey', 'snapshotAuthKey', 'forceMergeAuthKey', 'forceFlushAuthKey',
-                'search.resetCacheAuthKey', 'configAuthKey', 'reloadAuthKey', 'flagsAuthKey',
-                'pprofAuthKey', 'metricsAuthKey'] %}
+      - "--httpListenAddr=:8429"
+      # A store that is down gets what it missed from here once it is back.
+      - "--remoteWrite.tmpDataPath=/vmagent-data"
+{{ peer_writes('vmagent', 'http://vmsingle:8428/api/v1/write', '/api/v1/write', '/etc/vmagent') }}
+{% for flag in ['configAuthKey', 'reloadAuthKey', 'flagsAuthKey', 'pprofAuthKey', 'metricsAuthKey'] %}
       - "--{{ flag }}=file:///etc/vm/admin-key"
 {% endfor %}
     volumes:
-      - vmdata:/victoria-metrics-data
+      - vmagentdata:/vmagent-data
       - {{ monitoring_config_dir }}/scrape.yml:/etc/vm/scrape.yml:ro
       - {{ monitoring_config_dir }}/vmsingle-admin-key:/etc/vm/admin-key:ro
+{% if monitoring_peer_addresses %}
+      - {{ monitoring_config_dir }}/replica-password:/etc/vmagent/replica-password:ro
+      - {{ monitoring_replica_ca_file }}:/etc/vmagent/ca.pem:ro
+{% endif %}
 {% if monitoring_alertmanager_api_users %}
       - {{ monitoring_config_dir }}/vmsingle-alertmanager-password:/etc/vm/alertmanager-password:ro
 {% endif %}
+    depends_on:
+      - vmsingle
 {% set _vmsingle_users = monitoring_vmsingle_readers + monitoring_vmsingle_writers %}
 {% set _victorialogs_users = monitoring_victorialogs_readers + monitoring_victorialogs_writers %}
-{% if _vmsingle_users or _victorialogs_users %}
+{% if _vmsingle_users or _victorialogs_users or monitoring_peer_addresses %}
 
   # The only way in to vmsingle and VictoriaLogs from outside the stack, on
   # 8428 and 9428, the ports their clients know them by. Readers and writers
@@ -50,12 +94,29 @@ services:
     command:
       - "--auth.config=/etc/vmauth/auth.yml"
       - "--httpListenAddr=:8427"
+{% if monitoring_peer_addresses %}
+      # The peers write here, over TLS with the replicas' shared cert. The
+      # TLS flags go by listener, in order.
+      - "--httpListenAddr=:8443"
+      - "--tls=false"
+      - "--tls=true"
+      - "--tlsCertFile="
+      - "--tlsCertFile=/etc/vmauth/cert.pem"
+      - "--tlsKeyFile="
+      - "--tlsKeyFile=/etc/vmauth/key.pem"
+      - "--tlsMinVersion="
+      - "--tlsMinVersion=TLS13"
+{% endif %}
 {% for flag in ['metricsAuthKey', 'flagsAuthKey', 'pprofAuthKey', 'reloadAuthKey'] %}
       - "--{{ flag }}=file:///etc/vmauth/admin-key"
 {% endfor %}
     volumes:
       - {{ monitoring_config_dir }}/vmauth.yml:/etc/vmauth/auth.yml:ro
       - {{ monitoring_config_dir }}/vmsingle-admin-key:/etc/vmauth/admin-key:ro
+{% if monitoring_peer_addresses %}
+      - {{ monitoring_replica_cert_file }}:/etc/vmauth/cert.pem:ro
+      - {{ monitoring_replica_key_file }}:/etc/vmauth/key.pem:ro
+{% endif %}
     ports:
 {% if _vmsingle_users %}
       - "8428:8427"
@@ -63,8 +124,12 @@ services:
 {% if _victorialogs_users %}
       - "9428:8427"
 {% endif %}
+{% if monitoring_peer_addresses %}
+      - "8443:8443"
+{% endif %}
     depends_on:
       - vmsingle
+      - vmagent
       - victorialogs
 {% endif %}
 
@@ -74,6 +139,7 @@ services:
     command:
       - "--datasource.url=http://vmsingle:8428"
       - "--remoteWrite.url=http://vmsingle:8428"
+      # Only this replica's; gossip tells the peers what it has sent.
       - "--notifier.url=http://alertmanager:9093"
 {% if monitoring_alertmanager_api_users %}
       - "--notifier.basicAuth.username=vmalert"
@@ -113,14 +179,36 @@ services:
 {% if monitoring_alertmanager_api_users %}
       - "--web.config.file=/etc/alertmanager/secrets/web.yml"
 {% endif %}
+{% if monitoring_peer_addresses %}
+      # Gossip with the peers over mutual TLS, so each alert is sent once.
+      - "--cluster.listen-address=0.0.0.0:9094"
+      - "--cluster.advertise-address={{ monitoring_replica_address }}:9094"
+{% for peer in monitoring_peer_addresses %}
+      - "--cluster.peer={{ peer }}:9094"
+{% endfor %}
+      - "--cluster.label={{ monitoring_replica_cert_name }}"
+      - "--cluster.tls-config=/etc/alertmanager/cluster/tls.yml"
+{% endif %}
     volumes:
       - {{ monitoring_config_dir }}/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - {{ monitoring_config_dir }}/alertmanager-templates:/etc/alertmanager/templates:ro
       - {{ monitoring_config_dir }}/alertmanager-secrets:/etc/alertmanager/secrets:ro
       - amdata:/alertmanager
-{% if monitoring_alertmanager_api_users %}
+{% if monitoring_peer_addresses %}
+      - {{ monitoring_config_dir }}/alertmanager-cluster.yml:/etc/alertmanager/cluster/tls.yml:ro
+      - {{ monitoring_replica_cert_file }}:/etc/alertmanager/cluster/cert.pem:ro
+      - {{ monitoring_replica_key_file }}:/etc/alertmanager/cluster/key.pem:ro
+      - {{ monitoring_replica_ca_file }}:/etc/alertmanager/cluster/ca.pem:ro
+{% endif %}
+{% if monitoring_alertmanager_api_users or monitoring_peer_addresses %}
     ports:
+{% if monitoring_alertmanager_api_users %}
       - "9093:9093"
+{% endif %}
+{% if monitoring_peer_addresses %}
+      # TLS over TCP only: Alertmanager's TLS gossip sends no UDP.
+      - "9094:9094"
+{% endif %}
 {% endif %}
 
   redis_exporter:
@@ -131,7 +219,7 @@ services:
     ports:
       - "9121:9121"
 
-  # https cert-expiry probes. vmsingle drives it via the blackbox-https scrape job.
+  # https cert-expiry probes. vmagent drives it via the blackbox-https scrape job.
   blackbox:
     image: {{ monitoring_blackbox_image }}
     restart: unless-stopped
@@ -181,15 +269,8 @@ services:
       - "--storageDataPath=/victoria-logs-data"
       - "--retentionPeriod={{ monitoring_logs_retention }}"
       - "--httpListenAddr=:9428"
-{% if monitoring_victorialogs_syslog_port %}
-      # Devices that only speak syslog, such as the firewall. RFC3164 stamps
-      # carry no zone or year, so lines are stamped on receipt.
-      - "--syslog.listenAddr.udp=:514"
-      - "--syslog.useLocalTimestamp.udp=true"
-      - "--syslog.useRemoteIP.udp=true"
-{% endif %}
       # Partitions, merges, flags and the rest refuse without the key. Its
-      # metrics stay open, as vmsingle scrapes them inside the stack.
+      # metrics stay open, as vmagent scrapes them inside the stack.
 {% for flag in ['flagsAuthKey', 'forceFlushAuthKey', 'forceMergeAuthKey', 'logNewStreamsAuthKey',
                 'partitionManageAuthKey', 'pprofAuthKey'] %}
       - "--{{ flag }}=file:///etc/victorialogs/admin-key"
@@ -198,14 +279,45 @@ services:
       - victorialogsdata:/victoria-logs-data
       - {{ monitoring_config_dir }}/victorialogs-admin-key:/etc/victorialogs/admin-key:ro
 {% if monitoring_victorialogs_syslog_port %}
+
+  # Devices that only speak syslog, such as the firewall. vlagent writes
+  # their lines to this VictoriaLogs and each peer's.
+  vlagent:
+    image: {{ monitoring_vlagent_image }}
+    restart: unless-stopped
+    command:
+      - "--httpListenAddr=:9429"
+      # RFC3164 stamps carry no zone or year, so lines are stamped on receipt.
+      - "--syslog.listenAddr.udp=:514"
+      - "--syslog.useLocalTimestamp.udp=true"
+      - "--syslog.useRemoteIP.udp=true"
+      # A store that is down gets what it missed from here once it is back.
+      - "--remoteWrite.tmpDataPath=/vlagent-data"
+{{ peer_writes('vlagent', 'http://victorialogs:9428/insert/native', '/insert/native', '/etc/vlagent') }}
+{% for flag in ['flagsAuthKey', 'metricsAuthKey', 'pprofAuthKey'] %}
+      - "--{{ flag }}=file:///etc/vlagent/admin-key"
+{% endfor %}
+    volumes:
+      - vlagentdata:/vlagent-data
+      - {{ monitoring_config_dir }}/victorialogs-admin-key:/etc/vlagent/admin-key:ro
+{% if monitoring_peer_addresses %}
+      - {{ monitoring_config_dir }}/replica-password:/etc/vlagent/replica-password:ro
+      - {{ monitoring_replica_ca_file }}:/etc/vlagent/ca.pem:ro
+{% endif %}
     ports:
       - "{{ monitoring_victorialogs_syslog_port }}:514/udp"
+    depends_on:
+      - victorialogs
 {% endif %}
 
 volumes:
   vmdata:
+  vmagentdata:
   amdata:
   victorialogsdata:
+{% if monitoring_victorialogs_syslog_port %}
+  vlagentdata:
+{% endif %}
 {% if monitoring_hass_token or monitoring_incus_metrics_targets or monitoring_unpoller_url %}
 
 # File-based docker secrets, 0600 on the host, mounted read-only where used.

@@ -1,0 +1,14 @@
+{# Managed by the monitoring role. Mutual TLS for Alertmanager's gossip: each
+   replica takes and makes connections only with the cluster's cert, so
+   another cert from the same CA can't join. Paths are inside the container. #}
+tls_server_config:
+  cert_file: /etc/alertmanager/cluster/cert.pem
+  key_file: /etc/alertmanager/cluster/key.pem
+  client_auth_type: RequireAndVerifyClientCert
+  client_ca_file: /etc/alertmanager/cluster/ca.pem
+  client_allowed_sans: [{{ monitoring_replica_cert_name | to_json }}]
+tls_client_config:
+  cert_file: /etc/alertmanager/cluster/cert.pem
+  key_file: /etc/alertmanager/cluster/key.pem
+  ca_file: /etc/alertmanager/cluster/ca.pem
+  server_name: {{ monitoring_replica_cert_name | to_json }}
