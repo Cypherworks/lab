@@ -8,6 +8,26 @@
     dest: "/tmp/vector_{{ vector_version }}_{{ vector_arch }}.deb"
     checksum: "{{ vector_deb_checksums[vector_arch] }}"
     mode: "0644"
+  when: not vector_fetch_on_controller
+
+# For a host with no route to GitHub: same pin and checksum, fetched here.
+- name: Download the pinned Vector package on the controller
+  delegate_to: localhost
+  become: false
+  ansible.builtin.get_url:
+    url: "{{ vector_deb_url }}"
+    dest: "{{ vector_controller_dir }}/vector_{{ vector_version }}_{{ vector_arch }}.deb"
+    checksum: "{{ vector_deb_checksums[vector_arch] }}"
+    mode: "0644"
+  when: vector_fetch_on_controller
+
+- name: Copy it to the host
+  become: true
+  ansible.builtin.copy:
+    src: "{{ vector_controller_dir }}/vector_{{ vector_version }}_{{ vector_arch }}.deb"
+    dest: "/tmp/vector_{{ vector_version }}_{{ vector_arch }}.deb"
+    mode: "0644"
+  when: vector_fetch_on_controller
 
 - name: Install Vector
   become: true
