@@ -77,6 +77,7 @@
           ansible.builtin.include_role:
             name: apt_proxy
           vars:
+            # checkov:skip=CKV_SECRET_4: test-only fixture, the role must refuse a proxy URL with a password
             apt_proxy_url: http://apt:proxy-test-only@127.0.0.1:3128
 
         - name: Fail, as the role let it through
