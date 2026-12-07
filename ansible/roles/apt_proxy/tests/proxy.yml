@@ -1,0 +1,164 @@
+---
+# Runs the squid role and then this one on systemd in a Debian 13 container,
+# and proves apt updates and installs through a proxy that only tunnels:
+# every fetch is a CONNECT in Squid's journal, the mirror is fetched over
+# https, and a second run changes nothing. Also that a host without the CA
+# bundle, or a proxy URL with a password, is refused. Needs Docker,
+# community.docker, and internet for the image, apt and deb.debian.org. From
+# ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/apt_proxy/tests/proxy.yml
+- name: Boot a host for apt
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: apt-proxy-test
+    _boot: >-
+      apt-get update -qq && apt-get install -y -qq systemd systemd-sysv python3 sudo
+      ca-certificates && exec /lib/systemd/systemd
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Boot systemd on Debian 13, as the instances run
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --privileged
+          - --cgroupns=host
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          - debian:13
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: docker exec {{ _target }} systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Address the target through Docker
+      ansible.builtin.add_host:
+        name: "{{ _target }}"
+        groups: apt_target
+        ansible_connection: community.docker.docker
+        ansible_python_interpreter: /usr/bin/python3
+
+- name: Point apt at the proxy
+  hosts: apt_target
+  gather_facts: true
+  vars:
+    squid_clients: [127.0.0.1/32]
+    squid_allowed_domains: [deb.debian.org]
+    apt_proxy_url: http://127.0.0.1:3128
+  tasks:
+    - name: Run the proxy on the same host
+      ansible.builtin.include_role:
+        name: squid
+
+    - name: Refuse a proxy URL with a password
+      block:
+        - name: Run the role
+          ansible.builtin.include_role:
+            name: apt_proxy
+          vars:
+            apt_proxy_url: http://apt:proxy-test-only@127.0.0.1:3128
+
+        - name: Fail, as the role let it through
+          ansible.builtin.fail:
+            msg: Accepted a proxy URL with a password
+      rescue:
+        - name: Assert the role refused it for the right reason
+          ansible.builtin.assert:
+            that: "'apt_proxy_url' in ansible_failed_result.msg"
+            fail_msg: "{{ ansible_failed_result.msg }}"
+
+    - name: Hide the CA bundle
+      ansible.builtin.command: mv /etc/ssl/certs/ca-certificates.crt /root/ca-certificates.crt
+      changed_when: true
+
+    - name: Refuse a host without the CA bundle
+      block:
+        - name: Run the role
+          ansible.builtin.include_role:
+            name: apt_proxy
+
+        - name: Fail, as the role let it through
+          ansible.builtin.fail:
+            msg: Switched apt to https with no CA bundle
+      rescue:
+        - name: Assert the role refused it for the right reason
+          ansible.builtin.assert:
+            that: "'ca-certificates' in ansible_failed_result.msg"
+            fail_msg: "{{ ansible_failed_result.msg }}"
+
+    - name: Put the CA bundle back
+      ansible.builtin.command: mv /root/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+      changed_when: true
+
+    - name: Converge
+      ansible.builtin.include_role:
+        name: apt_proxy
+
+    - name: Converge again
+      ansible.builtin.include_role:
+        name: apt_proxy
+
+    - name: Note whether the second run changed anything
+      ansible.builtin.set_fact:
+        _second_run_changed: "{{ _apt_proxy_conf is changed or _apt_proxy_sources.results | select('changed') | list | length > 0 }}"
+
+- name: Verify apt goes through the proxy
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: apt-proxy-test
+    _checks: >-
+      apt-get update -qq >/dev/null 2>&1; echo $?;
+      apt-get install -y -qq --no-install-recommends git >/dev/null 2>&1; echo $?;
+      grep -c '^URIs: http://' /etc/apt/sources.list.d/debian.sources;
+      journalctl -q --no-pager SYSLOG_IDENTIFIER=squid | grep -c 'TCP_TUNNEL.*deb.debian.org:443';
+      journalctl -q --no-pager SYSLOG_IDENTIFIER=squid | grep -c 'TCP_DENIED';
+      true
+  tasks:
+    - name: Update and install through the proxy
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", sh, -c, "{{ _checks }}"]
+      register: _out
+      changed_when: false
+
+    - name: Remove the test container
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+
+    - name: Assert apt went through the proxy and nothing was refused
+      vars:
+        _lines: "{{ _out.stdout_lines }}"
+      ansible.builtin.assert:
+        that:
+          - not hostvars[_target]._second_run_changed
+          - _lines[0] == '0'
+          - _lines[1] == '0'
+          - _lines[2] == '0'
+          - _lines[3] | int >= 1
+          - _lines[4] == '0'
+        fail_msg: >-
+          second run changed: {{ hostvars[_target]._second_run_changed }};
+          update rc, install rc, http mirrors left, tunnels, denials: {{ _lines }}

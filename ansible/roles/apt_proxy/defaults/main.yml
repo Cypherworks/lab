@@ -1,0 +1,9 @@
+---
+# apt_proxy: sends apt through an http(s) proxy, for hosts with no other way
+# out. Mirrors in apt_proxy_https_hosts are fetched over https, so a proxy
+# that only tunnels CONNECT can carry them; apt still checks every signature.
+
+# Required: the proxy's URL, with no credentials in it.
+apt_proxy_url: ""
+apt_proxy_https_hosts: [deb.debian.org]
+apt_proxy_sources: /etc/apt/sources.list.d/debian.sources
