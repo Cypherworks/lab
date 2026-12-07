@@ -1,0 +1,100 @@
+---
+# Installs Vector on a host with no route out, as a host behind an
+# allowlisting proxy is: with vector_fetch_on_controller the controller
+# downloads the pinned .deb and copies it over. A systemd Debian 13 host
+# boots on Docker's bridge, then moves to an internal network before the
+# role runs. Checks the host can't reach GitHub, and that Vector is
+# installed and held after two runs. Needs Docker and internet for the
+# image and debs. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=$PWD/roles ansible-playbook -i localhost, -c local \
+#     roles/vector/tests/offline_install.yml
+- name: Boot a host and cut it off
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _host: vector-offline-host
+    _net: vector-offline-test
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _host }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Boot systemd on Debian 13
+      ansible.builtin.command: >-
+        docker run -d --name {{ _host }} --privileged --cgroupns=host
+        --tmpfs /run --tmpfs /run/lock debian:13 sh -c
+        'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv
+        python3 python3-apt ca-certificates sudo && exec /lib/systemd/systemd'
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: docker exec {{ _host }} systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Move it to a network with no way out
+      ansible.builtin.shell: >-
+        docker network create --internal {{ _net }} &&
+        docker network connect {{ _net }} {{ _host }} &&
+        docker network disconnect bridge {{ _host }}
+      changed_when: true
+
+    - name: Target the container
+      ansible.builtin.add_host:
+        name: "{{ _host }}"
+        ansible_connection: community.docker.docker
+        ansible_python_interpreter: /usr/bin/python3
+
+- name: Install Vector through the controller
+  hosts: vector-offline-host
+  gather_facts: true
+  vars:
+    vector_fetch_on_controller: true
+    vector_victorialogs_endpoint: 127.0.0.1:9428
+  tasks:
+    - name: Try GitHub from the host
+      ansible.builtin.uri:
+        url: https://github.com/
+        timeout: 5
+      register: _reach
+      failed_when: _reach.status | default(-1) != -1
+
+    - name: Converge
+      ansible.builtin.include_role:
+        name: vector
+
+    - name: Converge again
+      ansible.builtin.include_role:
+        name: vector
+        public: true
+
+    - name: Read what dpkg holds
+      ansible.builtin.command: dpkg-query -W -f '${Version} ${Status}' vector
+      register: _pkg
+      changed_when: false
+
+    - name: Assert Vector is the pinned version, installed and held
+      ansible.builtin.assert:
+        that:
+          - _pkg.stdout is match(vector_version ~ '-1 hold ok installed')
+        fail_msg: "dpkg says: {{ _pkg.stdout }}"
+
+- name: Remove the host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Remove the container and network
+      ansible.builtin.shell: >-
+        docker rm -f vector-offline-host;
+        docker network rm vector-offline-test
+      changed_when: true

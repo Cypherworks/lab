@@ -1,0 +1,165 @@
+---
+# Runs the role on systemd in a Debian 13 container, then proves the proxy
+# tunnels only CONNECT, only on an allowed port, only to an allowed name (never
+# an address, never one resolving to a special address), and only for an
+# allowed client, and logs
+# each request to the journal. Also that a second run changes nothing and that
+# an empty allowlist is refused. Needs Docker, community.docker, and internet
+# for the image, apt and deb.debian.org. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/squid/tests/proxy.yml
+- name: Boot a host for the proxy
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: squid-test
+    _boot: >-
+      apt-get update -qq && apt-get install -y -qq systemd systemd-sysv python3 sudo curl
+      && exec /lib/systemd/systemd
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Boot systemd on Debian 13, as the instances run
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --privileged
+          - --cgroupns=host
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          - debian:13
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: docker exec {{ _target }} systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Pin names to special addresses, as a hostile DNS answer would
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ _target }}"
+          - sh
+          - -c
+          - >-
+            printf '%s\n' ':: unspec.test' '::ffff:127.0.0.1 mapped.test' '64:ff9b::7f00:1 nat64.test'
+            '2002:7f00:1:: sixtofour.test' '198.18.0.1 bench.test' >> /etc/hosts
+      changed_when: true
+
+    - name: Address the target through Docker
+      ansible.builtin.add_host:
+        name: "{{ _target }}"
+        groups: proxy_target
+        ansible_connection: community.docker.docker
+        ansible_python_interpreter: /usr/bin/python3
+
+- name: Run the role
+  hosts: proxy_target
+  gather_facts: true
+  vars:
+    squid_clients: [127.0.0.1/32]
+    squid_allowed_domains: [deb.debian.org, localhost, unspec.test, mapped.test, nat64.test, sixtofour.test,
+                            bench.test]
+  tasks:
+    - name: Refuse an empty allowlist
+      block:
+        - name: Check the settings
+          ansible.builtin.include_tasks: ../tasks/validate.yml
+          vars:
+            squid_allowed_domains: []
+
+        - name: Fail, as the check let it through
+          ansible.builtin.fail:
+            msg: Accepted an empty allowlist
+      rescue:
+        - name: Assert the check refused it for the right reason
+          ansible.builtin.assert:
+            that: "'squid_allowed_domains' in ansible_failed_result.msg"
+            fail_msg: "{{ ansible_failed_result.msg }}"
+
+    - name: Converge
+      ansible.builtin.include_role:
+        name: squid
+
+    - name: Converge again
+      ansible.builtin.include_role:
+        name: squid
+
+    - name: Note whether the second run changed anything
+      ansible.builtin.set_fact:
+        _second_run_changed: "{{ _squid_config is changed or _squid_installed is changed }}"
+
+- name: Verify the proxy
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: squid-test
+    _proxy: http://127.0.0.1:3128
+    _checks: >-
+      systemctl is-active squid;
+      curl -s -o /dev/null -w '%{http_code}\n' -x {{ _proxy }} https://deb.debian.org/debian/;
+      curl -s -o /dev/null -w '%{http_connect}\n' -x {{ _proxy }} https://example.com/;
+      curl -s -o /dev/null -w '%{http_code}\n' -x {{ _proxy }} http://deb.debian.org/debian/;
+      curl -s -o /dev/null -w '%{http_connect}\n' -x {{ _proxy }} https://deb.debian.org:8443/;
+      curl -s -o /dev/null -w '%{http_connect}\n' -x {{ _proxy }}
+      https://$(getent ahostsv4 deb.debian.org | awk 'NR==1{print $1}')/;
+      curl -s -o /dev/null -w '%{http_connect}\n' -x {{ _proxy }} https://localhost/;
+      curl -s -o /dev/null -w '%{http_connect}\n' -x http://$(hostname -i | awk '{print $1}'):3128
+      https://deb.debian.org/debian/;
+      journalctl -q --no-pager SYSLOG_IDENTIFIER=squid | grep -c 'TCP_DENIED.*example.com';
+      for name in unspec mapped nat64 sixtofour bench; do
+      curl -s -o /dev/null -w '%{http_connect}\n' -x {{ _proxy }} https://$name.test/; done;
+      true
+  tasks:
+    - name: Ask the proxy for what it should tunnel and what it shouldn't
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", sh, -c, "{{ _checks }}"]
+      register: _out
+      changed_when: false
+
+    - name: Remove the test container
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+
+    - name: Assert only allowed CONNECTs get through, and each is logged
+      vars:
+        _lines: "{{ _out.stdout_lines }}"
+      ansible.builtin.assert:
+        that:
+          - not hostvars[_target]._second_run_changed
+          - _lines[0] == 'active'
+          - _lines[1] == '200'
+          - _lines[2] == '403'
+          - _lines[3] == '403'
+          - _lines[4] == '403'
+          - _lines[5] == '403'
+          - _lines[6] == '403'
+          - _lines[7] == '403'
+          - _lines[8] | int >= 1
+          - _lines[9:14] == ['403'] * 5
+        fail_msg: >-
+          second run changed: {{ hostvars[_target]._second_run_changed }};
+          active, allowed, other name, plain GET, other port, address, loopback,
+          other client, logged denials, then names on ::, v4-mapped loopback,
+          NAT64, 6to4 and benchmarking addresses: {{ _lines }}

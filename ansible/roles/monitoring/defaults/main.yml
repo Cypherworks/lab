@@ -167,12 +167,19 @@ monitoring_alertmanager_uid: 65534
 monitoring_alertmanager_api_users: []
 monitoring_alertmanager_vmalert_password: ""
 monitoring_alertmanager_vmsingle_password: ""
-# Receivers outside the lab, written to files by name. Empty leaves one out.
+# Incident tracker intake URLs; set, every alert but Watchdog goes to each.
+monitoring_alertmanager_intake_urls: []
+# The intake's bearer token, from SOPS.
+monitoring_alertmanager_intake_token: ""
+# Warnings that still go to Discord; empty sends every warning there.
+monitoring_alertmanager_warning_alertnames: []
+# Receivers' secrets, written to files by name. Empty leaves one out.
 monitoring_alert_secret_files: >-
   {{ [
        {'name': 'discord-critical', 'url': monitoring_discord_critical_webhook_url},
        {'name': 'discord-warning', 'url': monitoring_discord_warning_webhook_url},
-       {'name': 'healthchecks-ping', 'url': monitoring_healthchecks_ping_url}
+       {'name': 'healthchecks-ping', 'url': monitoring_healthchecks_ping_url},
+       {'name': 'intake-token', 'url': monitoring_alertmanager_intake_token}
      ] | selectattr('url') | list }}
 
 # Secrets — from SOPS (deploy), never defaulted in real use.

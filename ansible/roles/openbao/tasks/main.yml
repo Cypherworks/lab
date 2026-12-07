@@ -82,6 +82,28 @@
     - openbao_mgmt_token | length > 0
     - openbao_listener_cert_role | length > 0
 
+# Named policies, for the OIDC groups and the app AppRoles below alike.
+- name: Write the ACL policies
+  environment:
+    BAO_ADDR: "{{ openbao_api_addr }}"
+    BAO_TOKEN: "{{ openbao_mgmt_token }}"
+    BAO_SKIP_VERIFY: "true"
+  ansible.builtin.command:
+    cmd: "bao policy write {{ item.name }} -"
+    stdin: "{{ item.rules }}"
+  loop: "{{ openbao_policies }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: true
+  when: openbao_mgmt_token | length > 0
+
+# kv-v2 mounts, and AppRoles for apps that read them, creds stored in SSM.
+- name: Configure the kv mounts and app AppRoles
+  ansible.builtin.include_tasks: approles.yml
+  when:
+    - openbao_mgmt_token | length > 0
+    - (openbao_kv_mounts + openbao_approles) | length > 0
+
 # Human login via Authentik OIDC (machine auth stays on AppRole/token).
 - name: Configure OIDC login
   ansible.builtin.include_tasks: oidc.yml

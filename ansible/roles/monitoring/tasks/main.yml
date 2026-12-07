@@ -1,5 +1,8 @@
 ---
 # Docker itself comes from the shared `docker` role (meta dependency).
+- name: Check the settings
+  ansible.builtin.include_tasks: validate.yml
+
 - name: Create the monitoring directories
   become: true
   ansible.builtin.file:

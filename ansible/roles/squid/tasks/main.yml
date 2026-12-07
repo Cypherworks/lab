@@ -1,0 +1,32 @@
+---
+- name: Check the settings
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Install Squid
+  become: true
+  ansible.builtin.apt:
+    name: squid
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  register: _squid_installed
+
+# Checked by Squid itself first, so a bad config never replaces a good one.
+- name: Write the proxy's config
+  become: true
+  ansible.builtin.template:
+    src: squid.conf.j2
+    dest: /etc/squid/squid.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: squid -k parse -f %s
+  register: _squid_config
+  notify: Restart Squid
+
+- name: Start Squid
+  become: true
+  ansible.builtin.systemd_service:
+    name: squid
+    enabled: true
+    state: started

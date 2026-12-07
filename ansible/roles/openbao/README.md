@@ -122,7 +122,9 @@ The PKI reconcile runs only when a management token is available (see Management
 | `openbao_oidc_client_secret` | `""` | OIDC client secret (from SOPS). |
 | `openbao_oidc_default_role` | `default` | Default OIDC login role. |
 | `openbao_oidc_roles` | `[]` | Login roles, each `{name, token_policies, allowed_redirect_uris}` plus optional `user_claim`/`groups_claim`/`oidc_scopes`/`ttl`. |
-| `openbao_policies` | `[]` | Named ACL policies to manage, each `{name, rules}`. |
+| `openbao_policies` | `[]` | Named ACL policies to manage, each `{name, rules}`, for OIDC groups and app AppRoles. Written whether or not OIDC is on. |
+| `openbao_kv_mounts` | `[]` | kv-v2 mount paths to enable, e.g. `[kv]`. |
+| `openbao_approles` | `[]` | AppRoles for apps, each `{name, policies, ssm_param}` plus optional `token_ttl` (`5m`) and `token_max_ttl` (`10m`). The role writes each role with a non-expiring secret_id and stores `{"role_id", "secret_id"}` as a SecureString at `ssm_param` under `openbao_kms_key_id`, once. |
 | `openbao_oidc_group_policies` | `[]` | Map IdP groups to policies via external identity groups, each `{group, policies}`. A member gets the policies automatically on login (no role selection); consumes the login role's `groups_claim`. |
 
 ### SSH CA (audited short-lived SSH)
@@ -165,10 +167,11 @@ None (no `meta/main.yml`). The reconcile steps call the `bao` CLI shipped by the
 5. With a management token available, flushes any pending restart, verifies the file audit device is live and configures logrotate for its log (`audit.yml`).
 6. Reconciles the PKI (mount, tune, root CA once, URLs, issuing roles).
 7. Optionally swaps the bootstrap listener cert for one issued by the internal CA (guarded on a `.ca-issued` marker), so Caddy can verify the upstream against the CA.
-8. Optionally configures OIDC login (ACL policies, auth method, config, roles).
-9. Optionally configures daily raft snapshots: a snapshot-only AppRole (secret_id generated once, guarded on its creds file), the uploader creds, the snapshot script, and a systemd service + timer.
-10. Optionally configures the SSH CA (engine, CA keypair once, signing roles; `principals_from_oidc` roles look up the OIDC accessor).
-11. On a first auto-init run only, revokes the bootstrap root token.
+8. Writes the named ACL policies, enables the kv-v2 mounts, and writes the app AppRoles, minting and storing creds in SSM for any whose parameter doesn't exist yet.
+9. Optionally configures OIDC login (auth method, config, roles, group mappings).
+10. Optionally configures daily raft snapshots: a snapshot-only AppRole (secret_id generated once, guarded on its creds file), the uploader creds, the snapshot script, and a systemd service + timer.
+11. Optionally configures the SSH CA (engine, CA keypair once, signing roles; `principals_from_oidc` roles look up the OIDC accessor).
+12. On a first auto-init run only, revokes the bootstrap root token.
 
 ## Example
 
@@ -212,5 +215,6 @@ None (no `meta/main.yml`). The reconcile steps call the `bao` CLI shipped by the
 - `tests/retry_join.yml` builds three members on moto, fails the leader over, rebuilds the init host on empty storage and checks it rejoins with the recovery keys untouched, refuses a two-member batch, and shows a host trusting the wrong CA is refused. With every member down it shows the SSM check refusing an init, refusing when SSM can't be reached, and letting `openbao_replace_lost_cluster` through.
 - The listener cert is issued once and guarded on `.ca-issued`; delete the marker (or the future renewal timer) to rotate before expiry.
 - The snapshot AppRole `secret_id` is generated once and guarded on its creds file, so re-runs don't rotate it.
+- An app AppRole's creds are stored once and never overwritten, so the copy its consumer fetches stays valid. The check reads only the parameter's version, never decrypting it. The unseal identity needs `ssm:GetParameter` and `ssm:PutParameter` on each `ssm_param`. A restore brings the old AppRoles back, so the stored creds still work; after `openbao_replace_lost_cluster` they don't, so delete each `ssm_param` and the next run stores fresh ones. To rotate, delete the parameter and converge: before minting, the role destroys every secret_id the AppRole already holds, so the old one stops working (as does one left by a store that failed). `tests/kv_approles.yml` proves on moto that the creds are stored once, log in, read their path and nothing else, can't write, and that a rotation revokes the old secret_id.
 - `disable_mlock` is set because the unprivileged LXC container can't grant `CAP_IPC_LOCK`; the unit's `MemorySwapMax=0` keeps secrets off swap.
 - `Restart openbao` re-reads config and (once initialised) auto-unseals via KMS — no manual unseal needed.

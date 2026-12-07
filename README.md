@@ -31,6 +31,7 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`docker`](ansible/roles/docker) | Docker Engine + Compose v2 from Docker's APT repository. Shared dependency. |
 | [`unattended_upgrades`](ansible/roles/unattended_upgrades) | Automatic security updates with a quiet-window reboot. |
 | [`apt_maintenance`](ansible/roles/apt_maintenance) | Weekly upgrade from every origin and a reboot, each host in its own slot behind a health gate, so no central run or stored credential. |
+| [`apt_proxy`](ansible/roles/apt_proxy) | Sends apt through a proxy, fetching mirrors over https so a CONNECT-only proxy can carry them. |
 | [`ssh_ca_trust`](ansible/roles/ssh_ca_trust) | Trust an SSH certificate authority for user certificates via an additive sshd drop-in. |
 | [`sssd`](ansible/roles/sssd) | SSSD LDAP client against an Authentik LDAP outpost; identity by default, optional PAM login. |
 | [`tailscale`](ansible/roles/tailscale) | Join a host to a Headscale/Tailscale overlay. |
@@ -45,6 +46,7 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`keepalived`](ansible/roles/keepalived) | VRRP floating IP across DNS nodes with a real DNS-query health check. |
 | [`caddy`](ansible/roles/caddy) | Manage the Caddy reverse-proxy configuration and trusted internal CAs; refuses requests whose Host doesn't match the TLS SNI (`strict_sni_host`). |
 | [`sni_router`](ansible/roles/sni_router) | L4 SNI passthrough router (nginx stream) that terminates no TLS. |
+| [`squid`](ansible/roles/squid) | Forward proxy that only tunnels CONNECT to allowlisted names, for hosts with no other way out. |
 | [`headscale`](ansible/roles/headscale) | Headscale control server from a pinned upstream package, with optional OIDC. |
 
 ### High-availability data tier

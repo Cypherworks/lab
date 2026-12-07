@@ -11,6 +11,7 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `docker` | Docker Engine and Compose v2. Shared dependency. |
 | `unattended_upgrades` | Automatic security updates with a quiet-window reboot. |
 | `apt_maintenance` | Weekly upgrade from every origin and a reboot, in a per-host slot behind a health gate. |
+| `apt_proxy` | Sends apt through a proxy, fetching mirrors over https so a CONNECT-only proxy can carry them. |
 | `ssh_ca_trust` | Trust an SSH CA for user certificates via an additive sshd drop-in. |
 | `sssd` | SSSD LDAP client against an Authentik LDAP outpost. |
 | `tailscale` | Join a host to a Headscale/Tailscale overlay. |
@@ -20,6 +21,7 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `keepalived` | VRRP floating VIP for an active/passive pair, with an optional service health check. |
 | `caddy` | Caddy reverse-proxy configuration and trusted internal CAs. |
 | `sni_router` | L4 SNI passthrough router (nginx stream). |
+| `squid` | Forward proxy that only tunnels CONNECT to allowlisted names, for hosts with no other way out. |
 | `headscale` | Headscale control server with optional OIDC. |
 | `etcd` | etcd cluster serving as the Patroni configuration store. |
 | `postgres_patroni` | PostgreSQL under Patroni with automatic failover. |

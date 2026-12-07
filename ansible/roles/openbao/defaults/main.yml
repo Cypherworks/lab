@@ -187,9 +187,13 @@ openbao_oidc_default_role: "default"
 # and optional user_claim / groups_claim / oidc_scopes / ttl.
 openbao_oidc_roles: []
 
-# Named ACL policies to manage (idempotent `bao policy write`). Each: name, rules
-# (the HCL policy body). Lets OIDC users get real policies without the root token.
+# Named ACL policies, each {name, rules}, for OIDC groups and app AppRoles.
 openbao_policies: []
+
+# kv-v2 mount paths to enable, e.g. [kv].
+openbao_kv_mounts: []
+# App AppRoles, creds stored once in SSM (README has the entry's keys).
+openbao_approles: []
 
 # Map IdP groups to policies via external identity groups, so a member of the group
 # gets those policies automatically on `bao login -method=oidc` — no role selection.

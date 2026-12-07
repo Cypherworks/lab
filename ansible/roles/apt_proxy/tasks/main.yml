@@ -1,0 +1,45 @@
+---
+# apt.conf is world-readable, so the URL may carry no password. With no CA
+# bundle apt can't fetch over https, and through the proxy it has no other
+# way to fetch the package that brings it.
+- name: Check the proxy URL
+  ansible.builtin.assert:
+    that:
+      - apt_proxy_url is match('https?://[^/@]+/?$')
+    fail_msg: apt_proxy_url must be http(s)://host:port, with no credentials or path.
+    quiet: true
+
+- name: Look for the CA bundle
+  ansible.builtin.stat:
+    path: /etc/ssl/certs/ca-certificates.crt
+  register: _apt_proxy_ca
+
+- name: Check apt can verify https mirrors
+  ansible.builtin.assert:
+    that: _apt_proxy_ca.stat.exists
+    fail_msg: >-
+      This host has no CA bundle; install ca-certificates before pointing apt
+      at the proxy.
+    quiet: true
+
+- name: Send apt through the proxy
+  become: true
+  ansible.builtin.copy:
+    content: |
+      // Managed by Ansible (apt_proxy).
+      Acquire::http::Proxy "{{ apt_proxy_url }}";
+      Acquire::https::Proxy "{{ apt_proxy_url }}";
+    dest: /etc/apt/apt.conf.d/90proxy
+    owner: root
+    group: root
+    mode: "0644"
+  register: _apt_proxy_conf
+
+- name: Fetch each mirror over https
+  become: true
+  ansible.builtin.replace:
+    path: "{{ apt_proxy_sources }}"
+    regexp: 'http://{{ item | regex_escape }}/'
+    replace: 'https://{{ item }}/'
+  loop: "{{ apt_proxy_https_hosts }}"
+  register: _apt_proxy_sources

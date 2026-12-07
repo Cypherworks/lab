@@ -1,0 +1,165 @@
+---
+# kv-v2 mounts, and AppRoles for apps that read from them. Each AppRole's
+# role_id and secret_id go to SSM under the unseal CMK once: a stored pair is
+# left alone, so the copy an app's controller fetches never goes stale.
+- name: Check the AppRoles
+  ansible.builtin.assert:
+    that:
+      - item.name | default('') is match('^[A-Za-z0-9_-]+$')
+      - item.policies | default([]) | length > 0
+      - item.ssm_param | default('') is match('^/')
+      - openbao_kms_key_id | length > 0
+    fail_msg: >-
+      Each openbao_approles entry needs a name, policies and an absolute
+      ssm_param, and openbao_kms_key_id must be set to encrypt it.
+    quiet: true
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
+- name: Enable the kv-v2 mounts
+  environment:
+    BAO_ADDR: "{{ openbao_api_addr }}"
+    BAO_TOKEN: "{{ openbao_mgmt_token }}"
+    BAO_SKIP_VERIFY: "true"
+  ansible.builtin.command:
+    argv: [bao, secrets, enable, -version=2, "-path={{ item }}", kv]
+  loop: "{{ openbao_kv_mounts }}"
+  register: openbao_kv_enable
+  changed_when: openbao_kv_enable.rc == 0
+  failed_when:
+    - openbao_kv_enable.rc != 0
+    - "'path is already in use' not in openbao_kv_enable.stderr"
+
+# A non-expiring secret_id for an unattended reader; its tokens stay short.
+- name: Write the AppRole roles
+  environment:
+    BAO_ADDR: "{{ openbao_api_addr }}"
+    BAO_TOKEN: "{{ openbao_mgmt_token }}"
+    BAO_SKIP_VERIFY: "true"
+  ansible.builtin.command:
+    argv:
+      - bao
+      - write
+      - "auth/approle/role/{{ item.name }}"
+      - "token_policies={{ item.policies | join(',') }}"
+      - "token_ttl={{ item.token_ttl | default('5m') }}"
+      - "token_max_ttl={{ item.token_max_ttl | default('10m') }}"
+      - "secret_id_ttl=0"
+      - "secret_id_num_uses=0"
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: true
+
+# Version only, never --with-decryption: the check needs no secret.
+- name: Look for each AppRole's creds in SSM
+  environment: "{{ openbao_aws_cli_env }}"
+  ansible.builtin.command:
+    argv: [aws, ssm, get-parameter, --name, "{{ item.ssm_param }}",
+           --query, Parameter.Version, --output, text]
+  loop: "{{ openbao_approles }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_approle_stored
+  changed_when: false
+  failed_when:
+    - openbao_approle_stored.rc != 0
+    - "'ParameterNotFound' not in openbao_approle_stored.stderr"
+
+- name: List the AppRoles with no stored creds
+  ansible.builtin.set_fact:
+    openbao_approles_unstored: >-
+      {{ openbao_approle_stored.results | rejectattr('rc', 'eq', 0)
+         | map(attribute='item') | list }}
+
+# A rotation, or a store that failed, leaves secret_ids that never expire.
+- name: List the secret_ids each already holds
+  environment:
+    BAO_ADDR: "{{ openbao_api_addr }}"
+    BAO_TOKEN: "{{ openbao_mgmt_token }}"
+    BAO_SKIP_VERIFY: "true"
+  ansible.builtin.command: "bao list -format=json auth/approle/role/{{ item.name }}/secret-id"
+  loop: "{{ openbao_approles_unstored }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: openbao_approle_accessors
+  changed_when: false
+  # An empty list prints {} and exits 2.
+  failed_when:
+    - openbao_approle_accessors.rc != 0
+    - openbao_approle_accessors.stdout | trim != '{}'
+
+- name: Start an empty list of stale secret_ids
+  ansible.builtin.set_fact:
+    openbao_approle_stale: []
+
+- name: Pair each AppRole with its stale secret_ids
+  ansible.builtin.set_fact:
+    openbao_approle_stale: >-
+      {{ openbao_approle_stale + [{'name': item.item.name,
+         'accessors': (item.stdout | from_json) if item.rc == 0 else []}] }}
+  loop: "{{ openbao_approle_accessors.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Destroy them, so only the secret_id stored next works
+  environment:
+    BAO_ADDR: "{{ openbao_api_addr }}"
+    BAO_TOKEN: "{{ openbao_mgmt_token }}"
+    BAO_SKIP_VERIFY: "true"
+  ansible.builtin.command:
+    argv:
+      - bao
+      - write
+      - "auth/approle/role/{{ item.0.name }}/secret-id-accessor/destroy"
+      - "secret_id_accessor={{ item.1 }}"
+  loop: "{{ openbao_approle_stale | subelements('accessors') }}"
+  loop_control:
+    label: "{{ item.0.name }}"
+  changed_when: true
+
+- name: Mint a secret_id for each
+  environment:
+    BAO_ADDR: "{{ openbao_api_addr }}"
+    BAO_TOKEN: "{{ openbao_mgmt_token }}"
+    BAO_SKIP_VERIFY: "true"
+  ansible.builtin.command: "bao write -force -field=secret_id auth/approle/role/{{ item.name }}/secret-id"
+  loop: "{{ openbao_approles_unstored }}"
+  register: openbao_approle_secret_ids
+  changed_when: true
+  no_log: true
+
+- name: Read their role_ids
+  environment:
+    BAO_ADDR: "{{ openbao_api_addr }}"
+    BAO_TOKEN: "{{ openbao_mgmt_token }}"
+    BAO_SKIP_VERIFY: "true"
+  ansible.builtin.command: "bao read -field=role_id auth/approle/role/{{ item.name }}/role-id"
+  loop: "{{ openbao_approles_unstored }}"
+  register: openbao_approle_role_ids
+  changed_when: false
+  no_log: true
+
+# No --overwrite, so a stored pair is never replaced.
+- name: Store their creds in SSM
+  environment: "{{ openbao_aws_cli_env }}"
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ssm
+      - put-parameter
+      - --name
+      - "{{ item.0.ssm_param }}"
+      - --type
+      - SecureString
+      - --key-id
+      - "{{ openbao_kms_key_id }}"
+      - --value
+      - "{{ {'role_id': item.1.stdout, 'secret_id': item.2.stdout} | to_json }}"
+  loop: >-
+    {{ openbao_approles_unstored
+       | zip(openbao_approle_role_ids.results, openbao_approle_secret_ids.results)
+       | list }}
+  changed_when: true
+  no_log: true

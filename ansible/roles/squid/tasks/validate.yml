@@ -1,0 +1,12 @@
+---
+# Refuses settings that would make an open proxy or one nobody can use.
+- name: Check the clients and allowlist are set
+  ansible.builtin.assert:
+    that:
+      - squid_clients | length > 0
+      - squid_allowed_domains | length > 0
+      - squid_allowed_ports | length > 0
+    fail_msg: >-
+      squid needs squid_clients, squid_allowed_domains and
+      squid_allowed_ports, each with at least one entry.
+    quiet: true
