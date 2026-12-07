@@ -2,7 +2,8 @@
 # Runs real Alertmanager on the role's rendered config with
 # monitoring_alertmanager_warning_wait set to 30s, and a stub standing in for
 # Discord. A critical goes out at once; a warning still firing after the wait
-# goes out then; a warning that resolves inside the wait never goes out. Needs
+# goes out then; a warning that resolves inside the wait never goes out, and
+# nor does a critical or a lasting warning labelled triage=wall. Needs
 # Docker, and internet to pull the images once. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/warning_wait.yml
@@ -40,6 +41,10 @@
            "annotations": {"summary": "Disk filling on pg-1 (/var)"}},
           {"labels": {"alertname": "NotLogging", "instance": "pg-2", "severity": "warning"},
            "annotations": {"summary": "No logs from pg-2"}, "endsAt": soon},
+          {"labels": {"alertname": "CableLineFaults", "severity": "critical", "triage": "wall"},
+           "annotations": {"summary": "Cable line faults"}},
+          {"labels": {"alertname": "NASFilling", "severity": "warning", "triage": "wall"},
+           "annotations": {"summary": "NAS filling"}},
       ]
       body = json.dumps(alerts).encode()
       for _ in range(30):
@@ -113,7 +118,7 @@
         --config.file=/etc/alertmanager/alertmanager.yml
       changed_when: true
 
-    - name: Send a critical, a lasting warning and a warning that resolves in 5 seconds
+    - name: Send a critical, a lasting warning, a warning that resolves in 5 seconds and two wall alerts
       ansible.builtin.command:
         argv: [docker, run, --rm, --network, "{{ _net }}", python:3.13-alpine, python3, -c, "{{ _sender }}"]
       changed_when: true
@@ -155,17 +160,20 @@
         path: "{{ _dir }}"
         state: absent
 
-    - name: Assert only lasting warnings wait their turn
+    - name: Assert only lasting warnings wait their turn and wall alerts go nowhere
       vars:
         _sent_early: "{{ _early.stdout_lines | map('from_json') | list }}"
         _sent_late: "{{ _late.stdout_lines | map('from_json') | list }}"
         _critical_early: "sent: {{ _sent_early | selectattr('path', 'equalto', '/discord-critical') | map(attribute='body') | join(' ') }}"
         _warning_early: "sent: {{ _sent_early | selectattr('path', 'equalto', '/discord-warning') | map(attribute='body') | join(' ') }}"
         _warning_late: "sent: {{ _sent_late | selectattr('path', 'equalto', '/discord-warning') | map(attribute='body') | join(' ') }}"
+        _critical_late: "sent: {{ _sent_late | selectattr('path', 'equalto', '/discord-critical') | map(attribute='body') | join(' ') }}"
       ansible.builtin.assert:
         that:
           - "'Target down: node / app-1' in _critical_early"
           - "'Disk filling' not in _warning_early"
           - "'Disk filling on pg-1' in _warning_late"
           - "'No logs from pg-2' not in _warning_late"
+          - "'Cable line faults' not in _critical_late"
+          - "'NAS filling' not in _warning_late"
         fail_msg: "early: {{ _early.stdout }} late: {{ _late.stdout }} {{ _am_logs.stderr }}"
