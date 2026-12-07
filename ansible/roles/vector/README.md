@@ -31,7 +31,7 @@ packaged default config can't also load). Logs are grouped into VictoriaLogs str
 | `vector_arch` | derived | `amd64` on x86_64, else `arm64`. |
 | `vector_deb_checksums` | (per-arch) | SHA256 of each `.deb`, verified on download. |
 | `vector_fetch_on_controller` | `false` | Download the `.deb` on the controller and copy it over, for a host with no route to GitHub (one behind an allowlisting proxy). Same pin and checksum. |
-| `vector_controller_dir` | `$TMPDIR`, else `/tmp` | Where the controller keeps that download. |
+| `vector_controller_dir` | `~/.cache/lab-vector` | The controller's own directory for that download, made `0700`. Either way the host checks the package's sha256 again just before installing it. |
 | `vector_victorialogs_endpoint` | `""` | VictoriaLogs `host:port` (e.g. `192.0.2.50:9428`). |
 | `vector_victorialogs_scheme` | `http` | `https` for a host that reaches VictoriaLogs through a TLS proxy. Give a host on an untrusted network a proxy route limited to `/insert/elasticsearch/_bulk`, not the port, so its password crosses that network inside TLS and nothing else on the port is in reach. Set `vector_victorialogs_endpoint` to the proxy's `host:443`. |
 | `vector_victorialogs_user` | `""` | Who the agent signs in as, with basic auth, to a vmauth in front of VictoriaLogs (the monitoring role's VictoriaLogs writers). Empty sends no credentials. |

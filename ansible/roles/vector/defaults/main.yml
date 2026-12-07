@@ -14,8 +14,8 @@ vector_deb_checksums:
   arm64: "sha256:6515dfa01f98940cecf5343b73778b041b30a51e349e3726130a031a5e895e41"
 # Download on the controller and copy over, for a host with no route out.
 vector_fetch_on_controller: false
-# Where the controller keeps that download.
-vector_controller_dir: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}"
+# The controller's own 0700 directory for that download, never shared /tmp.
+vector_controller_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/lab-vector"
 
 # VictoriaLogs ingestion endpoint (host:port), e.g. 192.0.2.50:9428. Set by the deploy.
 vector_victorialogs_endpoint: ""

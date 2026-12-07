@@ -29,7 +29,7 @@
         docker run -d --name {{ _host }} --privileged --cgroupns=host
         --tmpfs /run --tmpfs /run/lock debian:13 sh -c
         'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv
-        python3 python3-apt curl ca-certificates sudo && exec /lib/systemd/systemd'
+        python3 python3-apt ca-certificates sudo && exec /lib/systemd/systemd'
       changed_when: true
 
     - name: Wait for systemd to finish booting
@@ -62,10 +62,11 @@
     vector_victorialogs_endpoint: 127.0.0.1:9428
   tasks:
     - name: Try GitHub from the host
-      ansible.builtin.command: curl -sS -m 5 -o /dev/null https://github.com/
+      ansible.builtin.uri:
+        url: https://github.com/
+        timeout: 5
       register: _reach
-      changed_when: false
-      failed_when: _reach.rc == 0
+      failed_when: _reach.status | default(-1) != -1
 
     - name: Converge
       ansible.builtin.include_role:
