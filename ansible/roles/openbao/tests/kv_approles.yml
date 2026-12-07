@@ -175,6 +175,45 @@
           - _errors[2] is search('permission denied')
         fail_msg: "version {{ (_stored.stdout | from_json)[0] }}; read, other, write: {{ _errors }}"
 
+    - name: Rotate by deleting the stored creds
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: aws ssm delete-parameter --name /openbao/triage-creds
+      changed_when: true
+
+    - name: Converge after the rotation
+      ansible.builtin.include_role:
+        name: openbao
+
+    - name: Read the rotated creds
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/triage-creds --with-decryption
+        --query Parameter.Value --output text
+      register: _rotated
+      changed_when: false
+      no_log: true
+
+    - name: Log in with the old creds and the rotated ones
+      environment: "{{ _env }}"
+      ansible.builtin.command:
+        argv: [bao, write, -field=token, auth/approle/login, "role_id={{ item.role_id }}",
+               "secret_id={{ item.secret_id }}"]
+      loop:
+        - "{{ (_stored.stdout | from_json)[1] | from_json }}"
+        - "{{ _rotated.stdout | from_json }}"
+      register: _logins
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert the rotation revoked the old secret_id
+      ansible.builtin.assert:
+        that:
+          - _logins.results[0].rc != 0
+          - _logins.results[0].stderr is search('(?i)invalid.*secret')
+          - _logins.results[1].rc == 0
+        fail_msg: "old login rc {{ _logins.results[0].rc }}, new login rc {{ _logins.results[1].rc }}"
+
 - name: Remove the containers
   hosts: localhost
   connection: local
