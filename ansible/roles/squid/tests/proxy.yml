@@ -1,7 +1,8 @@
 ---
 # Runs the role on systemd in a Debian 13 container, then proves the proxy
 # tunnels only CONNECT, only on an allowed port, only to an allowed name (never
-# an address, never a private one), and only for an allowed client, and logs
+# an address, never one resolving to a special address), and only for an
+# allowed client, and logs
 # each request to the journal. Also that a second run changes nothing and that
 # an empty allowlist is refused. Needs Docker, community.docker, and internet
 # for the image, apt and deb.debian.org. From ansible/:
