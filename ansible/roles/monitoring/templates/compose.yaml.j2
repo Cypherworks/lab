@@ -2,8 +2,9 @@
    on each peer) → vmalert (rules) → Alertmanager → Discord and healthchecks.io.
    Secrets via ./.env interpolation. #}
 {# An agent's writes: its own store, then each peer's over TLS on 8443,
-   signed in as replica with the files mounted under dir. #}
-{% macro peer_writes(local_url, path, dir) %}
+   signed in as replica with the files mounted under dir. With peers, the
+   agent pushes its own metrics, as job, for ReplicaWritesFailing. #}
+{% macro peer_writes(job, local_url, path, dir) %}
       - "--remoteWrite.url={{ local_url }}"
 {% for peer in monitoring_peer_addresses %}
       - "--remoteWrite.url=https://{{ peer }}:8443{{ path }}"
@@ -16,6 +17,10 @@
       - "--remoteWrite.tlsCAFile={{ dir ~ '/ca.pem' if peer else '' }}"
       - "--remoteWrite.tlsServerName={{ monitoring_replica_cert_name if peer else '' }}"
 {% endfor %}
+      - "--remoteWrite.showURL=true"
+      - "--pushmetrics.url=http://vmsingle:8428/api/v1/import/prometheus"
+      - '--pushmetrics.extraLabel=job="{{ job }}"'
+      - '--pushmetrics.extraLabel=instance="{{ monitoring_replica_address }}"'
 {% endif %}
 {% endmacro %}
 services:
@@ -59,7 +64,7 @@ services:
       - "--httpListenAddr=:8429"
       # A store that is down gets what it missed from here once it is back.
       - "--remoteWrite.tmpDataPath=/vmagent-data"
-{{ peer_writes('http://vmsingle:8428/api/v1/write', '/api/v1/write', '/etc/vmagent') }}
+{{ peer_writes('vmagent', 'http://vmsingle:8428/api/v1/write', '/api/v1/write', '/etc/vmagent') }}
 {% for flag in ['configAuthKey', 'reloadAuthKey', 'flagsAuthKey', 'pprofAuthKey', 'metricsAuthKey'] %}
       - "--{{ flag }}=file:///etc/vm/admin-key"
 {% endfor %}
@@ -288,7 +293,7 @@ services:
       - "--syslog.useRemoteIP.udp=true"
       # A store that is down gets what it missed from here once it is back.
       - "--remoteWrite.tmpDataPath=/vlagent-data"
-{{ peer_writes('http://victorialogs:9428/insert/native', '/insert/native', '/etc/vlagent') }}
+{{ peer_writes('vlagent', 'http://victorialogs:9428/insert/native', '/insert/native', '/etc/vlagent') }}
 {% for flag in ['flagsAuthKey', 'metricsAuthKey', 'pprofAuthKey'] %}
       - "--{{ flag }}=file:///etc/vlagent/admin-key"
 {% endfor %}

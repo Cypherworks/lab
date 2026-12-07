@@ -26,7 +26,8 @@ scrape_configs:
 {% endif %}
 {% endmacro -%}
   # The stack's own metrics, so a failing notifier or a stalled log store shows.
-  # Alertmanager's API sits behind basic auth when it is published.
+  # Alertmanager's API sits behind basic auth when it is published. A replica
+  # labels them with its address, so its peers' copies stay apart.
   - job_name: alertmanager
 {% if monitoring_alertmanager_api_users %}
     basic_auth:
@@ -36,17 +37,17 @@ scrape_configs:
     static_configs:
       - targets: ["alertmanager:9093"]
         labels:
-          instance: "alertmanager"
+          instance: "{{ monitoring_replica_address or 'alertmanager' }}"
   - job_name: vmalert
     static_configs:
       - targets: ["vmalert:8880"]
         labels:
-          instance: "vmalert"
+          instance: "{{ monitoring_replica_address or 'vmalert' }}"
   - job_name: victorialogs
     static_configs:
       - targets: ["victorialogs:9428"]
         labels:
-          instance: "victorialogs"
+          instance: "{{ monitoring_replica_address or 'victorialogs' }}"
 {{ labelled_job('node', monitoring_node_targets) -}}
 {{ labelled_job('node-instance', monitoring_node_instance_targets) -}}
 {% if monitoring_node_textfile_fast_targets and monitoring_node_textfile_fast_metrics %}

@@ -37,10 +37,10 @@
     _vars:
       a: >-
         {{ _common | combine({'monitoring_peer_addresses': ['b-vmauth'],
-           'monitoring_config_dir': _dir ~ '/a'}) }}
+           'monitoring_replica_address': 'a-vmauth', 'monitoring_config_dir': _dir ~ '/a'}) }}
       b: >-
         {{ _common | combine({'monitoring_peer_addresses': ['a-vmauth'],
-           'monitoring_config_dir': _dir ~ '/b'}) }}
+           'monitoring_replica_address': 'b-vmauth', 'monitoring_config_dir': _dir ~ '/b'}) }}
     _scrape: |
       scrape_configs:
         - job_name: marker
@@ -217,6 +217,17 @@
             b_in_a: {store: a-vmsingle, match: 'replica_marker{from="b"}'}
             pushed_in_a: {store: a-vmsingle, match: pushed_probe}
             pushed_in_b: {store: b-vmsingle, match: pushed_probe}
+            # The series ReplicaWritesFailing reads, as the agents push them.
+            vmagent_writes:
+              store: a-vmsingle
+              match: >-
+                vmagent_remotewrite_requests_total{job="vmagent",instance="a-vmauth",
+                url="2:https://b-vmauth:8443/api/v1/write",status_code="2XX"}
+            vlagent_writes:
+              store: a-vmsingle
+              match: >-
+                vlagent_remotewrite_requests_total{job="vlagent",instance="a-vmauth",
+                url="2:https://b-vmauth:8443/insert/native",status_code="2XX"}
           logs:
             syslog_in_a: {store: a-victorialogs, query: "app_name:replica-probe"}
             syslog_in_b: {store: b-victorialogs, query: "app_name:replica-probe"}
@@ -284,6 +295,13 @@
         _back: "{{ _probe_back.stdout | from_json }}"
         _pinned: {__name__: pushed_probe, job: headscale, instance: headscale-1}
         _a: "{{ _compose.a.services }}"
+        _own_jobs: [alertmanager, vmalert, victorialogs]
+        _scrape_a: >-
+          {{ (lookup('ansible.builtin.template', '../templates/scrape.yml.j2', template_vars=_vars.a)
+             | from_yaml).scrape_configs | selectattr('job_name', 'in', _own_jobs) | list }}
+        _scrape_lone: >-
+          {{ (lookup('ansible.builtin.template', '../templates/scrape.yml.j2')
+             | from_yaml).scrape_configs | selectattr('job_name', 'in', _own_jobs) | list }}
         _lone: >-
           {{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2',
              template_vars=_vars.a | combine({'monitoring_peer_addresses': [],
@@ -293,6 +311,8 @@
           - _up.a_in_b | length == 1
           - _up.b_in_a | length == 1
           - _up.push_both == 204
+          - _up.vmagent_writes | length == 1
+          - _up.vlagent_writes | length == 1
           - _up.syslog_in_a == ['sent to a']
           - _up.syslog_in_b == ['sent to a']
           - _up.replica_reads_logs == 400
@@ -318,6 +338,11 @@
              == ['--remoteWrite.tlsCAFile=', '--remoteWrite.tlsCAFile=/etc/vmagent/ca.pem']"
           - "_a.vmauth.ports == ['8428:8427', '8443:8443']"
           - "'vmauth' not in _lone.services"
+          # Each replica's own series, kept apart once replicated and deduped.
+          - "_scrape_a | map(attribute='static_configs') | flatten | map(attribute='labels.instance') | list
+             == ['a-vmauth', 'a-vmauth', 'a-vmauth']"
+          - "_scrape_lone | map(attribute='static_configs') | flatten | map(attribute='labels.instance') | list
+             == _own_jobs"
           - "_a.vmagent.volumes | select('search', '/etc/vm/scrape.yml:ro') | list | length == 1"
           - "_a.vmagent.volumes | select('search', '/etc/vmagent/replica-password:ro') | list | length == 1"
         fail_msg: >-
