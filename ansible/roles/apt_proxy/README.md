@@ -3,8 +3,11 @@
 Sends apt through an http(s) proxy, for a host whose only way out is that
 proxy. It writes `Acquire::http::Proxy` and `Acquire::https::Proxy` to
 `/etc/apt/apt.conf.d/90proxy` and rewrites each mirror in
-`apt_proxy_https_hosts` from `http://` to `https://` in the deb822 sources
-file. Fetching over https lets a proxy that only tunnels `CONNECT` (the
+`apt_proxy_https_hosts` from `http://` to `https://` in `apt_proxy_sources`.
+It only swaps the scheme on each mirror's URL, so that file can be a deb822
+`.sources` file or a one-line `sources.list`: Incus's
+`images:debian/13/cloud` ships the one-line `/etc/apt/sources.list` rather
+than the default. Fetching over https lets a proxy that only tunnels `CONNECT` (the
 `squid` role) carry apt; apt still checks every Release file's signature, as
 it does over http.
 
@@ -23,7 +26,7 @@ The proxy must allow each https host on 443, e.g. `deb.debian.org` in
 |----------|---------|-------------|
 | `apt_proxy_url` | `""` | Required. The proxy, `http://host:port`, with no credentials. |
 | `apt_proxy_https_hosts` | `[deb.debian.org]` | Mirrors to fetch over https. |
-| `apt_proxy_sources` | `/etc/apt/sources.list.d/debian.sources` | The deb822 sources file holding them. |
+| `apt_proxy_sources` | `/etc/apt/sources.list.d/debian.sources` | The apt sources file holding them, deb822 or one-line. It must exist. |
 
 ## Example
 
