@@ -18,11 +18,11 @@
       it.
   when: monitoring_peer_addresses | length > 0
 
-- name: Read whether the replica cert, key and CA are on the host
+- name: Read the replica cert, key and CA on the host
   become: true
   ansible.builtin.stat:
     path: "{{ item }}"
-    get_checksum: false
+    checksum_algorithm: sha256
   loop:
     - "{{ monitoring_replica_cert_file }}"
     - "{{ monitoring_replica_key_file }}"
@@ -39,6 +39,18 @@
       {{ _replica_cert_files.results | rejectattr('stat.exists') | map(attribute='item') | list }}
   when: monitoring_peer_addresses | length > 0
 
+# The stack mounts each file, so it sees a renewed one only once restarted.
+- name: Note the cert, key and CA the stack runs with
+  become: true
+  ansible.builtin.copy:
+    content: "{{ _replica_cert_files.results | map(attribute='stat.checksum') | join('\n') }}\n"
+    dest: "{{ monitoring_config_dir }}/replica-cert.sha256"
+    owner: root
+    group: root
+    mode: "0600"
+  when: monitoring_peer_addresses | length > 0
+  notify: Restart monitoring
+
 - name: Write the Alertmanager gossip TLS config
   become: true
   ansible.builtin.template:
@@ -51,10 +63,11 @@
   when: monitoring_peer_addresses | length > 0
   notify: Restart monitoring
 
-- name: Remove the Alertmanager gossip TLS config when there are no peers
+- name: Remove the gossip TLS config and cert note when there are no peers
   become: true
   ansible.builtin.file:
-    path: "{{ monitoring_config_dir }}/alertmanager-cluster.yml"
+    path: "{{ monitoring_config_dir }}/{{ item }}"
     state: absent
+  loop: [alertmanager-cluster.yml, replica-cert.sha256]
   when: monitoring_peer_addresses | length == 0
   notify: Restart monitoring

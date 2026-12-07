@@ -6,7 +6,8 @@
 # mutual TLS, one alert from both vmalerts reaches the receiver once, each
 # vmalert notifies only its own Alertmanager, an outsider holding a cert
 # from the same CA under another name can't join, a second run changes
-# nothing, the file goes with the peers, and bad settings fail the run.
+# nothing, a renewed cert restarts the stack, the file goes with the peers,
+# and bad settings fail the run.
 # Needs Docker, and internet for the images and apt. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/alertmanager_ha.yml
@@ -185,6 +186,18 @@
       register: _run_again
       changed_when: false
 
+    - name: Renew the cert in place by rename, as openbao_cert writes it
+      ansible.builtin.command: >-
+        docker exec {{ _host }} sh -c
+        'cp /certs/cluster.crt /certs/renewed && echo >> /certs/renewed
+        && mv /certs/renewed /certs/cluster.crt'
+      changed_when: true
+
+    - name: Converge after the renewal
+      ansible.builtin.command: "{{ _converge }}"
+      register: _run_renewed
+      changed_when: true
+
     - name: Converge with settings the role must refuse
       ansible.builtin.command: "{{ _converge }} -e '{{ item.vars | to_json }}'"
       loop:
@@ -217,8 +230,10 @@
       register: _run_none
       changed_when: true
 
-    - name: Read whether the cluster config went with the peers
-      ansible.builtin.command: docker exec {{ _host }} test -e {{ _config }}/alertmanager-cluster.yml
+    - name: Read whether the cluster config and cert note went with the peers
+      ansible.builtin.command: >-
+        docker exec {{ _host }} sh -c 'test -e {{ _config }}/alertmanager-cluster.yml
+        || test -e {{ _config }}/replica-cert.sha256'
       register: _gone
       changed_when: false
       failed_when: false
@@ -400,6 +415,7 @@
           - "'restart requested' in _run_first.stdout"
           - "'changed=0' in _run_again.stdout"
           - "'restart requested' not in _run_again.stdout"
+          - "'restart requested' in _run_renewed.stdout"
           - "'restart requested' in _run_none.stdout"
           - _refused | rejectattr('rc') | list | length == 0
           - _refused | rejectattr('stdout', 'search', 'Replicas need') | list | length == 0
