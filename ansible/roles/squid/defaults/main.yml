@@ -1,0 +1,11 @@
+---
+# squid: a forward proxy that only tunnels. Clients send CONNECT for an allowed
+# name on an allowed port; nothing else passes, and nothing is cached or
+# decrypted. Site data (clients, names) comes from the consuming inventory.
+
+squid_port: 3128
+# Required: the client addresses or CIDRs allowed to use it.
+squid_clients: []
+# Required: names a client may reach. A leading dot also allows subdomains.
+squid_allowed_domains: []
+squid_allowed_ports: [443]

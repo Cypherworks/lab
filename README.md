@@ -45,6 +45,7 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`keepalived`](ansible/roles/keepalived) | VRRP floating IP across DNS nodes with a real DNS-query health check. |
 | [`caddy`](ansible/roles/caddy) | Manage the Caddy reverse-proxy configuration and trusted internal CAs; refuses requests whose Host doesn't match the TLS SNI (`strict_sni_host`). |
 | [`sni_router`](ansible/roles/sni_router) | L4 SNI passthrough router (nginx stream) that terminates no TLS. |
+| [`squid`](ansible/roles/squid) | Forward proxy that only tunnels CONNECT to allowlisted names, for hosts with no other way out. |
 | [`headscale`](ansible/roles/headscale) | Headscale control server from a pinned upstream package, with optional OIDC. |
 
 ### High-availability data tier

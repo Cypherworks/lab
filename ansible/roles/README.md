@@ -20,6 +20,7 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `keepalived` | VRRP floating VIP for an active/passive pair, with an optional service health check. |
 | `caddy` | Caddy reverse-proxy configuration and trusted internal CAs. |
 | `sni_router` | L4 SNI passthrough router (nginx stream). |
+| `squid` | Forward proxy that only tunnels CONNECT to allowlisted names, for hosts with no other way out. |
 | `headscale` | Headscale control server with optional OIDC. |
 | `etcd` | etcd cluster serving as the Patroni configuration store. |
 | `postgres_patroni` | PostgreSQL under Patroni with automatic failover. |
