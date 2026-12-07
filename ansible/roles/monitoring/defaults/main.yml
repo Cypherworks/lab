@@ -21,6 +21,7 @@ monitoring_blackbox_image: "prom/blackbox-exporter:v0.25.0"
 monitoring_snmp_exporter_image: "prom/snmp-exporter:v0.26.0"
 monitoring_unpoller_image: "ghcr.io/unpoller/unpoller:v5.12.0"
 monitoring_victorialogs_image: "victoriametrics/victoria-logs:v1.51.0"
+monitoring_vlagent_image: "victoriametrics/vlagent:v1.51.0"
 
 monitoring_retention: "30d"          # modest, given constrained storage
 monitoring_logs_retention: "30d"     # VictoriaLogs retention, same constrained budget
