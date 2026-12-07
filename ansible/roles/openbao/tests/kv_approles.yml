@@ -1,0 +1,191 @@
+---
+# Initialises a fresh OpenBao with a kv-v2 mount, a read-only policy on one
+# path, and an AppRole holding it, on systemd in a privileged throwaway
+# container with moto standing in for AWS KMS and SSM. Proves the AppRole's
+# creds land in SSM, log in, read only that path and write nothing, and that
+# a second converge leaves the stored creds alone. Needs Docker, the
+# community.docker collection, and internet for images, debs and pip. From
+# ansible/:
+#
+#   ANSIBLE_ROLES_PATH=$PWD/roles ansible-playbook -i localhost, \
+#     roles/openbao/tests/kv_approles.yml
+- name: Boot a fake AWS and a systemd host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: openbao-kv-test
+    _aws: openbao-kv-aws
+    _host: openbao-kv-host
+    _make_key: >-
+      import boto3;
+      print(boto3.client('kms', endpoint_url='http://127.0.0.1:5000',
+      region_name='eu-west-2', aws_access_key_id='fake',
+      aws_secret_access_key='fake').create_key()['KeyMetadata']['KeyId'])
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _host }} {{ _aws }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create {{ _net }}
+      changed_when: true
+
+    - name: Start moto as KMS and SSM
+      ansible.builtin.command: >-
+        docker run -d --name {{ _aws }} --network {{ _net }} python:3.13-alpine
+        sh -c "pip install -q 'moto[server]' && exec moto_server -H 0.0.0.0 -p 5000"
+      changed_when: true
+
+    - name: Create the unseal and recovery keys
+      ansible.builtin.command: docker exec {{ _aws }} python3 -c "{{ _make_key }}"
+      register: _keys
+      until: _keys.rc == 0
+      retries: 40
+      delay: 3
+      changed_when: true
+      loop: [unseal, recovery]
+
+    - name: Boot systemd on Debian 13, as the service containers run
+      ansible.builtin.command: >-
+        docker run -d --name {{ _host }} --privileged --cgroupns=host
+        --tmpfs /run --tmpfs /run/lock --network {{ _net }} debian:13 sh -c
+        'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv
+        python3 python3-apt ca-certificates jq && exec /lib/systemd/systemd'
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: docker exec {{ _host }} systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Read the architecture
+      ansible.builtin.command: docker exec {{ _host }} dpkg --print-architecture
+      register: _arch
+      changed_when: false
+
+    - name: Target the container
+      ansible.builtin.add_host:
+        name: "{{ _host }}"
+        ansible_connection: community.docker.docker
+        ansible_become: false
+        ansible_python_interpreter: /usr/bin/python3
+        openbao_arch: "{{ _arch.stdout }}"
+        openbao_kms_key_id: "{{ _keys.results[0].stdout }}"
+        openbao_recovery_kms_key_id: "{{ _keys.results[1].stdout }}"
+        openbao_kms_endpoint: "http://{{ _aws }}:5000"
+        openbao_aws_cli_env:
+          AWS_ACCESS_KEY_ID: fake-access
+          AWS_SECRET_ACCESS_KEY: fake-secret
+          AWS_DEFAULT_REGION: eu-west-2
+          AWS_ENDPOINT_URL: "http://{{ _aws }}:5000"
+
+- name: Converge with a kv mount, a policy and an AppRole
+  hosts: openbao-kv-host
+  gather_facts: false
+  vars:
+    openbao_init_host: openbao-kv-host
+    openbao_api_addr: https://127.0.0.1:8200
+    openbao_cluster_addr: https://127.0.0.1:8201
+    openbao_aws_region: eu-west-2
+    openbao_aws_access_key_id: fake-access
+    openbao_aws_secret_access_key: fake-secret
+    openbao_deb_sha256_by_arch:
+      amd64: 42bd0890a8e2060e5f29410ea828ee047aa2de21028045731a0516d5a532928c
+      arm64: f9f40f906aaf673f536e59e45be3f485408b36cdb75697e89bb5201b8545dc46
+    openbao_kms_plugin_binary_by_arch:
+      amd64: openbao-plugin-kms-aws_linux_amd64_v1
+      arm64: openbao-plugin-kms-aws_linux_arm64_v8
+    openbao_kms_plugin_sha256_by_arch:
+      amd64: f00ebed7fa1cbec080e0fed908e167125bc14b266df7e4af845f82aa4650ed4e
+      arm64: 8f173d8590d3df52c3501dd3af79b5f90fbc8ae4386b04abb706ca8b82a55b23
+    openbao_deb_sha256: "{{ openbao_deb_sha256_by_arch[openbao_arch] }}"
+    openbao_kms_plugin_binary: "{{ openbao_kms_plugin_binary_by_arch[openbao_arch] }}"
+    openbao_kms_plugin_sha256: "{{ openbao_kms_plugin_sha256_by_arch[openbao_arch] }}"
+    openbao_auto_init: true
+    openbao_ssm_recovery_param: /openbao/recovery-keys
+    openbao_ssm_provisioner_param: /openbao/provisioner-creds
+    openbao_pki_root_common_name: KV Test Root CA
+    openbao_kv_mounts: [kv]
+    openbao_policies:
+      - name: triage
+        rules: |
+          path "kv/data/triage/*" { capabilities = ["read"] }
+    openbao_approles:
+      - {name: triage, policies: [triage], ssm_param: /openbao/triage-creds}
+    _env:
+      BAO_ADDR: https://127.0.0.1:8200
+      BAO_SKIP_VERIFY: "true"
+  tasks:
+    - name: Converge
+      ansible.builtin.include_role:
+        name: openbao
+
+    - name: Converge again
+      ansible.builtin.include_role:
+        name: openbao
+
+    - name: Read the AppRole's creds and how often they were stored
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/triage-creds --with-decryption
+        --query 'Parameter.[Version,Value]' --output json
+      register: _stored
+      changed_when: false
+      no_log: true
+
+    - name: Log in as the AppRole
+      environment: "{{ _env }}"
+      vars:
+        _creds: "{{ (_stored.stdout | from_json)[1] | from_json }}"
+      ansible.builtin.command:
+        argv: [bao, write, -field=token, auth/approle/login, "role_id={{ _creds.role_id }}",
+               "secret_id={{ _creds.secret_id }}"]
+      register: _login
+      changed_when: false
+      no_log: true
+
+    - name: Read its path, read elsewhere, and write its path
+      environment: "{{ _env | combine({'BAO_TOKEN': _login.stdout}) }}"
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - bao read kv/data/triage/claude-api-key
+        - bao read kv/data/other/secret
+        - bao kv put -mount=kv triage/claude-api-key value=test-only
+      register: _tries
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert the creds were stored once and reach only their path
+      vars:
+        _errors: "{{ _tries.results | map(attribute='stderr') | list }}"
+      ansible.builtin.assert:
+        that:
+          - (_stored.stdout | from_json)[0] == 1
+          - _errors[0] is search('No value found at kv/data/triage/claude-api-key')
+          - _errors[1] is search('permission denied')
+          - _errors[2] is search('permission denied')
+        fail_msg: "version {{ (_stored.stdout | from_json)[0] }}; read, other, write: {{ _errors }}"
+
+- name: Remove the containers
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Remove the host and the fake AWS
+      ansible.builtin.command: docker rm -f openbao-kv-host openbao-kv-aws
+      changed_when: true
+
+    - name: Remove the network
+      ansible.builtin.command: docker network rm openbao-kv-test
+      changed_when: true
