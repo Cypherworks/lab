@@ -250,6 +250,9 @@ services:
     image: {{ monitoring_unpoller_image }}
     restart: unless-stopped
     command: ["--config", "/etc/unpoller/up.yaml"]
+    # The image's own check reads its example up.conf, which has InfluxDB on.
+    healthcheck:
+      test: ["CMD", "/usr/bin/unpoller", "--config", "/etc/unpoller/up.yaml", "--health"]
     environment:
       UP_UNIFI_DEFAULT_PASS_FILE: /run/secrets/unpoller_password
     secrets:

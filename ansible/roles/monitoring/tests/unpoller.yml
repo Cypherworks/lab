@@ -4,7 +4,7 @@
 # rendered compose gives it, against a controller address that refuses. Checks
 # the config holds no password and the password file is root-only, unpoller
 # loads both and tries the configured controller at the refresh interval set,
-# a second run changes
+# the health check the stack gives it passes, a second run changes
 # nothing, turning it off removes the files, and a missing login fails the
 # run. Also renders the compose and scrape config with it off, on, and on with
 # client series kept. Needs Docker, and internet for the images and apt. From
@@ -155,6 +155,22 @@
       changed_when: false
       failed_when: false
 
+    - name: Read the health check the image brings
+      ansible.builtin.command: >-
+        docker image inspect -f '{{ '{{' }}json .Config.Healthcheck.Test{{ '}}' }}'
+        {{ _compose_on.services.unpoller.image }}
+      register: _image_check
+      changed_when: false
+
+    - name: Run the health check the stack gives unpoller
+      vars:
+        _check: "{{ _compose_on.services.unpoller.healthcheck.test | default(_image_check.stdout | from_json) }}"
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'exec', _poller] + _check[1:] | list }}"
+      register: _health
+      changed_when: false
+      failed_when: false
+
     - name: Remove the containers
       ansible.builtin.command: docker rm -f {{ _host }} {{ _poller }}
       changed_when: true
@@ -189,6 +205,7 @@
           - _parsed.prometheus.interval == '15s'
           - _apart | int == 15
           - _parsed.poller.quiet is sameas true
+          - _health.rc == 0
           - _run_on.rc == 0
           - "'restart requested' in _run_on.stdout"
           - _run_again.rc == 0
@@ -203,7 +220,7 @@
           - "'127.0.0.1:9' in _logs"
           - "'UP_UNIFI_DEFAULT_PASS_FILE' not in _logs"
         fail_msg: >-
-          {{ {'modes': _modes.stdout_lines, 'logs': _logs[-1500:],
+          {{ {'modes': _modes.stdout_lines, 'logs': _logs[-1500:], 'health': _health.stdout ~ _health.stderr,
               'refused': _run_refused.results | map(attribute='stdout') | map('truncate', 400) | list} | to_json }}
 
     - name: Assert the compose runs unpoller only when on, and never publishes it
