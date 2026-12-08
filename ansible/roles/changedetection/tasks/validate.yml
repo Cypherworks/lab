@@ -1,0 +1,13 @@
+---
+# Refuses bad input before anything is written.
+- name: Check the base URL is set
+  ansible.builtin.assert:
+    that: changedetection_base_url | length > 0
+    fail_msg: changedetection_base_url is required
+    quiet: true
+
+- name: Check the base URL is a web address
+  ansible.builtin.assert:
+    that: changedetection_base_url is match('https?://')
+    fail_msg: "changedetection_base_url must start with http:// or https://: {{ changedetection_base_url }}"
+    quiet: true

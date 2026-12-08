@@ -44,6 +44,8 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `unifi_controller` | Self-hosted UniFi Network controller and MongoDB. |
 | `vaultwarden` | Vaultwarden password manager. |
 | `speedtest` | Speedtest Tracker with a Prometheus endpoint. |
+| `searxng` | Private SearXNG metasearch, stateless, so two hosts behind one proxy make a pair. |
+| `changedetection` | changedetection.io web page change watcher, behind a proxy's sign-in. |
 | `go2rtc` | go2rtc camera restream to browsers over MSE, with optional H.264 transcode. |
 | `kiosk` | Fullscreen Chromium kiosk (X11) on a headless Ubuntu host, as a systemd service. |
 | `wol` | Wake-on-LAN web app for powering on burst hosts. |

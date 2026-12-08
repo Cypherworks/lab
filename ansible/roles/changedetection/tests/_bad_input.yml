@@ -1,0 +1,21 @@
+---
+# One case for settings.yml: runs the role's checks on _case.vars and asserts
+# they fail with _case.message.
+- name: Run the role's checks on the bad input
+  block:
+    - name: Check the input
+      ansible.builtin.include_tasks: ../tasks/validate.yml
+      vars:
+        changedetection_base_url: "{{ _case.vars.changedetection_base_url }}"
+
+    - name: Fail, as the checks let the bad input through
+      ansible.builtin.fail:
+        msg: "Accepted: {{ _case.message }}"
+  rescue:
+    - name: Assert the checks refused it for the right reason
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.msg is defined
+          - _case.message in ansible_failed_result.msg
+          - "'Accepted:' not in ansible_failed_result.msg"
+        fail_msg: "{{ _case.message }} -> {{ ansible_failed_result.msg | default(ansible_failed_result) }}"

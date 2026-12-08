@@ -1,0 +1,16 @@
+---
+# changedetection.io, which watches web pages for changes, on one host via
+# docker compose. Meant to sit behind a reverse proxy that does the sign-in,
+# so its own password stays off. Plain HTTP fetching only: no browser
+# container for JavaScript-rendered pages.
+
+changedetection_compose_dir: /opt/changedetection
+
+changedetection_image: "ghcr.io/dgtlmoon/changedetection.io:0.71.1"
+changedetection_logging_driver: journald  # so the host's log shipper sees it
+
+# Host port for the container's HTTP (:5000).
+changedetection_http_port: 5000
+
+# The proxied URL notification links point at; set by the deploy.
+changedetection_base_url: ""
