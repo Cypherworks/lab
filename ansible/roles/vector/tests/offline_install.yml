@@ -4,7 +4,8 @@
 # downloads the pinned .deb and copies it over. A systemd Debian 13 host
 # boots on Docker's bridge, then moves to an internal network before the
 # role runs. Checks the host can't reach GitHub, and that Vector is
-# installed and held after two runs. Needs Docker and internet for the
+# installed and held after two runs, and that the role refuses the
+# endpoint's old name and an empty list. Needs Docker and internet for the
 # image and debs. From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=$PWD/roles ansible-playbook -i localhost, -c local \
@@ -59,7 +60,7 @@
   gather_facts: true
   vars:
     vector_fetch_on_controller: true
-    vector_victorialogs_endpoint: 127.0.0.1:9428
+    vector_victorialogs_endpoints: [127.0.0.1:9428]
   tasks:
     - name: Try GitHub from the host
       ansible.builtin.uri:
@@ -67,6 +68,39 @@
         timeout: 5
       register: _reach
       failed_when: _reach.status | default(-1) != -1
+
+    - name: Converge with the endpoint's old name
+      block:
+        - name: Run the role with vector_victorialogs_endpoint set
+          ansible.builtin.include_role:
+            name: vector
+          vars:
+            vector_victorialogs_endpoint: 127.0.0.1:9428
+      rescue:
+        - name: Keep why it refused
+          ansible.builtin.set_fact:
+            _old_name: "{{ ansible_failed_result.msg }}"
+
+    - name: Converge with no endpoint
+      block:
+        - name: Run the role with an empty endpoint list
+          ansible.builtin.include_role:
+            name: vector
+          vars:
+            vector_victorialogs_endpoints: []
+      rescue:
+        - name: Keep why it refused
+          ansible.builtin.set_fact:
+            _no_endpoint: "{{ ansible_failed_result.msg }}"
+
+    - name: Assert both runs were refused, naming the list
+      ansible.builtin.assert:
+        that:
+          - _old_name is defined
+          - "'vector_victorialogs_endpoints' in _old_name"
+          - _no_endpoint is defined
+          - "'vector_victorialogs_endpoints' in _no_endpoint"
+        fail_msg: "old name: {{ _old_name | default('ran') }}; empty: {{ _no_endpoint | default('ran') }}"
 
     - name: Converge
       ansible.builtin.include_role:

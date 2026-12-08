@@ -19,7 +19,9 @@ sinks:
       - {{ f.id }}
 {% endfor %}
     endpoints:
-      - "{{ vector_victorialogs_scheme }}://{{ vector_victorialogs_endpoint }}/insert/elasticsearch/"
+{% for endpoint in vector_victorialogs_endpoints %}
+      - "{{ vector_victorialogs_scheme }}://{{ endpoint }}/insert/elasticsearch/"
+{% endfor %}
     api_version: v8
     compression: gzip
 {% if vector_victorialogs_user %}

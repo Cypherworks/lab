@@ -17,8 +17,8 @@ vector_fetch_on_controller: false
 # The controller's own 0700 directory for that download, never shared /tmp.
 vector_controller_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/lab-vector"
 
-# VictoriaLogs ingestion endpoint (host:port), e.g. 192.0.2.50:9428. Set by the deploy.
-vector_victorialogs_endpoint: ""
+# Each VictoriaLogs replica's ingest host:port, e.g. [192.0.2.50:9428].
+vector_victorialogs_endpoints: []
 # https for a host that reaches it through a TLS proxy, not on its own port.
 vector_victorialogs_scheme: http
 # Who the agent signs in to VictoriaLogs' vmauth as (SOPS). Empty signs in as nobody.

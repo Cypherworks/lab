@@ -1,6 +1,18 @@
 ---
 # Vector log-shipping agent. Installs from a pinned, checksum-verified .deb, grants the
 # vector user journal access, renders one config, and pins the service to it.
+- name: Refuse the endpoint's old name
+  ansible.builtin.assert:
+    that: vector_victorialogs_endpoint is not defined
+    fail_msg: >-
+      vector_victorialogs_endpoint is now vector_victorialogs_endpoints, a list
+      of VictoriaLogs host:port, one per replica. Rename it.
+
+- name: Require somewhere to ship to
+  ansible.builtin.assert:
+    that: vector_victorialogs_endpoints | length > 0
+    fail_msg: vector_victorialogs_endpoints needs at least one VictoriaLogs host:port.
+
 - name: Download the pinned Vector package
   become: true
   ansible.builtin.get_url:
