@@ -32,8 +32,8 @@ packaged default config can't also load). Logs are grouped into VictoriaLogs str
 | `vector_deb_checksums` | (per-arch) | SHA256 of each `.deb`, verified on download. |
 | `vector_fetch_on_controller` | `false` | Download the `.deb` on the controller and copy it over, for a host with no route to GitHub (one behind an allowlisting proxy). Same pin and checksum. |
 | `vector_controller_dir` | `~/.cache/lab-vector` | The controller's own directory for that download, made `0700`. Either way the host checks the package's sha256 again just before installing it. |
-| `vector_victorialogs_endpoint` | `""` | VictoriaLogs `host:port` (e.g. `192.0.2.50:9428`). |
-| `vector_victorialogs_scheme` | `http` | `https` for a host that reaches VictoriaLogs through a TLS proxy. Give a host on an untrusted network a proxy route limited to `/insert/elasticsearch/_bulk`, not the port, so its password crosses that network inside TLS and nothing else on the port is in reach. Set `vector_victorialogs_endpoint` to the proxy's `host:443`. |
+| `vector_victorialogs_endpoints` | `[]` | Required. Each VictoriaLogs replica's `host:port` (e.g. `[192.0.2.50:9428]`), all in one sink. A batch that fails on a replica that is down still lands through another (`tests/signed_ingest.yml`). The role refuses the old single `vector_victorialogs_endpoint`, so a stale inventory fails rather than ships nowhere. |
+| `vector_victorialogs_scheme` | `http` | `https` for a host that reaches VictoriaLogs through a TLS proxy. Give a host on an untrusted network a proxy route limited to `/insert/elasticsearch/_bulk`, not the port, so its password crosses that network inside TLS and nothing else on the port is in reach. Set `vector_victorialogs_endpoints` to the proxy's `host:443`. |
 | `vector_victorialogs_user` | `""` | Who the agent signs in as, with basic auth, to a vmauth in front of VictoriaLogs (the monitoring role's VictoriaLogs writers). Empty sends no credentials. |
 | `vector_victorialogs_password` | `""` | Secret. Its password, required with a user; kept in the `0640` `root:vector` config. A `$` in it reaches vmauth as written. |
 | `vector_stream_fields` | `host,_SYSTEMD_UNIT` | Fields VictoriaLogs groups streams by. |
@@ -46,7 +46,7 @@ packaged default config can't also load). Logs are grouped into VictoriaLogs str
   roles:
     - role: vector
   vars:
-    vector_victorialogs_endpoint: "192.0.2.50:9428"
+    vector_victorialogs_endpoints: ["192.0.2.50:9428", "192.0.2.51:9428"]
     vector_file_sources:
       - { id: nginx, path: "/var/log/nginx/*.log" }
 ```

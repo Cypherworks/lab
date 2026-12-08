@@ -5,8 +5,11 @@
 # does, and one with the wrong password. Each line must land under the host
 # its writer is pinned to, not the one its journal names, and the wrong
 # password must store nothing. The direct agent's password holds a "$", which
-# Vector would otherwise read as an environment variable. Also checks a host
-# with no user renders no auth. journalctl is a stub printing one entry.
+# Vector would otherwise read as an environment variable. The direct agent
+# lists a replica that is down ahead of vmauth: it must try it, and every one
+# of its lines must still land.
+# Also checks a host with no user renders no auth. journalctl is a stub
+# printing a few entries.
 # Needs Docker and internet for images. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/vector/tests/signed_ingest.yml
@@ -20,6 +23,10 @@
     _dir: "{{ playbook_dir }}/.signed_ingest"
     _subnet: 172.30.96.0/24
     _caddy_ip: 172.30.96.10
+    # An address on the test network that nothing answers on.
+    _dead_replica: 172.30.96.99:8427
+    # Each agent's lines, 2s apart, so they go in more than one batch.
+    _lines: 6
     _logs_image: victoriametrics/victoria-logs:v1.51.0
     _vmauth_image: victoriametrics/vmauth:v1.102.1
     _vector_image: timberio/vector:0.56.0-debian
@@ -28,6 +35,8 @@
       vector-signed-direct vector-signed-kiosk vector-signed-wrong
     vector_stream_fields: host,_SYSTEMD_UNIT
     vector_file_sources: []
+    monitoring_peer_addresses: []
+    monitoring_replica_password: ""
     monitoring_vmsingle_readers: []
     monitoring_vmsingle_writers: []
     monitoring_victorialogs_readers: []
@@ -39,21 +48,21 @@
         ip: 172.30.96.30
         vars:
           vector_victorialogs_scheme: http
-          vector_victorialogs_endpoint: vmauth:8427
+          vector_victorialogs_endpoints: ["{{ _dead_replica }}", vmauth:8427]
           vector_victorialogs_user: vector-direct
           vector_victorialogs_password: "direct-$HOME-test-only"
       - name: kiosk
         ip: 172.30.96.40
         vars:
           vector_victorialogs_scheme: https
-          vector_victorialogs_endpoint: logs.vector.test:443
+          vector_victorialogs_endpoints: [logs.vector.test:443]
           vector_victorialogs_user: vector-kiosk
           vector_victorialogs_password: kiosk-test-only
       - name: wrong
         ip: 172.30.96.50
         vars:
           vector_victorialogs_scheme: http
-          vector_victorialogs_endpoint: vmauth:8427
+          vector_victorialogs_endpoints: [vmauth:8427]
           vector_victorialogs_user: vector-direct
           vector_victorialogs_password: not-it
     caddy_domain: vector.test
@@ -69,9 +78,12 @@
     _journalctl: |
       #!/bin/sh
       case "$*" in *--version*) echo "systemd 255 (255.4-1ubuntu8)"; exit 0;; esac
-      id='"__CURSOR":"c1","_BOOT_ID":"b1","_HOSTNAME":"journal-host"'
       entry='"_SYSTEMD_UNIT":"probe.service","MESSAGE":"vector-signed-%s"'
-      echo "{$id,$entry,\"__REALTIME_TIMESTAMP\":\"$(date +%%s)000000\"}"
+      for i in $(seq {{ _lines }}); do
+        id="\"__CURSOR\":\"c$i\",\"_BOOT_ID\":\"b1\",\"_HOSTNAME\":\"journal-host\""
+        echo "{$id,$entry,\"__REALTIME_TIMESTAMP\":\"$(date +%%s)00000$i\"}"
+        sleep 2
+      done
       exec sleep 600
     _stored_query: "vector-signed | stats by (_msg, host, _SYSTEMD_UNIT) count() n"
   tasks:
@@ -111,7 +123,7 @@
         mode: "0644"
       vars:
         vector_victorialogs_scheme: "{{ item.vars.vector_victorialogs_scheme }}"
-        vector_victorialogs_endpoint: "{{ item.vars.vector_victorialogs_endpoint }}"
+        vector_victorialogs_endpoints: "{{ item.vars.vector_victorialogs_endpoints }}"
         vector_victorialogs_user: "{{ item.vars.vector_victorialogs_user }}"
         vector_victorialogs_password: "{{ item.vars.vector_victorialogs_password }}"
       loop: "{{ _agents }}"
@@ -123,7 +135,7 @@
         _unsigned: "{{ lookup('ansible.builtin.template', '../templates/vector.yaml.j2', template_vars=_defaults) | from_yaml }}"
       vars:
         _defaults: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../defaults/main.yml') | from_yaml
-                       | combine({'vector_victorialogs_endpoint': 'logs.example.test:9428', 'vector_arch': 'amd64'}) }}"
+                       | combine({'vector_victorialogs_endpoints': ['logs.example.test:9428'], 'vector_arch': 'amd64'}) }}"
 
     - name: Write each agent's journalctl stub
       ansible.builtin.copy:
@@ -185,8 +197,10 @@
         docker run --rm --network {{ _net }} curlimages/curl:8.11.1 -s
         http://victorialogs:9428/select/logsql/query --data-urlencode "query={{ _stored_query }}"
       register: _stored
-      until: _stored.stdout is search('vector-signed-direct') and _stored.stdout is search('vector-signed-kiosk')
-      retries: 20
+      until: >-
+        _stored.stdout_lines | map('from_json') | selectattr('n', 'eq', _lines | string)
+        | list | length == 2
+      retries: 30
       delay: 3
       changed_when: false
       failed_when: false
@@ -205,6 +219,11 @@
         docker run --rm --network {{ _net }} curlimages/curl:8.11.1 -s
         http://victorialogs:9428/select/logsql/query --data-urlencode "query={{ _stored_query }}"
       register: _stored_last
+      changed_when: false
+
+    - name: Read whether the direct agent tried the replica that is down
+      ansible.builtin.command: docker logs vector-signed-direct
+      register: _direct_log
       changed_when: false
 
     - name: Keep the agents' logs for a failure message
@@ -232,6 +251,8 @@
         that:
           - "_by_msg == {'vector-signed-direct': 'direct-host', 'vector-signed-kiosk': 'kiosk-host'}"
           - _rows | map(attribute='_SYSTEMD_UNIT') | unique | list == ['probe.service']
+          - _rows | map(attribute='n') | unique | list == [_lines | string]
+          - (_direct_log.stdout ~ _direct_log.stderr) is search('No route to host')
           - (_wrong_log.stdout ~ _wrong_log.stderr) is search('http_response_401')
           - _unsigned.sinks.victorialogs.auth is not defined
         fail_msg: "{{ _stored_last.stdout }} {{ _agent_logs.stdout[-2500:] }}"
