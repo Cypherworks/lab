@@ -35,8 +35,9 @@ route:
     - matchers: ['alertname="Watchdog"']
       receiver: heartbeat
       group_wait: 0s
-      group_interval: 1m
-      repeat_interval: 30s
+      # Checked every 30s, sent once 50s have passed: a ping a minute, as healthchecks.io expects.
+      group_interval: 30s
+      repeat_interval: 50s
 {% endif %}
     # The wall shows these; nobody is told.
     - matchers: ['triage="wall"']
