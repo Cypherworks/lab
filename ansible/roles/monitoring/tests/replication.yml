@@ -5,10 +5,11 @@
 # VictoriaLogs and vlagent. Checks each replica's scrape lands in both stores
 # over the peers' TLS listener, which refuses plain HTTP, a push to one
 # replica's vmauth lands in both under its pinned labels, a push made while
-# the other store is down reaches it once it is back, and a syslog line sent
-# to one replica's vlagent lands in both VictoriaLogs, while the replica user
-# can't read VictoriaLogs. Needs Docker, and internet for the images. From
-# ansible/:
+# the other store is down reaches it once it is back, a syslog line sent to
+# one replica's vlagent and a bulk-ingested line sent to one replica's vmauth
+# land in both VictoriaLogs, the latter under its writer's pinned host, while
+# the replica user can't read VictoriaLogs. Needs Docker, and internet for the
+# images. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/replication.yml
 - name: Verify the metrics replicate between replicas
@@ -34,6 +35,8 @@
       monitoring_victorialogs_syslog_port: 514
       monitoring_vmsingle_writers:
         - {name: headscale, password: writer-test-only, job: headscale, instance: headscale-1}
+      monitoring_victorialogs_writers:
+        - {name: vector, password: vector-test-only, host: host-1}
     _vars:
       a: >-
         {{ _common | combine({'monitoring_peer_addresses': ['b-vmauth'],
@@ -51,8 +54,8 @@
       spec = json.loads(sys.argv[1])
       # Only this probe skips verifying; vmagent and vlagent check the cert.
       unverified = ssl._create_unverified_context()
-      def ask(url, cred="", body=None):
-          request = urllib.request.Request(url, data=body.encode() if body else None)
+      def ask(url, cred="", body=None, headers=None):
+          request = urllib.request.Request(url, data=body.encode() if body else None, headers=headers or {})
           if cred:
               token = base64.b64encode(cred.encode()).decode()
               request.add_header("Authorization", "Basic " + token)
@@ -72,6 +75,10 @@
           body = ask("http://" + store + ":9428/select/logsql/query?"
                      + urllib.parse.urlencode({"query": query}))[1]
           return [json.loads(line)["_msg"] for line in body.splitlines() if line.startswith("{")]
+      def records(store, query):
+          body = ask("http://" + store + ":9428/select/logsql/query?"
+                     + urllib.parse.urlencode({"query": query}))[1]
+          return [json.loads(line) for line in body.splitlines() if line.startswith("{")]
       def wait(find, store, match):
           for _ in range(90):
               found = find(store, match)
@@ -81,7 +88,8 @@
           return []
       seen = {}
       for name, push in spec.get("pushes", {}).items():
-          seen["push_" + name] = ask(push["url"], spec["writer"], push["body"])[0]
+          seen["push_" + name] = ask(push["url"], push.get("cred", spec["writer"]), push["body"],
+                                     push.get("headers"))[0]
       for name, check in spec.get("asks", {}).items():
           seen[name] = ask(check["url"], check["cred"])[0]
       for target, line in spec.get("syslog", {}).items():
@@ -90,6 +98,8 @@
           seen[name] = wait(series, look["store"], look["match"])
       for name, look in spec.get("logs", {}).items():
           seen[name] = wait(lines, look["store"], look["query"])
+      for name, look in spec.get("records", {}).items():
+          seen[name] = wait(records, look["store"], look["query"])
       print(json.dumps(seen))
     _probe_run: >-
       docker run --rm --network {{ _shared }} python:3.13-alpine python3 -c
@@ -203,6 +213,17 @@
           pushes:
             both: {url: "http://a-vmauth:8427/api/v1/import/prometheus", body: "pushed_probe 1"}
             plain: {url: "http://b-vmauth:8443/api/v1/import/prometheus", body: "plain_probe 1"}
+            # As Vector sends it, naming a host the pin must override.
+            bulk:
+              url: >-
+                http://a-vmauth:8427/insert/elasticsearch/_bulk?_msg_field=message&_time_field=timestamp&_stream_fields=host
+              cred: "vector:vector-test-only"
+              headers: {Content-Type: application/x-ndjson}
+              body: >-
+                {"create":{}}
+
+                {{ {'message': 'bulk-probe sent to a', 'host': 'spoof',
+                    'timestamp': now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')} | to_json }}
           asks:
             replica_reads_logs:
               url: "https://b-vmauth:8443/select/logsql/query?query=*"
@@ -231,6 +252,9 @@
           logs:
             syslog_in_a: {store: a-victorialogs, query: "app_name:replica-probe"}
             syslog_in_b: {store: b-victorialogs, query: "app_name:replica-probe"}
+          records:
+            bulk_in_a: {store: a-victorialogs, query: 'bulk-probe | fields _msg, host'}
+            bulk_in_b: {store: b-victorialogs, query: 'bulk-probe | fields _msg, host'}
       register: _probe_up
       changed_when: false
 
@@ -305,7 +329,17 @@
         _lone: >-
           {{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2',
              template_vars=_vars.a | combine({'monitoring_peer_addresses': [],
-             'monitoring_vmsingle_writers': []})) | from_yaml }}
+             'monitoring_vmsingle_writers': [], 'monitoring_victorialogs_writers': []}))
+             | from_yaml }}
+        _no_syslog: >-
+          {{ (lookup('ansible.builtin.template', '../templates/compose.yaml.j2',
+             template_vars=_vars.a | combine({'monitoring_victorialogs_syslog_port': none}))
+             | from_yaml).services.vlagent }}
+        _lone_ingest: >-
+          {{ (lookup('ansible.builtin.template', '../templates/vmauth.yml.j2',
+             template_vars=_vars.a | combine({'monitoring_peer_addresses': []}))
+             | from_yaml).users | selectattr('username', 'eq', 'vector') | map(attribute='url_map')
+             | flatten | map(attribute='url_prefix') | list }}
       ansible.builtin.assert:
         that:
           - _up.a_in_b | length == 1
@@ -315,6 +349,13 @@
           - _up.vlagent_writes | length == 1
           - _up.syslog_in_a == ['sent to a']
           - _up.syslog_in_b == ['sent to a']
+          - _up.push_bulk == 200
+          - "_up.bulk_in_a == [{'_msg': 'bulk-probe sent to a', 'host': 'host-1'}]"
+          - "_up.bulk_in_b == [{'_msg': 'bulk-probe sent to a', 'host': 'host-1'}]"
+          # Peers need vlagent for the writers even with no syslog to take.
+          - "'ports' not in _no_syslog"
+          - _no_syslog.command | select('match', '--syslog') | list | length == 0
+          - "_lone_ingest == ['http://victorialogs:9428/?extra_fields=host%3Dhost-1']"
           - _up.replica_reads_logs == 400
           - _up.vlagent_metrics == 401
           - _up.vlagent_metrics_key == 200
@@ -336,7 +377,7 @@
              == ['--remoteWrite.tlsServerName=', '--remoteWrite.tlsServerName=replica.test']"
           - "_a.vmagent.command | select('match', '--remoteWrite.tlsCAFile=') | list
              == ['--remoteWrite.tlsCAFile=', '--remoteWrite.tlsCAFile=/etc/vmagent/ca.pem']"
-          - "_a.vmauth.ports == ['8428:8427', '8443:8443']"
+          - "_a.vmauth.ports == ['8428:8427', '9428:8427', '8443:8443']"
           - "'vmauth' not in _lone.services"
           # Each replica's own series, kept apart once replicated and deduped.
           - "_scrape_a | map(attribute='static_configs') | flatten | map(attribute='labels.instance') | list

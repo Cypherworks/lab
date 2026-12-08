@@ -278,19 +278,22 @@ services:
     volumes:
       - victorialogsdata:/victoria-logs-data
       - {{ monitoring_config_dir }}/victorialogs-admin-key:/etc/victorialogs/admin-key:ro
-{% if monitoring_victorialogs_syslog_port %}
+{% if monitoring_victorialogs_syslog_port or monitoring_peer_addresses %}
 
-  # Devices that only speak syslog, such as the firewall. vlagent writes
-  # their lines to this VictoriaLogs and each peer's.
+  # Devices that only speak syslog, such as the firewall, and with peers the
+  # writers' bulk ingest through vmauth. vlagent writes their lines to this
+  # VictoriaLogs and each peer's.
   vlagent:
     image: {{ monitoring_vlagent_image }}
     restart: unless-stopped
     command:
       - "--httpListenAddr=:9429"
+{% if monitoring_victorialogs_syslog_port %}
       # RFC3164 stamps carry no zone or year, so lines are stamped on receipt.
       - "--syslog.listenAddr.udp=:514"
       - "--syslog.useLocalTimestamp.udp=true"
       - "--syslog.useRemoteIP.udp=true"
+{% endif %}
       # A store that is down gets what it missed from here once it is back.
       - "--remoteWrite.tmpDataPath=/vlagent-data"
 {{ peer_writes('vlagent', 'http://victorialogs:9428/insert/native', '/insert/native', '/etc/vlagent') }}
@@ -304,8 +307,10 @@ services:
       - {{ monitoring_config_dir }}/replica-password:/etc/vlagent/replica-password:ro
       - {{ monitoring_replica_ca_file }}:/etc/vlagent/ca.pem:ro
 {% endif %}
+{% if monitoring_victorialogs_syslog_port %}
     ports:
       - "{{ monitoring_victorialogs_syslog_port }}:514/udp"
+{% endif %}
     depends_on:
       - victorialogs
 {% endif %}
@@ -315,7 +320,7 @@ volumes:
   vmagentdata:
   amdata:
   victorialogsdata:
-{% if monitoring_victorialogs_syslog_port %}
+{% if monitoring_victorialogs_syslog_port or monitoring_peer_addresses %}
   vlagentdata:
 {% endif %}
 {% if monitoring_hass_token or monitoring_incus_metrics_targets or monitoring_unpoller_url %}
