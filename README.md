@@ -92,7 +92,6 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`vaultwarden`](ansible/roles/vaultwarden) | Vaultwarden password manager. |
 | [`speedtest`](ansible/roles/speedtest) | Speedtest Tracker with a Prometheus endpoint. |
 | [`searxng`](ansible/roles/searxng) | Private SearXNG metasearch, stateless, so two hosts behind one proxy make a pair. |
-| [`changedetection`](ansible/roles/changedetection) | changedetection.io web page change watcher, plain HTTP fetching only, behind a proxy's sign-in. |
 | [`go2rtc`](ansible/roles/go2rtc) | go2rtc camera restream to browsers over MSE, with an optional H.264 transcode, frame rate limit and video filter per stream. |
 | [`kiosk`](ansible/roles/kiosk) | Turn a headless Ubuntu host into a wall-mounted fullscreen Chromium kiosk (X11), managed as a systemd service. |
 | [`wol`](ansible/roles/wol) | Wake-on-LAN web app for powering on burst hosts, behind the ingress. |
