@@ -1,0 +1,86 @@
+---
+# Renders the forward-auth blueprint and checks that an app marked
+# state: absent has its app, provider and group deleted and leaves the
+# embedded outpost, while the others stay as they were; also that any other
+# state is refused. authentik itself isn't run here. From ansible/:
+#
+#   ansible-playbook -i localhost, \
+#     roles/authentik_app/tests/forward_auth_blueprint.yml
+- name: Verify the forward-auth blueprint
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _template: ../templates/blueprints/forward_auth.yaml.j2
+    _kept: {slug: kept, name: "Kept", external_host: "https://kept.example.test", group: kept-users}
+    _gone: {slug: gone, name: "Gone", external_host: "https://gone.example.test", group: gone-users, state: absent}
+    _rendered: >-
+      {{ lookup('ansible.builtin.template', _template,
+                template_vars={'authentik_forward_auth_apps': [_kept, _gone]}) }}
+    _all_gone: >-
+      {{ lookup('ansible.builtin.template', _template,
+                template_vars={'authentik_forward_auth_apps': [_gone]}) }}
+  tasks:
+    - name: Assert a kept app is still granted to its group and on the outpost
+      ansible.builtin.assert:
+        that:
+          - "'id: app-fa-kept' in _rendered"
+          - "'external_host: \"https://kept.example.test\"' in _rendered"
+          - "'group: !KeyOf group-fa-kept' in _rendered"
+          - "'- !KeyOf provider-fa-kept' in _rendered"
+        fail_msg: "{{ _rendered }}"
+
+    - name: Assert an absent app has its app, provider and group deleted
+      vars:
+        _absent: |-
+          {% raw %}  - model: authentik_core.application
+              state: absent
+              identifiers:
+                slug: gone
+
+            - model: authentik_providers_proxy.proxyprovider
+              state: absent
+              identifiers:
+                name: "Gone"
+
+            - model: authentik_core.group
+              state: absent
+              identifiers:
+                name: gone-users{% endraw %}
+      ansible.builtin.assert:
+        that:
+          - _absent in _rendered
+          - "'fa-gone' not in _rendered"
+          - "'gone.example.test' not in _rendered"
+        fail_msg: "{{ _rendered }}"
+
+    - name: Assert the outpost is left alone when every app is absent
+      ansible.builtin.assert:
+        that:
+          - "'authentik_outposts.outpost' not in _all_gone"
+          - "'slug: gone' in _all_gone"
+        fail_msg: "{{ _all_gone }}"
+
+    - name: Accept apps with no state, present or absent
+      ansible.builtin.include_tasks: ../tasks/forward_auth_apps.yml
+      vars:
+        authentik_forward_auth_apps: ["{{ _kept }}", "{{ _gone }}", "{{ _kept | combine({'state': 'present'}) }}"]
+
+    - name: Refuse any other state
+      block:
+        - name: Validate an app with a misspelt state
+          ansible.builtin.include_tasks: ../tasks/forward_auth_apps.yml
+          vars:
+            authentik_forward_auth_apps: ["{{ _gone | combine({'state': 'abesnt'}) }}"]
+
+        - name: Fail, as the misspelt state was accepted
+          ansible.builtin.fail:
+            msg: state abesnt was accepted
+      rescue:
+        - name: Assert the refusal names the field
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Require a known state on each forward-auth app'
+              - "'state' in ansible_failed_result.msg"
+            fail_msg: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }}"

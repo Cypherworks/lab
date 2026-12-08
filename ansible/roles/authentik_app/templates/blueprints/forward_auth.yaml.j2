@@ -3,11 +3,32 @@
 # authentik_forward_auth_apps: a per-app group (default-deny), a forward_single proxy
 # provider, an application, and a policy binding. All providers attach to the embedded
 # outpost, which serves /outpost.goauthentik.io/auth/caddy on the server's own :9000.
+# An app with state: absent has its application, provider and group deleted;
+# deleting the application and the group deletes the binding between them.
+{% set _absent = authentik_forward_auth_apps | selectattr('state', 'defined') | selectattr('state', 'equalto', 'absent') | list %}
+{% set _present = authentik_forward_auth_apps | reject('in', _absent) | list %}
 version: 1
 metadata:
   name: lab - forward auth
 entries:
-{% for app in authentik_forward_auth_apps %}
+{% for app in _absent %}
+  - model: authentik_core.application
+    state: absent
+    identifiers:
+      slug: {{ app.slug }}
+
+  - model: authentik_providers_proxy.proxyprovider
+    state: absent
+    identifiers:
+      name: "{{ app.name }}"
+
+  - model: authentik_core.group
+    state: absent
+    identifiers:
+      name: {{ app.group }}
+
+{% endfor %}
+{% for app in _present %}
   - model: authentik_core.group
     id: group-fa-{{ app.slug }}
     identifiers:
@@ -44,7 +65,7 @@ entries:
     attrs:
       enabled: true
 {% endfor %}
-{% if authentik_forward_auth_apps %}
+{% if _present %}
 
   # Attach every forward-auth provider to the embedded outpost. Only `providers` is
   # set, so the outpost's managed config is left intact.
@@ -53,7 +74,7 @@ entries:
       name: authentik Embedded Outpost
     attrs:
       providers:
-{% for app in authentik_forward_auth_apps %}
+{% for app in _present %}
         - !KeyOf provider-fa-{{ app.slug }}
 {% endfor %}
 {% endif %}
