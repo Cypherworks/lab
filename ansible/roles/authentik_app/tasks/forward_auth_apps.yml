@@ -1,0 +1,10 @@
+---
+# A misspelt state would leave an app live that was meant to be deleted.
+- name: Require a known state on each forward-auth app
+  ansible.builtin.assert:
+    that:
+      - authentik_forward_auth_apps | map(attribute='state', default='present') | reject('in', ['present', 'absent']) | list | length == 0
+    fail_msg: >-
+      Each authentik_forward_auth_apps entry's state must be present or absent,
+      got {{ authentik_forward_auth_apps | map(attribute='state', default='present') | unique | list }}
+    quiet: true

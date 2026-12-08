@@ -54,6 +54,9 @@
 
 # authentik runs blueprint discovery at worker startup, not via a live file-watch,
 # so a re-rendered blueprint is only picked up on restart — hence the notify.
+- name: Check the forward-auth apps
+  ansible.builtin.include_tasks: forward_auth_apps.yml
+
 # Add an integration by dropping templates/blueprints/<name>.yaml.j2 and adding
 # <name> to this loop.
 - name: Render the authentik blueprints
