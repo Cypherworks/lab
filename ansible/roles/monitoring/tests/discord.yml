@@ -2,7 +2,8 @@
 # Runs real Alertmanager on the role's rendered config, with a stub standing in
 # for Discord and healthchecks.io, and answering as ntfy to catch any post
 # there. Sends alerts stuffed with URLs, FQDNs and IP addresses, and checks
-# what would leave the lab. Needs Docker, and internet to pull the images once.
+# what would leave the lab: names, but no address, credential, path or query.
+# Needs Docker, and internet to pull the images once.
 # From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/discord.yml
@@ -34,6 +35,17 @@
         annotations:
           summary: "Target down: blackbox-https / https://grafana.example.co.uk"
           description: "No metrics from 198.51.100.7:9100 or app-1.lab.example.co.uk."
+      - labels: {alertname: HostileText, instance: "https://user:pass@grafana.example.co.uk/x", severity: critical}
+        annotations:
+          # checkov:skip=CKV_SECRET_4: test-only, must not reach Discord
+          summary: "Creds https://user:pass@grafana.example.co.uk/x, schemeless ://admin:pw@h, near xhttps://u:p@h at 08:42:00"
+          description: >-
+            Upper HTTPS://CAPS.example.co.uk/secret?token=abc,
+            addr http://10.1.2.3:8080/p, v6 2001:db8::7 and http://[2001:db8::8]/, query
+            https://www.example.co.uk?key=s3cret, underscore https://a_b.example.co.uk/u,
+            escaped https://%61dmin@x.example.co.uk/, empty https:///etc,
+            glued node_10.9.8.7 and 10.9.8.6_9100, integer http://167772161/ and hex http://0x0a090805/,
+            mapped 2001:db8:1:2:3:4:10.5.6.7, from 198.51.100.7:9100 on app-1.lab.example.co.uk.
       - labels: {alertname: TargetDown, instance: "node-tc2", severity: critical}
         annotations:
           summary: "Target down: node / node-tc2"
@@ -164,6 +176,12 @@
       changed_when: false
       failed_when: false
 
+    - name: Read Alertmanager's whole log for its warnings
+      ansible.builtin.command: docker logs {{ _am }}
+      register: _am_log
+      changed_when: false
+      failed_when: false
+
     - name: Keep the logs for a failure
       ansible.builtin.command: docker logs --tail 15 {{ _am }}
       register: _am_logs
@@ -194,20 +212,28 @@
         _heartbeats: "{{ _sent | selectattr('path', 'equalto', '/heartbeat') | list }}"
         _elsewhere: "{{ _sent | map(attribute='path') | reject('in', ['/discord-critical', '/discord-warning', '/heartbeat']) | list }}"
         _discord: "{{ _critical }} {{ _warning }}"
+        # checkov:skip=CKV_SECRET_4: test-only, must not reach Discord
+        _leaks: ["user:pass", "pass@", "secret?", "token=", "10.1.2", "2001:db8", s3cret, "admin:pw", a_b, "%61", "///etc", "u:p@", "10.9.8", "167772161", "0x0a", "10.5.6"]
       ansible.builtin.assert:
         that:
           - _vmalert.rc == 0
           - _am_uid.stdout == monitoring_alertmanager_uid | string
-          - "'Target down: blackbox-https / grafana' in _critical"
+          - "'Target down: blackbox-https / grafana.example.co.uk' in _critical"
           - "'Target down: node / node-tc2' in _critical"
-          - _critical_posts | length == 1
+          - _critical_posts | length == 2
           - "'Disk filling on pg-1' in _warning"
           - "'Disk filling on pg-2' in _warning"
           - _warning_posts | length == 2
           - "'Disk filling' not in _critical"
-          - "'example.co.uk' not in _discord"
+          - "'CAPS.example.co.uk' in _critical"
+          - "'www.example.co.uk' in _critical"
+          - "'[link]' in _critical and '[address]' in _critical"
+          - "'08:42:00' in _critical"
+          - "'app-1.lab.example.co.uk' in _critical"
+          - _leaks | select('in', _discord) | list == []
           - "'198.51' not in _discord"
           - "'Heartbeat' not in _discord"
           - _heartbeats | length >= 3
           - _elsewhere | length == 0
+          - "'repeat_interval is less than group_interval' not in _am_log.stdout ~ _am_log.stderr"
         fail_msg: "{{ _hits.stdout }} {{ _am_logs.stderr }} {{ _vmalert.stderr }}"
