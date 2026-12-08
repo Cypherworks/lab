@@ -1,6 +1,15 @@
 ---
 # A timer pushes the tailnet's state, as Headscale sees it, to VictoriaMetrics.
 # Without a push URL, the collector is removed.
+# Read as a list, the old setting would be ignored and remove the collector.
+- name: Refuse the old single push URL
+  ansible.builtin.assert:
+    that:
+      - headscale_metrics_push_url is not defined
+    fail_msg: >-
+      headscale_metrics_push_url is now headscale_metrics_push_urls, a list
+      of URLs tried in turn until one takes the push. Rename it.
+
 - name: Require both push credentials or neither
   ansible.builtin.assert:
     that:
@@ -10,7 +19,7 @@
       together, or leave both empty.
 
 - name: Install the tailnet collector
-  when: headscale_metrics_push_url | length > 0
+  when: headscale_metrics_push_urls | length > 0
   become: true
   block:
     # Readable by the collector's group only, never on its command line.
@@ -56,7 +65,7 @@
         daemon_reload: "{{ _headscale_metrics_units is changed }}"
 
 - name: Remove the tailnet collector
-  when: headscale_metrics_push_url | length == 0
+  when: headscale_metrics_push_urls | length == 0
   become: true
   block:
     - name: Read whether the timer is installed

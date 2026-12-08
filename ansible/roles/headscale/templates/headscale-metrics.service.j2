@@ -5,7 +5,7 @@ After=headscale.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I /usr/local/sbin/headscale-metrics --url {{ headscale_metrics_push_url }} --label job=headscale --label instance={{ inventory_hostname }}{% if headscale_metrics_push_user %} --user {{ headscale_metrics_push_user }} --password-file /etc/headscale/metrics-push-password{% endif %}
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/headscale-metrics {% for url in headscale_metrics_push_urls %}--url {{ url }} {% endfor %}--label job=headscale --label instance={{ inventory_hostname }}{% if headscale_metrics_push_user %} --user {{ headscale_metrics_push_user }} --password-file /etc/headscale/metrics-push-password{% endif %}
 
 User=headscale
 Group=headscale
@@ -24,4 +24,4 @@ RestrictRealtime=true
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 IPAddressDeny=any
-IPAddressAllow={{ headscale_metrics_push_url | urlsplit('hostname') }}
+IPAddressAllow={{ headscale_metrics_push_urls | map('urlsplit', 'hostname') | unique | join(' ') }}
