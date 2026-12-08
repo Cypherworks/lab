@@ -2,11 +2,13 @@
 # Exercises the tailnet collector end to end on a host booted like the EC2:
 # systemd runs in a privileged Ubuntu 24.04 container with the pinned
 # Headscale package, three Tailscale nodes join it, and a real vmsingle takes
-# the push through vmauth, signed in. Checks what each node, route and key
-# reports, that no key secret reaches VictoriaMetrics, that the password file
-# is kept from other users, that a second converge changes nothing, that a
-# failed read or a wrong password pushes nothing, that a user with no password
-# fails the run, and that turning it off removes it. Needs
+# the push through vmauth, signed in, after a refused URL listed first. Checks
+# what each node, route and key reports, that no key secret reaches
+# VictoriaMetrics, that the password file is kept from other users, that the
+# unit may reach every listed host, that a second converge changes nothing,
+# that a failed read or a wrong password pushes nothing, that a user with no
+# password or the old single-URL setting fails the run, and that turning it
+# off removes it. Needs
 # Docker, community.docker, and internet for the images, the package and apt.
 # From ansible/:
 #
@@ -26,6 +28,8 @@
     # victoriametrics/vmauth:v1.102.1, as monitoring runs.
     _vmauth: victoriametrics/vmauth@sha256:c21c510c4910ebd23c912ceefe1bcd76b59f2ea180aede3b4553b9997b2dd1ec
     _push: http://172.30.99.31:8427/api/v1/import/prometheus
+    # The store's host with nothing on the port, as a replica that is down.
+    _refused: http://172.30.99.30:9/api/v1/import/prometheus
     _vmauth_config: |
       users:
         - username: headscale
@@ -84,22 +88,25 @@
       loop:
         - name: "on"
           settings:
-            headscale_metrics_push_url: "{{ _push }}"
+            headscale_metrics_push_urls: ["{{ _refused }}", "{{ _push }}"]
             headscale_metrics_push_user: headscale
             headscale_metrics_push_password: writer-test-only
         - name: wrong
           settings:
-            headscale_metrics_push_url: "{{ _push }}"
+            headscale_metrics_push_urls: ["{{ _refused }}", "{{ _push }}"]
             headscale_metrics_push_user: headscale
             headscale_metrics_push_password: not-it
         - name: no-password
           settings:
-            headscale_metrics_push_url: "{{ _push }}"
+            headscale_metrics_push_urls: ["{{ _push }}"]
             headscale_metrics_push_user: headscale
             headscale_metrics_push_password: ""
+        - name: old-name
+          settings:
+            headscale_metrics_push_url: "{{ _push }}"
         - name: "off"
           settings:
-            headscale_metrics_push_url: ""
+            headscale_metrics_push_urls: []
       loop_control:
         label: "{{ item.name }}"
 
@@ -313,6 +320,11 @@
             path: /etc/headscale/metrics-push-password
           register: _password_file
 
+        - name: Read which addresses the collector may reach
+          ansible.builtin.systemd_service:
+            name: headscale-metrics.service
+          register: _collector
+
         - name: Push once
           ansible.builtin.command: "{{ _collect }}"
           changed_when: true
@@ -325,6 +337,11 @@
           until: "'headscale_metrics_collected_timestamp_seconds' in _pushed.content"
           retries: 15
           delay: 2
+
+        - name: Read what the push said of the refused URL
+          ansible.builtin.command: journalctl -u headscale-metrics.service -n 20 --no-pager
+          register: _pushed_log
+          changed_when: false
 
         - name: Assert each node, route and key, and that no key secret was pushed
           vars:
@@ -346,6 +363,9 @@
               - _password_file.stat.pw_name == 'root'
               - _password_file.stat.gr_name == 'headscale'
               - _password_file.stat.mode == '0640'
+              - "'172.30.99.30' in _collector.status.IPAddressAllow"
+              - "'172.30.99.31' in _collector.status.IPAddressAllow"
+              - "'http://172.30.99.30:9/api/v1/import/prometheus: ' in _pushed_log.stdout"
               - _series | map(attribute='metric.job') | unique | list == ['headscale']
               - _series | map(attribute='metric.instance') | unique | list == [inventory_hostname]
               - _value['headscale_node_online|headscale-metrics-router||'] == 1
@@ -360,7 +380,7 @@
               - _secrets | length == 4
               - _secrets | select('in', _pushed.content) | list | length == 0
             fail_msg: >-
-              {{ _value }}
+              {{ _value }} {{ _collector.status.IPAddressAllow }} {{ _pushed_log.stdout[-600:] }}
               {{ _again.stdout | regex_findall('TASK \[[^\]]*\]|changed: .*') | join(' ') }}
 
         - name: Stop the timer, so only the next run can push
@@ -433,14 +453,28 @@
           changed_when: false
           failed_when: false
 
-        - name: Assert a wrong password pushes nothing, and a missing one fails the run
+        - name: Converge with the old single-URL setting
+          ansible.builtin.command: "{{ _converge }}/old-name.json"
+          delegate_to: localhost
+          connection: local
+          vars: *control_host
+          environment: *roles
+          register: _old_name
+          changed_when: false
+          failed_when: false
+
+        - name: Assert a wrong password pushes nothing, and a missing one or the old setting fails the run
           ansible.builtin.assert:
             that:
               - _refused.rc != 0
               - "'HTTP Error 401' in _refused_log.stdout"
               - _no_password.rc != 0
               - "'headscale_metrics_push_password' in _no_password.stdout"
-            fail_msg: "{{ _refused.rc }} {{ _refused_log.stdout }} {{ _no_password.stdout[-600:] }}"
+              - _old_name.rc != 0
+              - "'headscale_metrics_push_urls' in _old_name.stdout"
+            fail_msg: >-
+              {{ _refused.rc }} {{ _refused_log.stdout }} {{ _no_password.stdout[-600:] }}
+              {{ _old_name.stdout[-600:] }}
 
         - name: Converge with the collector off
           ansible.builtin.command: "{{ _converge }}/off.json"

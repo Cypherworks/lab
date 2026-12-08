@@ -16,12 +16,14 @@ as JSON and POSTs Prometheus text to URL, vmsingle's
 
 The CLI's JSON carries each key's secret; only the count leaves this process.
 The whole push is built before it is sent, so a failed read pushes nothing,
-and the script exits 1.
+and the script exits 1. Given more than one URL, it tries each in turn until
+one takes the push, logging each that refused it, and exits 1 if none did.
 
 With --user and --password-file it signs in with basic auth, as a writer
 vmauth lets import.
 
   headscale-metrics --url http://192.0.2.10:8428/api/v1/import/prometheus \\
+    --url http://192.0.2.11:8428/api/v1/import/prometheus \\
     --label job=headscale --label instance=headscale \\
     --user headscale --password-file /etc/headscale/metrics-push-password
 """
@@ -83,12 +85,13 @@ def push(url, extra, body, user=None, password=None):
         request.add_header("Authorization", f"Basic {token}")
     with urllib.request.urlopen(request, timeout=10) as reply:
         if reply.status // 100 != 2:
-            raise RuntimeError(f"{url}: HTTP {reply.status}")
+            raise RuntimeError(f"HTTP {reply.status}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--url", required=True, help="vmsingle's /api/v1/import/prometheus")
+    parser.add_argument("--url", action="append", required=True,
+                        help="vmsingle's /api/v1/import/prometheus; repeat it to try each in turn")
     parser.add_argument("--label", action="append", default=[], help="NAME=VALUE added to every series")
     parser.add_argument("--user", help="sign in as this vmsingle writer, with --password-file")
     parser.add_argument("--password-file", help="file holding that writer's password")
@@ -100,11 +103,17 @@ def main():
         if args.password_file:
             with open(args.password_file) as fh:
                 password = fh.read().rstrip("\r\n")
-        push(args.url, args.label, snapshot(time.time()), args.user, password)
+        body = snapshot(time.time())
     except Exception as err:
         print(f"headscale-metrics: {err}", file=sys.stderr)
         return 1
-    return 0
+    for url in args.url:
+        try:
+            push(url, args.label, body, args.user, password)
+            return 0
+        except Exception as err:
+            print(f"headscale-metrics: {url}: {err}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
