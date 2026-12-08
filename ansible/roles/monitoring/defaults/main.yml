@@ -167,12 +167,10 @@ monitoring_alertmanager_uid: 65534
 monitoring_alertmanager_api_users: []
 monitoring_alertmanager_vmalert_password: ""
 monitoring_alertmanager_vmsingle_password: ""
-# Incident tracker intake URLs; set, every alert but Watchdog goes to each.
+# Tracker intake URLs; set, each alert goes to each but Watchdog and triage notify/wall ones.
 monitoring_alertmanager_intake_urls: []
 # The intake's bearer token, from SOPS.
 monitoring_alertmanager_intake_token: ""
-# Warnings that still go to Discord; empty sends every warning there.
-monitoring_alertmanager_warning_alertnames: []
 # Receivers' secrets, written to files by name. Empty leaves one out.
 monitoring_alert_secret_files: >-
   {{ [

@@ -1,14 +1,15 @@
 ---
 # Refuses intake URLs with no token. Then runs real Alertmanager on the role's
-# rendered config with the incident tracker's intake on and only
-# AlertDeliveryFailing kept as a Discord warning, and a stub standing in for
-# the tracker, Discord and healthchecks.io. Every alert but the heartbeat
-# reaches the tracker with its bearer token, criticals still reach Discord, a
-# warning off the list doesn't, and the heartbeat still pings. Needs Docker,
-# and internet to pull the images once. From ansible/:
+# rendered config with the incident tracker's intake on, and a stub standing
+# in for the tracker, Discord and healthchecks.io. Every alert with no triage
+# label reaches the tracker with its bearer token and no warning of them
+# reaches Discord; triage=notify skips the tracker and goes to Discord;
+# triage=wall goes nowhere, critical or not; criticals still reach Discord,
+# and the heartbeat still pings. Needs Docker, and internet to pull the
+# images once. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/triage_intake.yml
-- name: Verify alerts reach the tracker and only listed warnings reach Discord
+- name: Verify the triage label picks who hears about each alert
   hosts: localhost
   connection: local
   gather_facts: false
@@ -41,6 +42,14 @@
            "annotations": {"summary": "Disk filling on pg-1 (/var)"}},
           {"labels": {"alertname": "AlertDeliveryFailing", "severity": "warning"},
            "annotations": {"summary": "Alerts failing to reach discord"}},
+          {"labels": {"alertname": "NASFanFailed", "severity": "critical", "triage": "notify"},
+           "annotations": {"summary": "NAS fan failed"}},
+          {"labels": {"alertname": "TailnetStaleNode", "severity": "warning", "triage": "notify"},
+           "annotations": {"summary": "Tailnet node stale"}},
+          {"labels": {"alertname": "CableLineFaults", "severity": "critical", "triage": "wall"},
+           "annotations": {"summary": "Cable line faults"}},
+          {"labels": {"alertname": "NASFilling", "severity": "warning", "triage": "wall"},
+           "annotations": {"summary": "NAS filling"}},
           {"labels": {"alertname": "Watchdog", "severity": "none"},
            "annotations": {"summary": "The alerting pipeline is alive"}},
       ]
@@ -82,14 +91,13 @@
       ansible.builtin.include_vars:
         file: ../defaults/main.yml
 
-    - name: Turn on Discord, the heartbeat and the intake, keeping one warning
+    - name: Turn on Discord, the heartbeat and the intake
       ansible.builtin.set_fact:
         monitoring_discord_critical_webhook_url: http://stub/discord-critical
         monitoring_discord_warning_webhook_url: http://stub/discord-warning
         monitoring_healthchecks_ping_url: http://stub/healthchecks
         monitoring_alertmanager_intake_urls: [http://stub/api/intake/alertmanager]
         monitoring_alertmanager_intake_token: intake-test-only
-        monitoring_alertmanager_warning_alertnames: [AlertDeliveryFailing]
 
     - name: Create the working directories
       ansible.builtin.file:
@@ -137,7 +145,7 @@
         --config.file=/etc/alertmanager/alertmanager.yml
       changed_when: true
 
-    - name: Send a critical, two warnings and the heartbeat
+    - name: Send alerts of each triage class and the heartbeat
       ansible.builtin.command:
         argv: [docker, run, --rm, --network, "{{ _net }}", python:3.13-alpine, python3, -c, "{{ _sender }}"]
       changed_when: true
@@ -184,7 +192,11 @@
           - _intake_names == ['AlertDeliveryFailing', 'DiskFilling', 'TargetDown']
           - _intake | map(attribute='auth') | unique == ['Bearer intake-test-only']
           - "'Target down: node / app-1' in _critical"
-          - "'Alerts failing to reach discord' in _warning"
+          - "'NAS fan failed' in _critical"
+          - "'Cable line faults' not in _critical"
+          - "'Tailnet node stale' in _warning"
           - "'Disk filling' not in _warning"
+          - "'Alerts failing to reach discord' not in _warning"
+          - "'NAS filling' not in _warning"
           - _heartbeat | length > 0
         fail_msg: "{{ _hits.stdout }} {{ _am_logs.stderr }}"

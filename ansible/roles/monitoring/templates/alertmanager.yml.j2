@@ -1,7 +1,9 @@
 {# Managed by the monitoring role. Alerts go to Discord, the heartbeat to
    healthchecks.io. Both are outside the lab, so their URLs are secrets read
    from files, and what they're sent goes through alert-text.tmpl. A receiver
-   with no URL set receives nothing. #}
+   with no URL set receives nothing. A rule's triage label picks who hears of
+   it: unset, the tracker too when its intake is on; notify, Discord alone;
+   wall, nobody, as the wall shows it. #}
 {% macro receiver(name, webhook_url) %}
   - name: {{ name }}
 {% if webhook_url %}
@@ -24,7 +26,7 @@ route:
   routes:
 {% if monitoring_alertmanager_intake_urls %}
     # Every alert goes to the incident tracker at once, then on down the list.
-    - matchers: ['alertname!="Watchdog"']
+    - matchers: ['alertname!="Watchdog"', 'triage!~"notify|wall"']
       receiver: intake
       group_by: [alertname]
       continue: true
@@ -36,15 +38,17 @@ route:
       group_interval: 1m
       repeat_interval: 30s
 {% endif %}
+    # The wall shows these; nobody is told.
+    - matchers: ['triage="wall"']
+      receiver: discard
     - matchers: ['severity="critical"']
       receiver: critical
       # One outage takes many targets down at once: one post per alert name.
       group_by: [alertname]
-{% set _names = monitoring_alertmanager_warning_alertnames | map('regex_escape') | join('|') %}
-    - matchers: ['severity="warning"'{% if _names %}, 'alertname=~"{{ _names }}"'{% endif %}]
+    - matchers: ['severity="warning"'{% if monitoring_alertmanager_intake_urls %}, 'triage="notify"'{% endif %}]
       receiver: warning
       group_wait: {{ monitoring_alertmanager_warning_wait }}
-{% if _names %}
+{% if monitoring_alertmanager_intake_urls %}
     # The tracker pages for the other warnings, when the lab can't settle them.
     - matchers: ['severity="warning"']
       receiver: discard
@@ -70,6 +74,4 @@ receivers:
             credentials_file: /etc/alertmanager/secrets/intake-token
 {% endfor %}
 {% endif %}
-{% if monitoring_alertmanager_warning_alertnames %}
   - name: discard
-{% endif %}
