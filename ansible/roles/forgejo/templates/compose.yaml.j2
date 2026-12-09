@@ -1,0 +1,19 @@
+{# Managed by the forgejo role. app.ini is mounted read-only and named by
+   GITEA_APP_INI, so the image's setup script never renders its own. #}
+services:
+  forgejo:
+    image: {{ forgejo_image }}
+    restart: unless-stopped
+    environment:
+      GITEA_APP_INI: /etc/forgejo/app.ini
+    logging:
+      driver: {{ forgejo_logging_driver }}
+    volumes:
+      - {{ forgejo_compose_dir }}/app.ini:/etc/forgejo/app.ini:ro
+      - forgejo-data:/var/lib/gitea
+    ports:
+      - "{{ forgejo_http_port }}:3000"
+      - "{{ forgejo_ssh_port }}:2222"
+
+volumes:
+  forgejo-data:

@@ -1,0 +1,76 @@
+; Managed by the forgejo role and mounted read-only. It carries every secret
+; Forgejo would otherwise generate and save here. Paths follow the rootless
+; image's own template.
+APP_NAME = {{ forgejo_app_name }}
+RUN_USER = git
+RUN_MODE = prod
+
+[repository]
+ROOT = /var/lib/gitea/git/repositories
+
+[repository.local]
+LOCAL_COPY_PATH = /tmp/gitea/local-repo
+
+[repository.upload]
+TEMP_PATH = /tmp/gitea/uploads
+
+[server]
+APP_DATA_PATH = /var/lib/gitea
+DOMAIN = {{ forgejo_domain }}
+ROOT_URL = {{ forgejo_root_url }}
+HTTP_PORT = 3000
+DISABLE_SSH = false
+START_SSH_SERVER = true
+SSH_DOMAIN = {{ forgejo_ssh_domain }}
+SSH_PORT = {{ forgejo_ssh_clone_port }}
+SSH_LISTEN_PORT = 2222
+BUILTIN_SSH_SERVER_USER = git
+LFS_START_SERVER = false
+
+[database]
+DB_TYPE = sqlite3
+PATH = /var/lib/gitea/data/gitea.db
+
+[session]
+PROVIDER_CONFIG = /var/lib/gitea/data/sessions
+
+[picture]
+AVATAR_UPLOAD_PATH = /var/lib/gitea/data/avatars
+REPOSITORY_AVATAR_UPLOAD_PATH = /var/lib/gitea/data/repo-avatars
+
+[attachment]
+PATH = /var/lib/gitea/data/attachments
+
+[log]
+ROOT_PATH = /var/lib/gitea/data/log
+
+[lfs]
+PATH = /var/lib/gitea/git/lfs
+
+[security]
+INSTALL_LOCK = true
+SECRET_KEY = {{ forgejo_secret_key }}
+INTERNAL_TOKEN = {{ forgejo_internal_token }}
+REVERSE_PROXY_LIMIT = 1
+
+[oauth2]
+JWT_SECRET = {{ forgejo_jwt_secret }}
+
+[service]
+REQUIRE_SIGNIN_VIEW = true
+ENABLE_INTERNAL_SIGNIN = false
+DISABLE_REGISTRATION = false
+ALLOW_ONLY_EXTERNAL_REGISTRATION = true
+
+[oauth2_client]
+ENABLE_AUTO_REGISTRATION = true
+USERNAME = preferred_username
+ACCOUNT_LINKING = disabled
+
+[metrics]
+{% if forgejo_metrics_token | length > 0 %}
+ENABLED = true
+TOKEN = {{ forgejo_metrics_token }}
+{% else %}
+ENABLED = false
+{% endif %}

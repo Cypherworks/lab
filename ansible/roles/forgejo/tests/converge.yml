@@ -1,0 +1,247 @@
+---
+# Boots systemd in a privileged Debian 13 container with its own dockerd and
+# converges the role, with its docker dependency. Checks Forgejo passes its
+# health check with app.ini root-owned and read-only to it, pages need sign-in,
+# the login page has no password field and a password POST gets 403, /metrics
+# needs its token, and the OIDC source exists once. Forgejo's own discovery
+# document stands in for the identity provider. Then: a second run changes
+# nothing, a changed admin group updates the same source, the dump script
+# leaves a dump holding the database and Forgejo running, and a missing
+# secret key fails the run. Needs Docker, community.docker, and internet for
+# the images and Docker's apt repo. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/forgejo/tests/converge.yml
+- name: Verify Forgejo on a host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: forgejo-converge-test
+    _run_vars:
+      forgejo_domain: 127.0.0.1
+      forgejo_root_url: http://127.0.0.1:3000/
+      forgejo_secret_key: "{{ _secrets.key }}"
+      forgejo_internal_token: "{{ _secrets.token }}"
+      forgejo_jwt_secret: "{{ _secrets.jwt }}"
+      forgejo_metrics_token: "{{ _secrets.metrics }}"
+      forgejo_oidc_name: sso
+      # Forgejo's own discovery document, fetched from inside its container.
+      forgejo_oidc_discovery_url: http://127.0.0.1:3000/.well-known/openid-configuration
+      forgejo_oidc_client_id: converge-client
+      forgejo_oidc_client_secret: "{{ _secrets.client }}"
+      forgejo_oidc_admin_group: forgejo-admins
+    _boot: >-
+      rm -f /usr/sbin/policy-rc.d
+      && apt-get update -qq
+      && apt-get install -y -qq systemd systemd-sysv python3
+      && exec /lib/systemd/systemd
+    _converge_cmd: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/converge_target.yml
+    _converge: "{{ _converge_cmd }} -e '{{ _run_vars | to_json }}'"
+    # The inner run resolves a relative roles path against its own playbook.
+    _converge_env:
+      ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+    _in_target: docker exec {{ _target }}
+    _list_sources: >-
+      {{ _in_target }} sh -c 'cd /opt/forgejo && docker compose exec -T
+      forgejo forgejo -c /etc/forgejo/app.ini admin auth list'
+    # Each request's status and final URL, one JSON object per line.
+    _probe: |
+      import json, re, sys, urllib.error, urllib.parse, urllib.request
+      token = sys.argv[1]
+      def get(path, data=None, headers={}):
+          req = urllib.request.Request('http://127.0.0.1:3000' + path, data=data, headers=headers)
+          try:
+              r = urllib.request.urlopen(req, timeout=10)
+              return r.status, r.geturl(), r.read().decode()
+          except urllib.error.HTTPError as e:
+              return e.code, e.geturl(), ''
+      # v17 has no form token; /user/login skips the cross-origin check.
+      page = get('/user/login')
+      no_field = page[0] == 200 and not re.search(r'name="password"', page[2])
+      form = {'user_name': 'nobody', 'password': 'nothing'}
+      checks = [
+          ('healthz', get('/api/healthz')),
+          ('explore', get('/explore/repos')),
+          ('discovery', get('/.well-known/openid-configuration')),
+          ('no_password_field', (200 if no_field else 0, '', '')),
+          ('password', get('/user/login', data=urllib.parse.urlencode(form).encode())),
+          ('metrics_open', get('/metrics')),
+          ('metrics_token', get('/metrics', headers={'Authorization': 'Bearer ' + token})),
+      ]
+      for name, (code, url, body) in checks:
+          keep = body if name == 'healthz' else ''
+          print(json.dumps({'name': name, 'code': code, 'url': url, 'body': keep}))
+  tasks:
+    # Fixed once: a lookup in a var would draw new values at every use.
+    - name: Draw throwaway secrets for this run
+      ansible.builtin.set_fact:
+        _secrets:
+          key: "{{ lookup('ansible.builtin.password', '/dev/null', length=48, chars=['ascii_letters', 'digits']) }}"
+          token: "{{ lookup('ansible.builtin.password', '/dev/null', length=64, chars=['ascii_letters', 'digits']) }}"
+          jwt: "{{ lookup('ansible.builtin.password', '/dev/null', length=43, chars=['ascii_letters', 'digits', '-_']) }}"
+          metrics: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
+          client: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
+
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Boot systemd on Debian 13
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --privileged
+          - --cgroupns=host
+          - --volume=/sys/fs/cgroup:/sys/fs/cgroup:rw
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          # Inner overlays can't sit on the outer one (Docker 29: containerd).
+          - --tmpfs=/var/lib/docker
+          - --tmpfs=/var/lib/containerd
+          - debian:13
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: "{{ _in_target }} systemctl is-system-running"
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge Forgejo
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_first
+      changed_when: true
+
+    - name: Probe Forgejo's pages, sign-in and metrics
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", python3, -c, "{{ _probe }}", "{{ _secrets.metrics }}"]
+      register: _paths
+      changed_when: false
+
+    - name: Read the files, their modes and where the secrets sit
+      ansible.builtin.shell: |
+        set -e
+        echo "ini: $({{ _in_target }} stat -c '%a %U %g' /opt/forgejo/app.ini)"
+        echo "source: $({{ _in_target }} stat -c '%a %U' /opt/forgejo/oidc-source.json)"
+        echo "dump: $({{ _in_target }} stat -c '%a %U' /usr/local/bin/forgejo-dump)"
+        echo "secret: $({{ _in_target }} grep -lF {{ _secrets.key }} -r /opt/forgejo | xargs)"
+        echo "client: $({{ _in_target }} grep -lF {{ _secrets.client }} -r /opt/forgejo | xargs)"
+      register: _files
+      changed_when: false
+
+    - name: Read the sign-in sources
+      ansible.builtin.command: "{{ _list_sources }}"
+      register: _sources_first
+      changed_when: false
+
+    - name: Assert Forgejo serves behind sign-in with the files locked down
+      vars:
+        _by_name: "{{ _paths.stdout_lines | map('from_json') | items2dict(key_name='name', value_name='code') }}"
+        _urls: "{{ _paths.stdout_lines | map('from_json') | items2dict(key_name='name', value_name='url') }}"
+        _health: "{{ (_paths.stdout_lines | map('from_json') | selectattr('name', 'eq', 'healthz') | first).body | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - _by_name.healthz == 200
+          - _health.status == 'pass'
+          - _urls.explore is search('/user/login')
+          - _by_name.discovery == 200
+          - _by_name.no_password_field == 200
+          - _by_name.password == 403
+          - _by_name.metrics_open != 200
+          - _by_name.metrics_token == 200
+          - "_files.stdout is search('(?m)^ini: 640 root 1000$')"
+          - "_files.stdout is search('(?m)^source: 600 root$')"
+          - "_files.stdout is search('(?m)^dump: 755 root$')"
+          - "_files.stdout is search('(?m)^secret: /opt/forgejo/app.ini$')"
+          - "_files.stdout is search('(?m)^client: /opt/forgejo/oidc-source.json$')"
+          - _sources_first.stdout_lines | select('search', '\\ssso\\s+OAuth2\\s') | list | length == 1
+        fail_msg: >-
+          probe={{ _paths.stdout_lines | map('from_json') | map(attribute='name') | zip(_paths.stdout_lines | map('from_json') | map(attribute='code')) | list }}
+          files={{ _files.stdout }}
+          sources={{ _sources_first.stdout }}
+          converge={{ _run_first.stdout[-800:] }}
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_again
+      changed_when: false
+
+    - name: Converge with a new admin group
+      ansible.builtin.command: >-
+        {{ _converge_cmd }} -e '{{ _run_vars | combine({"forgejo_oidc_admin_group": "forge-admins"}) | to_json }}'
+      environment: "{{ _converge_env }}"
+      register: _run_regrouped
+      changed_when: true
+
+    - name: Read the sign-in sources after the change
+      ansible.builtin.command: "{{ _list_sources }}"
+      register: _sources_after
+      retries: 20
+      delay: 3
+      until: _sources_after.rc == 0
+      changed_when: false
+
+    - name: Run the dump script
+      ansible.builtin.command: "{{ _in_target }} /usr/local/bin/forgejo-dump /root/forgejo.tar.gz"
+      register: _dumped
+      changed_when: true
+
+    - name: List the dump and check Forgejo came back
+      ansible.builtin.shell: |
+        set -e
+        {{ _in_target }} tar -tzf /root/forgejo.tar.gz | grep -c '^forgejo-db.sql$'
+        for i in $(seq 1 30); do
+          if {{ _in_target }} python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/api/healthz', timeout=5)"; then
+            echo up; exit 0
+          fi
+          sleep 3
+        done
+        echo down
+      register: _after_dump
+      changed_when: false
+
+    - name: Converge with no secret key
+      ansible.builtin.command: >-
+        {{ _converge_cmd }} -e '{{ _run_vars | combine({"forgejo_secret_key": ""}) | to_json }}'
+      environment: "{{ _converge_env }}"
+      register: _run_no_secret
+      changed_when: false
+      failed_when: false
+
+    - name: Assert reruns are clean, a change updates the source, the dump works and a missing secret fails
+      ansible.builtin.assert:
+        that:
+          - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - "_run_regrouped.stdout is search('Update the sign-in source\\] \\*+\\nchanged:')"
+          - "_run_regrouped.stdout is search('Add the sign-in source\\] \\*+\\nskipping:')"
+          - _sources_after.stdout_lines | select('search', '\\ssso\\s+OAuth2\\s') | list | length == 1
+          - _after_dump.stdout_lines == ['1', 'up']
+          - _run_no_secret.rc != 0
+          - _run_no_secret.stdout is search('forgejo_secret_key is required')
+        fail_msg: >-
+          again={{ _run_again.stdout[-400:] }}
+          regrouped={{ _run_regrouped.stdout[-800:] }}
+          sources={{ _sources_after.stdout }}
+          dump={{ _dumped.stderr[-400:] }} after={{ _after_dump.stdout }}
+          no_secret={{ _run_no_secret.stdout[-600:] }}
+
+    - name: Remove the test host
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: true

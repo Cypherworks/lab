@@ -1,0 +1,241 @@
+---
+# Renders the role's app.ini, compose, sign-in source settings and dump script
+# and checks them: Forgejo gets every secret it would otherwise generate and
+# write back (its app.ini is mounted read-only), SQLite and the image's own
+# paths, sign-in only through the OIDC source with no account linking by
+# email, the built-in SSH server on the clone name, and metrics only with a
+# token. The secrets never reach the compose file. Then feeds bad input to the
+# role's checks and asserts each fails with the expected message and never
+# prints a secret. No Docker. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/forgejo/tests/settings.yml
+- name: Verify the Forgejo settings
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _secret_key: "test-only-forgejo-secret-key-value-abcdefgh"
+    _internal_token: "test-only.internal-token.value_1"
+    _jwt_secret: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+    _metrics_token: "metrics-token-0123456789abcdef"
+    _client_secret: "client-secret-0123456789abcdef"
+    _good:
+      forgejo_domain: git.example.com
+      forgejo_root_url: https://git.example.com/
+      forgejo_ssh_domain: git-ssh.example.com
+      forgejo_ssh_port: 22
+      forgejo_secret_key: "{{ _secret_key }}"
+      forgejo_internal_token: "{{ _internal_token }}"
+      forgejo_jwt_secret: "{{ _jwt_secret }}"
+      forgejo_metrics_token: "{{ _metrics_token }}"
+      forgejo_oidc_name: sso
+      forgejo_oidc_discovery_url: https://auth.example.com/application/o/forgejo/.well-known/openid-configuration
+      forgejo_oidc_client_id: forgejo-client
+      forgejo_oidc_client_secret: "{{ _client_secret }}"
+      forgejo_oidc_admin_group: forgejo-admins
+    _no_metrics: "{{ _good | combine({'forgejo_metrics_token': ''}) }}"
+    _secrets:
+      - "{{ _secret_key }}"
+      - "{{ _internal_token }}"
+      - "{{ _jwt_secret }}"
+      - "{{ _metrics_token }}"
+      - "{{ _client_secret }}"
+    _valid: "{{ _good | dict2items | selectattr('key', 'match', 'forgejo_(secret_key|internal_token|jwt_secret|domain|root_url)$') | items2dict }}"
+    # Each case: what it changes in _valid, then text its failure must hold.
+    _bad_inputs:
+      - vars: {forgejo_secret_key: ""}
+        message: forgejo_secret_key is required
+      - vars: {forgejo_secret_key: "too-short-example"}
+        message: forgejo_secret_key needs at least 32 of A-Z a-z 0-9 _ -
+      - vars: {forgejo_secret_key: "has;a-comment-char-0123456789abcdef"}
+        message: forgejo_secret_key needs at least 32 of A-Z a-z 0-9 _ -
+      - vars: {forgejo_internal_token: ""}
+        message: forgejo_internal_token is required
+      - vars: {forgejo_internal_token: "not a token"}
+        message: forgejo_internal_token holds only A-Z a-z 0-9 _ - .
+      - vars: {forgejo_jwt_secret: ""}
+        message: forgejo_jwt_secret is required
+      - vars: {forgejo_jwt_secret: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP="}
+        message: forgejo_jwt_secret must be 43 base64url characters
+      - vars: {forgejo_domain: ""}
+        message: forgejo_domain is required
+      - vars: {forgejo_root_url: ""}
+        message: forgejo_root_url is required
+      - vars: {forgejo_root_url: git.example.com}
+        message: "forgejo_root_url must start with http:// or https:// and end with /: git.example.com"
+      - vars: {forgejo_metrics_token: "has space 0123456789abcdef"}
+        message: forgejo_metrics_token holds only A-Z a-z 0-9 _ -
+      - vars: {forgejo_oidc_name: "has space"}
+        message: "forgejo_oidc_name holds only A-Z a-z 0-9 _ -: has space"
+      - vars: {forgejo_oidc_name: sso}
+        message: forgejo_oidc_discovery_url, forgejo_oidc_client_id and forgejo_oidc_client_secret are required with forgejo_oidc_name
+      - vars:
+          forgejo_oidc_name: sso
+          forgejo_oidc_discovery_url: auth.example.com/.well-known/openid-configuration
+          forgejo_oidc_client_id: forgejo-client
+          forgejo_oidc_client_secret: "{{ _client_secret }}"
+        message: "forgejo_oidc_discovery_url must start with http:// or https://: auth.example.com/.well-known/openid-configuration"
+  # Play vars, below the task vars each case sets (include_vars would win).
+  vars_files:
+    - ../defaults/main.yml
+    - ../vars/main.yml
+  tasks:
+    - name: Find a source's ID in the CLI's list, by exact name only
+      vars:
+        forgejo_oidc_name: sso
+        _forgejo_sources:
+          stdout_lines:
+            - "ID   Name       Type     Enabled"
+            - "1    sso-old    OAuth2   true"
+            - "4    sso        OAuth2   true"
+            - ""
+      ansible.builtin.assert:
+        that:
+          - _forgejo_source_id_listed == '4'
+        fail_msg: "{{ _forgejo_source_id_listed }}"
+
+    - name: Find no ID when the list has no such source
+      vars:
+        forgejo_oidc_name: sso
+        _forgejo_sources:
+          stdout_lines: ["ID   Name   Type   Enabled", "1    ssox   OAuth2  true"]
+      ansible.builtin.assert:
+        that:
+          - _forgejo_source_id_listed == ''
+        fail_msg: "{{ _forgejo_source_id_listed }}"
+
+    - name: Assert the source's CLI flags carry the settings
+      vars:
+        forgejo_oidc_name: sso
+        forgejo_oidc_discovery_url: https://auth.example.com/.well-known/openid-configuration
+        forgejo_oidc_client_id: forgejo-client
+        forgejo_oidc_client_secret: "{{ _client_secret }}"
+        forgejo_oidc_admin_group: forgejo-admins
+      ansible.builtin.assert:
+        that:
+          - _forgejo_source_args[:2] == ['--name', 'sso']
+          - "'--provider' in _forgejo_source_args"
+          - _forgejo_source_args[_forgejo_source_args.index('--provider') + 1] == 'openidConnect'
+          - _forgejo_source_args[_forgejo_source_args.index('--auto-discover-url') + 1] == forgejo_oidc_discovery_url
+          - _forgejo_source_args[_forgejo_source_args.index('--key') + 1] == 'forgejo-client'
+          - _forgejo_source_args[_forgejo_source_args.index('--secret') + 1] == _client_secret
+          - _forgejo_source_args[_forgejo_source_args.index('--group-claim-name') + 1] == 'groups'
+          - "'--admin-group=forgejo-admins' in _forgejo_source_args"
+          - "'--skip-local-2fa=true' in _forgejo_source_args"
+          - _forgejo_source_args[-2:] == ['--scopes=email', '--scopes=profile']
+          - _forgejo_cli[-4:] == ['-c', '/etc/forgejo/app.ini', 'admin', 'auth']
+        fail_msg: "{{ _forgejo_source_args | map('regex_replace', _client_secret, '...') | list }}"
+
+    - name: Render the app.ini, compose, sign-in source and dump script
+      ansible.builtin.set_fact:
+        _ini: "{{ lookup('ansible.builtin.template', '../templates/app.ini.j2', template_vars=_good) }}"
+        _ini_no_metrics: "{{ lookup('ansible.builtin.template', '../templates/app.ini.j2', template_vars=_no_metrics) }}"
+        _compose: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) | from_yaml }}"
+        _compose_text: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) }}"
+        _source: "{{ lookup('ansible.builtin.template', '../templates/oidc-source.json.j2', template_vars=_good) | from_json }}"
+        _dump: "{{ lookup('ansible.builtin.template', '../templates/forgejo-dump.sh.j2', template_vars=_good) }}"
+
+    # One "key = value" per line, so a section header is checked with its key.
+    - name: Assert app.ini holds every secret Forgejo would write back
+      ansible.builtin.assert:
+        that:
+          - "_ini is search('(?m)^\\[security\\]\\nINSTALL_LOCK = true$')"
+          - "_ini is search('(?m)^SECRET_KEY = ' ~ _secret_key ~ '$')"
+          - "_ini is search('(?m)^INTERNAL_TOKEN = ' ~ (_internal_token | regex_escape) ~ '$')"
+          - "_ini is search('(?m)^\\[oauth2\\]\\nJWT_SECRET = ' ~ _jwt_secret ~ '$')"
+          - "_ini is search('(?m)^LFS_START_SERVER = false$')"
+        fail_msg: "keys={{ _ini.splitlines() | map('regex_replace', ' = .*', '') | list }}"
+
+    - name: Assert app.ini keeps SQLite and the image's paths
+      ansible.builtin.assert:
+        that:
+          - "_ini is search('(?m)^DB_TYPE = sqlite3$')"
+          - "_ini is search('(?m)^PATH = /var/lib/gitea/data/gitea.db$')"
+          - "_ini is search('(?m)^ROOT = /var/lib/gitea/git/repositories$')"
+          - "_ini is search('(?m)^APP_DATA_PATH = /var/lib/gitea$')"
+        fail_msg: "{{ _ini | regex_replace('(SECRET_KEY|INTERNAL_TOKEN|JWT_SECRET|TOKEN) = .*', '\\1 = ...') }}"
+
+    - name: Assert app.ini serves the URL and SSH on the clone name
+      ansible.builtin.assert:
+        that:
+          - "_ini is search('(?m)^DOMAIN = git.example.com$')"
+          - "_ini is search('(?m)^ROOT_URL = https://git.example.com/$')"
+          - "_ini is search('(?m)^HTTP_PORT = 3000$')"
+          - "_ini is search('(?m)^START_SSH_SERVER = true$')"
+          - "_ini is search('(?m)^SSH_DOMAIN = git-ssh.example.com$')"
+          - "_ini is search('(?m)^SSH_PORT = 22$')"
+          - "_ini is search('(?m)^SSH_LISTEN_PORT = 2222$')"
+        fail_msg: "{{ _ini | regex_replace('(SECRET_KEY|INTERNAL_TOKEN|JWT_SECRET|TOKEN) = .*', '\\1 = ...') }}"
+
+    - name: Assert sign-in goes only through the OIDC source, never by email match
+      ansible.builtin.assert:
+        that:
+          - "_ini is search('(?m)^REQUIRE_SIGNIN_VIEW = true$')"
+          - "_ini is search('(?m)^ENABLE_INTERNAL_SIGNIN = false$')"
+          - "_ini is search('(?m)^ALLOW_ONLY_EXTERNAL_REGISTRATION = true$')"
+          - "_ini is search('(?m)^ENABLE_AUTO_REGISTRATION = true$')"
+          - "_ini is search('(?m)^USERNAME = preferred_username$')"
+          - "_ini is search('(?m)^ACCOUNT_LINKING = disabled$')"
+        fail_msg: "{{ _ini | regex_replace('(SECRET_KEY|INTERNAL_TOKEN|JWT_SECRET|TOKEN) = .*', '\\1 = ...') }}"
+
+    - name: Assert metrics need the token, and stay off without one
+      ansible.builtin.assert:
+        that:
+          - "_ini is search('(?m)^\\[metrics\\]\\nENABLED = true\\nTOKEN = ' ~ _metrics_token ~ '$')"
+          - "_ini_no_metrics is search('(?m)^\\[metrics\\]\\nENABLED = false$')"
+          - "_ini_no_metrics is not search('(?m)^TOKEN = ')"
+        fail_msg: "metrics lines={{ _ini_no_metrics.splitlines() | select('match', '(ENABLED|TOKEN)') | map('regex_replace', ' = .*', '') | list }}"
+
+    - name: Assert the compose runs the pinned image with app.ini read-only
+      vars:
+        _svc: "{{ _compose.services.forgejo }}"
+      ansible.builtin.assert:
+        that:
+          - _svc.image == forgejo_image
+          - _svc.image is search('-rootless@sha256:[0-9a-f]{64}$')
+          - _svc.environment.GITEA_APP_INI == '/etc/forgejo/app.ini'
+          - (forgejo_compose_dir ~ '/app.ini:/etc/forgejo/app.ini:ro') in _svc.volumes
+          - "'forgejo-data:/var/lib/gitea' in _svc.volumes"
+          - _svc.ports == [forgejo_http_port ~ ':3000', '22:2222']
+          - "_svc.logging == {'driver': 'journald'}"
+          - "'forgejo-data' in _compose.volumes"
+        fail_msg: "{{ _svc | to_json }}"
+
+    - name: Assert the sign-in source carries the OIDC settings
+      ansible.builtin.assert:
+        that:
+          - _source.name == 'sso'
+          - _source.provider == 'openidConnect'
+          - _source.auto_discover_url == _good.forgejo_oidc_discovery_url
+          - _source.key == 'forgejo-client'
+          - _source.secret == _client_secret
+          - _source.group_claim_name == 'groups'
+          - _source.admin_group == 'forgejo-admins'
+          - _source.scopes == ['email', 'profile']
+          - _source.skip_local_2fa == true
+        fail_msg: "keys={{ _source.keys() | list }}"
+
+    - name: Assert the dump script stops Forgejo, always restarts it, and streams the dump
+      ansible.builtin.assert:
+        that:
+          - "_dump is search('(?m)^set -eu$')"
+          - "_dump is search('(?m)^docker compose stop forgejo$')"
+          - "_dump is search(\"(?m)^trap 'docker compose start forgejo' EXIT$\")"
+          - "_dump is search('dump --file - --type tar.gz > \"\\$out\"')"
+          - _dump.index('docker compose stop forgejo') < _dump.index('trap ') < _dump.index(' dump --file')
+        fail_msg: "{{ _dump }}"
+
+    - name: Assert no secret reaches the compose file or the dump script
+      ansible.builtin.assert:
+        that:
+          - _secrets | select('in', _compose_text) | list == []
+          - _secrets | select('in', _dump) | list == []
+        fail_msg: secrets found outside app.ini and the source settings
+
+    - name: Assert each bad input fails for the right reason
+      ansible.builtin.include_tasks: _bad_input.yml
+      loop: "{{ _bad_inputs }}"
+      loop_control:
+        loop_var: _case
+        label: "{{ _case.message }}"

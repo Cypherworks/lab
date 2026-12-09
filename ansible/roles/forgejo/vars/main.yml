@@ -1,0 +1,30 @@
+---
+# Internal: the CLI in the running container, and the sign-in source's flags.
+_forgejo_cli:
+  - docker
+  - compose
+  - exec
+  - -T
+  - forgejo
+  - forgejo
+  - -c
+  - /etc/forgejo/app.ini
+  - admin
+  - auth
+
+# ID of the source named forgejo_oidc_name in `admin auth list`, or "".
+_forgejo_source_id_listed: >-
+  {{ _forgejo_sources.stdout_lines[1:] | map('split') | select
+     | selectattr(1, 'defined') | selectattr(1, 'eq', forgejo_oidc_name)
+     | map('first') | first | default('') }}
+
+_forgejo_source_args: >-
+  {{ ['--name', forgejo_oidc_name,
+      '--provider', 'openidConnect',
+      '--auto-discover-url', forgejo_oidc_discovery_url,
+      '--key', forgejo_oidc_client_id,
+      '--secret', forgejo_oidc_client_secret,
+      '--group-claim-name', forgejo_oidc_group_claim,
+      '--admin-group=' ~ forgejo_oidc_admin_group,
+      '--skip-local-2fa=' ~ (forgejo_oidc_skip_local_2fa | bool | lower)]
+     + (forgejo_oidc_scopes | map('regex_replace', '^', '--scopes=') | list) }}

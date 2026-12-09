@@ -1,0 +1,36 @@
+---
+# One case for settings.yml: runs the role's checks on _valid with _case.vars
+# laid over it and asserts they fail with _case.message and print no secret.
+- name: Run the role's checks on the bad input
+  vars:
+    _input: "{{ _valid | combine(_case.vars) }}"
+  block:
+    - name: Check the input
+      ansible.builtin.include_tasks: ../tasks/validate.yml
+      vars:
+        forgejo_secret_key: "{{ _input.forgejo_secret_key }}"
+        forgejo_internal_token: "{{ _input.forgejo_internal_token }}"
+        forgejo_jwt_secret: "{{ _input.forgejo_jwt_secret }}"
+        forgejo_domain: "{{ _input.forgejo_domain }}"
+        forgejo_root_url: "{{ _input.forgejo_root_url }}"
+        forgejo_metrics_token: "{{ _input.forgejo_metrics_token | default('') }}"
+        forgejo_oidc_name: "{{ _input.forgejo_oidc_name | default('') }}"
+        forgejo_oidc_discovery_url: "{{ _input.forgejo_oidc_discovery_url | default('') }}"
+        forgejo_oidc_client_id: "{{ _input.forgejo_oidc_client_id | default('') }}"
+        forgejo_oidc_client_secret: "{{ _input.forgejo_oidc_client_secret | default('') }}"
+
+    - name: Fail, as the checks let the bad input through
+      ansible.builtin.fail:
+        msg: "Accepted: {{ _case.message }}"
+  rescue:
+    - name: Assert the checks refused it for the right reason
+      vars:
+        _bad_secrets: "{{ _case.vars | dict2items | selectattr('key', 'search', 'secret|token') | map(attribute='value') | list }}"
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.msg is defined
+          - _case.message in ansible_failed_result.msg
+          - "'Accepted:' not in ansible_failed_result.msg"
+          - _secrets | select('in', ansible_failed_result.msg) | list == []
+          - _bad_secrets | select | select('in', ansible_failed_result.msg) | list == []
+        fail_msg: "{{ _case.message }} -> {{ ansible_failed_result.msg | default(ansible_failed_result) }}"

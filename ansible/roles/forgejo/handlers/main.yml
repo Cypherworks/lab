@@ -1,0 +1,19 @@
+---
+# Both listen on the one topic and run in this order, so a play that
+# restarts Forgejo ends with it answering its health check.
+- name: Restart the forgejo containers
+  become: true
+  community.docker.docker_compose_v2:
+    project_src: "{{ forgejo_compose_dir }}"
+    state: restarted
+  listen: Restart forgejo
+
+- name: Wait for forgejo after the restart
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ forgejo_http_port }}/api/healthz"
+    status_code: 200
+  register: _forgejo_restarted
+  until: _forgejo_restarted.status == 200
+  retries: 40
+  delay: 3
+  listen: Restart forgejo

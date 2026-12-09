@@ -1,0 +1,88 @@
+---
+# Refuses bad input before anything is written. An assert prints its
+# expression and message, never a secret's value, so it needs no no_log.
+# The secrets go into app.ini unquoted, so ; and # would start a comment.
+- name: Check the secret key is set
+  ansible.builtin.assert:
+    that: forgejo_secret_key | length > 0
+    fail_msg: forgejo_secret_key is required
+    quiet: true
+
+- name: Check the secret key is long and plain
+  ansible.builtin.assert:
+    that: forgejo_secret_key is match('^[A-Za-z0-9_-]{32,}$')
+    fail_msg: forgejo_secret_key needs at least 32 of A-Z a-z 0-9 _ -
+    quiet: true
+
+- name: Check the internal token is set
+  ansible.builtin.assert:
+    that: forgejo_internal_token | length > 0
+    fail_msg: forgejo_internal_token is required
+    quiet: true
+
+- name: Check the internal token is plain
+  ansible.builtin.assert:
+    that: forgejo_internal_token is match('^[A-Za-z0-9_.-]+$')
+    fail_msg: forgejo_internal_token holds only A-Z a-z 0-9 _ - .
+    quiet: true
+
+- name: Check the JWT secret is set
+  ansible.builtin.assert:
+    that: forgejo_jwt_secret | length > 0
+    fail_msg: forgejo_jwt_secret is required
+    quiet: true
+
+# Forgejo would replace a malformed one and fail to save it read-only.
+- name: Check the JWT secret is 32 bytes of unpadded base64url
+  ansible.builtin.assert:
+    that: forgejo_jwt_secret is match('^[A-Za-z0-9_-]{43}$')
+    fail_msg: forgejo_jwt_secret must be 43 base64url characters
+    quiet: true
+
+- name: Check the domain is set
+  ansible.builtin.assert:
+    that: forgejo_domain | length > 0
+    fail_msg: forgejo_domain is required
+    quiet: true
+
+- name: Check the root URL is set
+  ansible.builtin.assert:
+    that: forgejo_root_url | length > 0
+    fail_msg: forgejo_root_url is required
+    quiet: true
+
+- name: Check the root URL is a web address ending in a slash
+  ansible.builtin.assert:
+    that: forgejo_root_url is match('https?://.+/$')
+    fail_msg: "forgejo_root_url must start with http:// or https:// and end with /: {{ forgejo_root_url }}"
+    quiet: true
+
+- name: Check the metrics token is plain
+  ansible.builtin.assert:
+    that: forgejo_metrics_token is match('^[A-Za-z0-9_-]*$')
+    fail_msg: forgejo_metrics_token holds only A-Z a-z 0-9 _ -
+    quiet: true
+
+# The name is found in `forgejo admin auth list`, which splits on spaces.
+- name: Check the sign-in source name is plain
+  ansible.builtin.assert:
+    that: forgejo_oidc_name is match('^[A-Za-z0-9_-]*$')
+    fail_msg: "forgejo_oidc_name holds only A-Z a-z 0-9 _ -: {{ forgejo_oidc_name }}"
+    quiet: true
+
+- name: Check the sign-in source has its settings
+  ansible.builtin.assert:
+    that:
+      - forgejo_oidc_discovery_url | length > 0
+      - forgejo_oidc_client_id | length > 0
+      - forgejo_oidc_client_secret | length > 0
+    fail_msg: forgejo_oidc_discovery_url, forgejo_oidc_client_id and forgejo_oidc_client_secret are required with forgejo_oidc_name
+    quiet: true
+  when: forgejo_oidc_name | length > 0
+
+- name: Check the discovery URL is a web address
+  ansible.builtin.assert:
+    that: forgejo_oidc_discovery_url is match('https?://')
+    fail_msg: "forgejo_oidc_discovery_url must start with http:// or https://: {{ forgejo_oidc_discovery_url }}"
+    quiet: true
+  when: forgejo_oidc_name | length > 0

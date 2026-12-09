@@ -1,0 +1,45 @@
+---
+# Forgejo, a git forge, on one host via docker compose with SQLite. The
+# rootless image, an app.ini the role renders and mounts read-only, sign-in
+# through an OpenID Connect source (the password form is off), and the
+# image's built-in SSH server. Meant to sit behind a TLS reverse proxy.
+
+forgejo_compose_dir: /opt/forgejo
+
+# Pinned by tag and the tag's index digest.
+forgejo_image: "codeberg.org/forgejo/forgejo:17.0.2-rootless@sha256:39362ab93a94c0c9b8b330d2a877ddbb3f02fa8c0cba1b8d686d437b39f36a04"
+forgejo_logging_driver: journald  # so the host's log shipper sees it
+
+# Host ports published for the container's HTTP (3000) and SSH (2222).
+forgejo_http_port: 3000
+forgejo_ssh_port: 2222
+
+forgejo_app_name: Forgejo
+
+# Required: the proxied name and URL (with its trailing slash).
+forgejo_domain: ""
+forgejo_root_url: ""
+
+# Name and port shown in SSH clone URLs.
+forgejo_ssh_domain: "{{ forgejo_domain }}"
+forgejo_ssh_clone_port: "{{ forgejo_ssh_port }}"
+
+# Required secrets (README: how to generate each).
+forgejo_secret_key: ""
+forgejo_internal_token: ""
+forgejo_jwt_secret: ""
+
+# Bearer token for /metrics; empty leaves /metrics off.
+forgejo_metrics_token: ""
+
+# OpenID Connect sign-in source; an empty name adds none.
+forgejo_oidc_name: ""
+forgejo_oidc_discovery_url: ""
+forgejo_oidc_client_id: ""
+forgejo_oidc_client_secret: ""
+forgejo_oidc_scopes: [email, profile]
+forgejo_oidc_group_claim: groups
+# Members of this group get admin when they sign in; empty: none.
+forgejo_oidc_admin_group: ""
+# The provider already asks for a second factor.
+forgejo_oidc_skip_local_2fa: true

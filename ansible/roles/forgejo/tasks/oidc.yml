@@ -1,0 +1,60 @@
+---
+# The CLI can't read a source's settings back, so the rendered file records
+# what was last applied: it's written only after an add or update succeeds,
+# and a difference from it means the source needs updating. The server loads
+# sources when it starts, so a change restarts it.
+- name: Compare the sign-in source settings with the last applied
+  become: true
+  ansible.builtin.template:
+    src: oidc-source.json.j2
+    dest: "{{ forgejo_compose_dir }}/oidc-source.json"
+    owner: root
+    group: root
+    mode: "0600"
+  check_mode: true
+  no_log: true
+  register: _forgejo_source_pending
+
+- name: List the sign-in sources
+  become: true
+  ansible.builtin.command:
+    argv: "{{ _forgejo_cli + ['list'] }}"
+    chdir: "{{ forgejo_compose_dir }}"
+  register: _forgejo_sources
+  changed_when: false
+
+- name: Find the sign-in source's ID
+  ansible.builtin.set_fact:
+    _forgejo_source_id: "{{ _forgejo_source_id_listed }}"
+
+- name: Add the sign-in source
+  become: true
+  ansible.builtin.command:
+    argv: "{{ _forgejo_cli + ['add-oauth'] + _forgejo_source_args }}"
+    chdir: "{{ forgejo_compose_dir }}"
+  when: _forgejo_source_id | length == 0
+  no_log: true
+  changed_when: true
+  notify: Restart forgejo
+
+- name: Update the sign-in source
+  become: true
+  ansible.builtin.command:
+    argv: "{{ _forgejo_cli + ['update-oauth', '--id', _forgejo_source_id] + _forgejo_source_args }}"
+    chdir: "{{ forgejo_compose_dir }}"
+  when:
+    - _forgejo_source_id | length > 0
+    - _forgejo_source_pending is changed
+  no_log: true
+  changed_when: true
+  notify: Restart forgejo
+
+- name: Record the applied sign-in source settings
+  become: true
+  ansible.builtin.template:
+    src: oidc-source.json.j2
+    dest: "{{ forgejo_compose_dir }}/oidc-source.json"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
