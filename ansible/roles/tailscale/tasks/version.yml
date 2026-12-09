@@ -1,0 +1,37 @@
+---
+# Separate from the join so hosts whose Tailscale is installed some other way
+# (the subnet routers, by cloud-init) can hold the same version.
+- name: Check the pinned Tailscale version
+  ansible.builtin.assert:
+    that: tailscale_version == '' or tailscale_version is match('^[0-9]+\.[0-9]+\.[0-9]+$')
+    fail_msg: "tailscale_version must be empty or a release such as 1.106.4, not {{ tailscale_version }}"
+    quiet: true
+
+- name: Hold Tailscale at the pinned version
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/apt/preferences.d/tailscale
+    content: |
+      Explanation: Managed by Ansible (tailscale). Upgrades move only with tailscale_version.
+      Package: tailscale
+      Pin: version {{ tailscale_version }}
+      Pin-Priority: 1001
+    owner: root
+    group: root
+    mode: "0644"
+  when: tailscale_version | length > 0
+
+- name: Release the Tailscale hold
+  become: true
+  ansible.builtin.file:
+    path: /etc/apt/preferences.d/tailscale
+    state: absent
+  when: tailscale_version | length == 0
+
+- name: Install Tailscale
+  become: true
+  ansible.builtin.apt:
+    name: "tailscale{{ '=' + tailscale_version if tailscale_version | length > 0 else '' }}"
+    state: present
+    allow_downgrade: true
+    update_cache: true

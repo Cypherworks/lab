@@ -1,0 +1,17 @@
+---
+# Runs the role's version pin on version.yml's target, which already has
+# Tailscale's apt repository.
+- name: Converge the version pin
+  hosts: all
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+  tasks:
+    - name: Read the run's settings
+      ansible.builtin.include_vars:
+        file: "{{ settings }}"
+
+    - name: Hold Tailscale at the run's version
+      ansible.builtin.include_role:
+        name: tailscale
+        tasks_from: version

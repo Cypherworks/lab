@@ -9,12 +9,8 @@
     components: [main]
     signed_by: "https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_distribution_release }}.noarmor.gpg"
 
-- name: Install Tailscale
-  become: true
-  ansible.builtin.apt:
-    name: tailscale
-    state: present
-    update_cache: true
+- name: Install Tailscale at the pinned version
+  ansible.builtin.import_tasks: version.yml
 
 - name: Enable and start tailscaled
   become: true
