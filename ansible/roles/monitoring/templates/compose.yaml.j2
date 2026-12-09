@@ -48,12 +48,15 @@ services:
   vmagent:
     image: {{ monitoring_vmagent_image }}
     restart: unless-stopped
-{% if monitoring_hass_token or monitoring_incus_metrics_targets %}
+{% if monitoring_hass_token or monitoring_incus_metrics_targets or monitoring_bearer_scrapes %}
     # Docker secrets scrape.yml reads, kept out of the on-disk config.
     secrets:
 {% if monitoring_hass_token %}
       - hass_token
 {% endif %}
+{% for s in monitoring_bearer_scrapes %}
+      - scrape_token_{{ s.job }}
+{% endfor %}
 {% if monitoring_incus_metrics_targets %}
       - incus_metrics_cert
       - incus_metrics_key
@@ -326,7 +329,7 @@ volumes:
 {% if monitoring_victorialogs_syslog_port or monitoring_peer_addresses %}
   vlagentdata:
 {% endif %}
-{% if monitoring_hass_token or monitoring_incus_metrics_targets or monitoring_unpoller_url %}
+{% if monitoring_hass_token or monitoring_incus_metrics_targets or monitoring_unpoller_url or monitoring_bearer_scrapes %}
 
 # File-based docker secrets, 0600 on the host, mounted read-only where used.
 secrets:
@@ -338,6 +341,10 @@ secrets:
   hass_token:
     file: {{ monitoring_config_dir }}/hass_token
 {% endif %}
+{% for s in monitoring_bearer_scrapes %}
+  scrape_token_{{ s.job }}:
+    file: {{ monitoring_config_dir }}/scrape_token_{{ s.job }}
+{% endfor %}
 {% if monitoring_incus_metrics_targets %}
   incus_metrics_cert:
     file: {{ monitoring_config_dir }}/incus_metrics.crt

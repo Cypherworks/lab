@@ -310,6 +310,19 @@ scrape_configs:
         labels:
           instance: "hass"
 {% endif %}
+{% for s in monitoring_bearer_scrapes %}
+  # Signs in with a bearer token, a docker secret read via credentials_file:
+  # never written into this config, never world-readable.
+  - job_name: {{ s.job }}
+    scheme: {{ s.scheme | default('http') }}
+    metrics_path: "{{ s.metrics_path | default('/metrics') }}"
+    authorization:
+      credentials_file: /run/secrets/scrape_token_{{ s.job }}
+    static_configs:
+      - targets: ["{{ s.target }}"]
+        labels:
+          instance: "{{ s.job }}"
+{% endfor %}
 {% if monitoring_incus_metrics_targets %}
   # Incus cluster metrics (/1.0/metrics) — per-instance CPU/memory/disk/network/
   # state. mTLS client cert+key are docker secrets; Incus trusts the cert as

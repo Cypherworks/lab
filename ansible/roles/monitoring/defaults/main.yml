@@ -147,6 +147,14 @@ monitoring_headscale_target: ""
 monitoring_hass_target: ""           # e.g. hass.example.com:443
 monitoring_hass_token: ""            # SOPS — HASS long-lived access token
 
+# Scrapes that sign in with a bearer token. Each token is a SOPS secret vmagent
+# reads from a 0600 docker secret, never written to the on-disk scrape config;
+# a dropped entry's token is removed. Each entry: job (a-z 0-9 _ -, also the
+# instance label), target ("host:port"), token, and optionally scheme (http or
+# https, default http) and metrics_path (default /metrics).
+#   - { job: forge, target: "192.0.2.10:3000", token: "{{ vault_forge_token }}" }
+monitoring_bearer_scrapes: []
+
 # Alert thresholds — tunable from the deploy.
 monitoring_temp_warn_celsius: 75
 monitoring_disk_used_percent: 85

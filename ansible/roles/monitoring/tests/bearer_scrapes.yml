@@ -1,0 +1,86 @@
+---
+# Scrapes that sign in with a bearer token. Renders the scrape config and the
+# compose with none and with two, and checks each job reads its token from a
+# docker secret vmagent mounts, neither file holds a token, and the role
+# refuses entries it can't render. Offline. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/bearer_scrapes.yml
+- name: Verify the bearer-token scrapes
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _on:
+      monitoring_bearer_scrapes:
+        - { job: forge, target: "198.51.100.41:3000", token: forge-token-test-only }
+        - job: wiki
+          target: "wiki.example.com:443"
+          scheme: https
+          metrics_path: /api/metrics
+          token: wiki-token-test-only
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Render the scrape config and compose with none and with two
+      ansible.builtin.set_fact:
+        _scrape_off: "{{ lookup('ansible.builtin.template', '../templates/scrape.yml.j2') }}"
+        _scrape_on: "{{ lookup('ansible.builtin.template', '../templates/scrape.yml.j2', template_vars=_on) }}"
+        _compose_off: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2') }}"
+        _compose_on: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_on) }}"
+
+    - name: Assert each job reads its token from its own docker secret
+      vars:
+        _jobs: "{{ (_scrape_on | from_yaml).scrape_configs }}"
+        _forge: "{{ _jobs | selectattr('job_name', 'eq', 'forge') | first }}"
+        _wiki: "{{ _jobs | selectattr('job_name', 'eq', 'wiki') | first }}"
+        _off_jobs: "{{ (_scrape_off | from_yaml).scrape_configs | map(attribute='job_name') | list }}"
+      ansible.builtin.assert:
+        that:
+          - _forge.scheme == 'http'
+          - _forge.metrics_path == '/metrics'
+          - "_forge.authorization == {'credentials_file': '/run/secrets/scrape_token_forge'}"
+          - "_forge.static_configs == [{'targets': ['198.51.100.41:3000'], 'labels': {'instance': 'forge'}}]"
+          - _wiki.scheme == 'https'
+          - _wiki.metrics_path == '/api/metrics'
+          - "_wiki.authorization == {'credentials_file': '/run/secrets/scrape_token_wiki'}"
+          - "_wiki.static_configs == [{'targets': ['wiki.example.com:443'], 'labels': {'instance': 'wiki'}}]"
+          - "'forge' not in _off_jobs"
+          - "'wiki' not in _off_jobs"
+          - "'token-test-only' not in _scrape_on"
+        fail_msg: "{{ _jobs | selectattr('job_name', 'in', ['forge', 'wiki']) | list | to_json }}"
+
+    - name: Assert vmagent mounts each token as a docker secret, and none when there are none
+      vars:
+        _on_doc: "{{ _compose_on | from_yaml }}"
+        _off_doc: "{{ _compose_off | from_yaml }}"
+      ansible.builtin.assert:
+        that:
+          - _on_doc.services.vmagent.secrets == ['scrape_token_forge', 'scrape_token_wiki']
+          - _on_doc.secrets.scrape_token_forge.file == monitoring_config_dir ~ '/scrape_token_forge'
+          - _on_doc.secrets.scrape_token_wiki.file == monitoring_config_dir ~ '/scrape_token_wiki'
+          - "'secrets' not in _off_doc.services.vmagent"
+          - "'secrets' not in _off_doc"
+          - "'token-test-only' not in _compose_on"
+        fail_msg: "{{ {'vmagent': _on_doc.services.vmagent.secrets | default([]), 'secrets': _on_doc.secrets | default({})} | to_json }}"
+
+    - name: Assert the role refuses entries it can't render
+      ansible.builtin.include_tasks: bearer_scrapes_refused.yml
+      loop:
+        - { scrapes: [{ target: "198.51.100.41:3000", token: t }], why: needs a job }
+        - { scrapes: [{ job: "Forge", target: "198.51.100.41:3000", token: t }], why: needs a job }
+        - { scrapes: [{ job: "../forge", target: "198.51.100.41:3000", token: t }], why: needs a job }
+        - { scrapes: [{ job: forge, token: t }], why: needs a job }
+        - { scrapes: [{ job: forge, target: "198.51.100.41:3000", token: "" }], why: needs a job }
+        - { scrapes: [{ job: forge, target: "198.51.100.41:3000" }], why: needs a job }
+        - why: named once
+          scrapes:
+            - { job: forge, target: "198.51.100.41:3000", token: t }
+            - { job: forge, target: "198.51.100.42:3000", token: t }
+        - { scrapes: [{ job: forge, target: "198.51.100.41:3000", scheme: ftp, token: t }], why: http or https }
+        - { scrapes: [{ job: forge, target: "198.51.100.41:3000", metrics_path: metrics, token: t }], why: http or https }
+      loop_control:
+        loop_var: _case
+        label: "{{ _case.why }}"

@@ -105,6 +105,9 @@
   when: monitoring_hass_token | length > 0
   notify: Restart monitoring
 
+- name: Write the bearer scrapes' tokens, or remove a dropped scrape's
+  ansible.builtin.include_tasks: bearer_scrapes.yml
+
 - name: Render the Incus metrics client cert + key (0600 — docker-secret sources)
   become: true
   ansible.builtin.copy:

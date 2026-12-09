@@ -1,0 +1,123 @@
+---
+# Runs the role's bearer-scrape token tasks on a throwaway Debian 13
+# container. Checks each token is written root-only and holds just the token,
+# a second run changes nothing, dropping a scrape removes its token and keeps
+# the other's, and leaves a file the role didn't write alone. Needs Docker,
+# and internet for the image and apt. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/bearer_tokens.yml
+- name: Verify the bearer scrapes' tokens
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _host: monitoring-bearer-tokens-host
+    _dir: "{{ playbook_dir }}/.bearer_tokens"
+    _config: /opt/monitoring/config
+    _converge: >-
+      ansible-playbook -i {{ _host }}, -c community.docker.docker
+      {{ playbook_dir }}/bearer_tokens_converge.yml -e @{{ _dir }}
+    _two:
+      monitoring_bearer_scrapes:
+        - { job: forge, target: "198.51.100.41:3000", token: forge-token-test-only }
+        - { job: wiki, target: "198.51.100.42:3000", token: wiki-token-test-only }
+    _one:
+      monitoring_bearer_scrapes:
+        - { job: wiki, target: "198.51.100.42:3000", token: wiki-token-test-only }
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: docker rm -f {{ _host }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Create the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Write the test settings
+      ansible.builtin.copy:
+        content: "{{ item.content | to_json }}"
+        dest: "{{ _dir }}/{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - {content: "{{ _two }}", dest: two.json}
+        - {content: "{{ _one }}", dest: one.json}
+      loop_control:
+        label: "{{ item.dest }}"
+
+    - name: Start a Debian 13 host
+      ansible.builtin.command: docker run -d --name {{ _host }} debian:13 sleep infinity
+      changed_when: true
+
+    - name: Give it Python for Ansible
+      ansible.builtin.command: >-
+        docker exec {{ _host }} sh -c
+        'apt-get update -qq && apt-get install -y -qq python3 >/dev/null'
+      changed_when: true
+
+    - name: Put a file the role didn't write beside the tokens
+      ansible.builtin.command: >-
+        docker exec {{ _host }} sh -c
+        'mkdir -p {{ _config }} && echo keep > {{ _config }}/hass_token'
+      changed_when: true
+
+    - name: Converge with two scrapes
+      ansible.builtin.command: "{{ _converge }}/two.json"
+      register: _run_two
+      changed_when: true
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command: "{{ _converge }}/two.json"
+      register: _run_again
+      changed_when: false
+
+    - name: Read how the tokens are kept, and what they hold
+      ansible.builtin.command: >-
+        docker exec {{ _host }} sh -c
+        'stat -c "%n %u %g %a" {{ _config }}/scrape_token_*;
+        cat {{ _config }}/scrape_token_forge; echo;
+        cat {{ _config }}/scrape_token_wiki'
+      register: _written
+      changed_when: false
+
+    - name: Converge with the forge scrape dropped
+      ansible.builtin.command: "{{ _converge }}/one.json"
+      register: _run_one
+      changed_when: true
+
+    - name: Read which files are left
+      ansible.builtin.command: docker exec {{ _host }} ls {{ _config }}
+      register: _left
+      changed_when: false
+
+    - name: Remove the container
+      ansible.builtin.command: docker rm -f {{ _host }}
+      changed_when: true
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert the tokens, the converges, and the removal
+      ansible.builtin.assert:
+        that:
+          - _written.stdout_lines == [
+              _config ~ '/scrape_token_forge 0 0 600',
+              _config ~ '/scrape_token_wiki 0 0 600',
+              'forge-token-test-only',
+              'wiki-token-test-only']
+          - _run_two.rc == 0
+          - "'restart requested' in _run_two.stdout"
+          - _run_again.rc == 0
+          - "'changed=0' in _run_again.stdout"
+          - "'restart requested' not in _run_again.stdout"
+          - _run_one.rc == 0
+          - "'restart requested' in _run_one.stdout"
+          - _left.stdout_lines == ['hass_token', 'scrape_token_wiki']
+          - "'token-test-only' not in _run_two.stdout ~ _run_again.stdout ~ _run_one.stdout"
+        fail_msg: >-
+          {{ {'written': _written.stdout_lines, 'left': _left.stdout_lines,
+              'two': _run_two.stdout[-1500:], 'one': _run_one.stdout[-1500:]} | to_json }}

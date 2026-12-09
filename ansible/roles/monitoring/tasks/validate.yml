@@ -1,5 +1,6 @@
 ---
-# Refuses settings that would leave Alertmanager unable to load its config.
+# Refuses settings that would leave Alertmanager or vmagent unable to load
+# their config.
 - name: Check the intake's URLs and token are set together
   ansible.builtin.assert:
     that: >-
@@ -8,4 +9,34 @@
     fail_msg: >-
       Set monitoring_alertmanager_intake_urls and
       monitoring_alertmanager_intake_token together, or leave both empty.
+    quiet: true
+
+# No loop: a looped assert prints each item, and these hold tokens.
+- name: Check each bearer scrape names its job, target and token
+  ansible.builtin.assert:
+    that:
+      - monitoring_bearer_scrapes | map(attribute='job', default='') | reject('match', '^[a-z0-9][a-z0-9_-]*$') | list == []
+      - monitoring_bearer_scrapes | map(attribute='target', default='') | select('eq', '') | list == []
+      - monitoring_bearer_scrapes | map(attribute='token', default='') | select('eq', '') | list == []
+    fail_msg: >-
+      Each monitoring_bearer_scrapes entry needs a job (a-z 0-9 _ -, starting
+      with a letter or digit), a target and a token.
+    quiet: true
+
+- name: Check each bearer scrape's job is named once
+  ansible.builtin.assert:
+    that: >-
+      monitoring_bearer_scrapes | map(attribute='job') | unique | list | length ==
+      monitoring_bearer_scrapes | length
+    fail_msg: Each monitoring_bearer_scrapes job must be named once.
+    quiet: true
+
+- name: Check each bearer scrape's scheme and path
+  ansible.builtin.assert:
+    that:
+      - monitoring_bearer_scrapes | map(attribute='scheme', default='http') | reject('in', ['http', 'https']) | list == []
+      - monitoring_bearer_scrapes | map(attribute='metrics_path', default='/metrics') | reject('match', '/') | list == []
+    fail_msg: >-
+      A monitoring_bearer_scrapes scheme is http or https, and its
+      metrics_path starts with /.
     quiet: true

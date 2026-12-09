@@ -8,7 +8,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 
 - `community.docker` collection.
 - A container/host the `docker` role can install Docker Engine and Compose v2 onto.
-- Secrets (vmauth users and admin keys, Discord and healthchecks.io URLs, SNMPv3 creds, HASS token, UniFi controller password) supplied from SOPS.
+- Secrets (vmauth users and admin keys, Discord and healthchecks.io URLs, SNMPv3 creds, HASS token, bearer scrape tokens, UniFi controller password) supplied from SOPS.
 - For unpoller, a local View Only admin on the UniFi controller, with remote access and device adoption off.
 - Root via `become`.
 
@@ -127,6 +127,7 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_headscale_target` | `""` | Headscale control-plane `/metrics` over the overlay (`tailnet-ip:9090`). |
 | `monitoring_hass_target` | `""` | Home Assistant Prometheus scrape via Caddy (`host:443`). |
 | `monitoring_hass_token` | `""` | HASS long-lived token (SOPS); rendered to a `0600` file mounted into vmagent as a docker secret and read via `credentials_file`, never written into the scrape config. |
+| `monitoring_bearer_scrapes` | `[]` | Scrapes that sign in with a bearer token: `{job, target, token}`, plus optional `scheme` (`http`/`https`, default `http`) and `metrics_path` (default `/metrics`). `job` (a-z 0-9 _ -) is also the `instance` label. Each token (SOPS) is a `0600` docker secret read via `credentials_file`, never written into the scrape config; a dropped entry's token is removed. |
 
 ### Alert thresholds
 
@@ -179,7 +180,7 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 
 ## What it does
 
-Creates the compose and config directories, then renders every config file: the scrape config, alert rules, Alertmanager config and its text template, and the blackbox and snmp exporter configs. It then removes the dropped ntfy and go2rtc config files and Grafana's config directory. Secrets (the `.env`, the HASS token file, and — when Incus metrics targets are set — the metrics client cert/key, all at mode `0600` docker-secret sources) are rendered separately. With API users set, it hashes each password on the host with `htpasswd` (bcrypt, read from stdin), rehashing only one that changed, drops users the deploy removed, and writes Alertmanager's web config and the password files vmalert and vmagent sign in with; with none, it removes those files. It writes the vmsingle and VictoriaLogs admin keys (`0400`) and, with readers, writers or a replica password set, vmauth's users (`0600`), removing those when there are none. With peers set, it checks the replica cert, key and CA are on the host, then writes the replica password (`0400`) and Alertmanager's gossip TLS config (`0644`, paths only), removing both when there are none. With an unpoller URL set, it writes unpoller's config (`0644`, no password) and its password file (`0600`), and removes both when the URL is empty. It then brings the stack up with `docker_compose_v2`, removing the container of any service the compose doesn't define, and deletes the dropped ntfy volumes, which held its user database, and Grafana's.
+Creates the compose and config directories, then renders every config file: the scrape config, alert rules, Alertmanager config and its text template, and the blackbox and snmp exporter configs. It then removes the dropped ntfy and go2rtc config files and Grafana's config directory. Secrets (the `.env`, the HASS token file, each bearer scrape's token, and — when Incus metrics targets are set — the metrics client cert/key, all at mode `0600` docker-secret sources) are rendered separately; a token whose bearer scrape was dropped is removed. With API users set, it hashes each password on the host with `htpasswd` (bcrypt, read from stdin), rehashing only one that changed, drops users the deploy removed, and writes Alertmanager's web config and the password files vmalert and vmagent sign in with; with none, it removes those files. It writes the vmsingle and VictoriaLogs admin keys (`0400`) and, with readers, writers or a replica password set, vmauth's users (`0600`), removing those when there are none. With peers set, it checks the replica cert, key and CA are on the host, then writes the replica password (`0400`) and Alertmanager's gossip TLS config (`0644`, paths only), removing both when there are none. With an unpoller URL set, it writes unpoller's config (`0644`, no password) and its password file (`0600`), and removes both when the URL is empty. It then brings the stack up with `docker_compose_v2`, removing the container of any service the compose doesn't define, and deletes the dropped ntfy volumes, which held its user database, and Grafana's.
 
 vmsingle is used instead of Prometheus for lighter storage and better compaction on the resource- and heat-constrained rig; it is PromQL-compatible, and its own UI, vmui, is the place to run a query by hand (see `monitoring_vmsingle_readers`). Any config, env, or compose change restarts the stack. So does a change to the replica cert, key or CA: the stack mounts each file, and a file replaced by rename (as `openbao_cert` renews one) reaches a container only when it restarts.
 
@@ -205,4 +206,4 @@ vmauth uses basic auth over plain HTTP, as Alertmanager's API does, so a passwor
 
 unpoller signs in with a username and password, not an API key: a key makes it use UniFi OS paths, which a self-hosted controller doesn't serve. It finds the controller's API paths itself and logs and skips the newer endpoints a controller lacks. Its port is never published, as client data passes through it. `tests/unpoller.yml` converges its files and starts the real image on them.
 
-The HASS scrape token is a secret: a `0600` docker secret that the scrape job reads via `credentials_file`, never written in plaintext into the on-disk config.
+The HASS scrape token and each bearer scrape's token are secrets: a `0600` docker secret that the scrape job reads via `credentials_file`, never written in plaintext into the on-disk config. With `scheme: http` the token crosses the network in the clear. `tests/bearer_scrapes.yml` renders the jobs and checks the refused entries offline; `tests/bearer_tokens.yml` converges the token files in a container.
