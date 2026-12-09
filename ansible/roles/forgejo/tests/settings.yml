@@ -16,7 +16,7 @@
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
     _secret_key: "test-only-forgejo-secret-key-value-abcdefgh"
-    _internal_token: "eyJhbGciOiJIUzI1NiJ9.eyJuYmYiOjF9.internal-token_sig"
+    _internal_token: "test-only.internal-token.value_1"
     _jwt_secret: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
     _metrics_token: "metrics-token-0123456789abcdef"
     _client_secret: "client-secret-0123456789abcdef"
