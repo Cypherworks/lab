@@ -35,6 +35,7 @@
               - { url: "https://auth.example.test/health", instance: auth }
               - { url: "https://vault.example.test/alive", instance: vault }
               - { url: "http://192.0.2.31:8080/healthz", instance: wall-1 }
+              - { url: "https://front.example.test/ready", instance: auth-via-front, server_name: auth.example.test }
 
         - name: Render with services
           ansible.builtin.template:
@@ -52,7 +53,8 @@
 
         - name: Assert the job names each service and drops cert series
           vars:
-            _urls: ['https://auth.example.test/health', 'https://vault.example.test/alive', 'http://192.0.2.31:8080/healthz']
+            _urls: ['https://auth.example.test/health', 'https://vault.example.test/alive', 'http://192.0.2.31:8080/healthz',
+                    'https://front.example.test/ready']
             _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/on-scrape.yml') | from_yaml }}"
             _job: "{{ _config.scrape_configs | selectattr('job_name', 'eq', 'service-health') | first }}"
           ansible.builtin.assert:
@@ -60,7 +62,7 @@
               - _job.metrics_path == '/probe'
               - _job.params.module == ['https_2xx']
               - _job.static_configs | map(attribute='targets') | flatten == _urls
-              - _job.static_configs | map(attribute='labels.instance') | list == ['auth', 'vault', 'wall-1']
+              - _job.static_configs | map(attribute='labels.instance') | list == ['auth', 'vault', 'wall-1', 'auth-via-front']
               - _job.relabel_configs[0].target_label == '__param_target'
               - _job.relabel_configs[1].replacement == 'blackbox:9115'
               - _job.metric_relabel_configs[0].regex == 'probe_ssl_.*'
@@ -80,6 +82,22 @@
               - "'fail_if_not_ssl' not in _modules.http_2xx.http"
               - _modules.https_2xx.http.fail_if_not_ssl
             fail_msg: "{{ _job | to_json }} {{ _modules | to_json }}"
+
+        - name: Assert a service reached through a front host asks for its own name
+          vars:
+            _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/on-scrape.yml') | from_yaml }}"
+            _job: "{{ _config.scrape_configs | selectattr('job_name', 'eq', 'service-health') | first }}"
+            _modules: "{{ (lookup('ansible.builtin.file', _scratch.path ~ '/on-blackbox.yml') | from_yaml).modules }}"
+            _module: "{{ _modules['https_2xx_auth-via-front'] | default({}) }}"
+          ansible.builtin.assert:
+            that:
+              - _job.static_configs[3].labels.__param_module == 'https_2xx_auth-via-front'
+              - _module.prober == 'http'
+              - _module.http.fail_if_not_ssl
+              - "_module.http.headers == {'Host': 'auth.example.test'}"
+              - _module.http.tls_config.server_name == 'auth.example.test'
+              - _modules | select('match', 'https_2xx_') | list == ['https_2xx_auth-via-front']
+            fail_msg: "{{ _job.static_configs[3] | to_json }} {{ _modules | to_json }}"
       always:
         - name: Remove the scratch dir
           ansible.builtin.file:

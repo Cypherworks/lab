@@ -1,0 +1,125 @@
+---
+# Runs the role's rendered blackbox modules in the pinned exporter against a
+# Caddy that serves two names on one address and refuses a request whose Host
+# differs from its TLS server name. A service probe with server_name connects
+# to the front host's address but must ask for the other name in both, so it
+# passes only when the exporter sends that name as SNI and as Host. The plain
+# https module, asking for the front host's own name, must get its 404. Needs
+# Docker, and internet to pull the images once. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/fronted_probe.yml
+- name: Verify a service probe through a front host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _dir: "{{ playbook_dir }}/.fronted_probe"
+    _net: monitoring-fronted-test
+    _front: monitoring-fronted-front
+    _exporter: monitoring-fronted-blackbox
+    _probe: http://127.0.0.1:19115/probe?target=https://{{ _front }}/ready&module=
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Probe through the front host, then clean up
+      block:
+        - name: Clear what a failed run left behind
+          ansible.builtin.shell: >-
+            docker rm -f {{ _front }} {{ _exporter }} 2>/dev/null;
+            docker network rm {{ _net }} 2>/dev/null; true
+          changed_when: false
+
+        - name: Make the settings directory
+          ansible.builtin.file:
+            path: "{{ _dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Write the front host's config
+          ansible.builtin.copy:
+            dest: "{{ _dir }}/Caddyfile"
+            mode: "0644"
+            content: |
+              {
+                local_certs
+                skip_install_trust
+                servers {
+                  strict_sni_host on
+                }
+              }
+              auth.example.test {
+                tls internal
+                respond /ready 200
+              }
+              {{ _front }} {
+                tls internal
+                respond 404
+              }
+
+        - name: Add a service behind the front host
+          ansible.builtin.set_fact:
+            monitoring_blackbox_tls_skip_verify: true
+            monitoring_blackbox_service_targets:
+              - { url: "https://{{ _front }}/ready", instance: auth-via-front, server_name: auth.example.test }
+
+        - name: Render the exporter's modules
+          ansible.builtin.template:
+            src: ../templates/blackbox.yml.j2
+            dest: "{{ _dir }}/blackbox.yml"
+            mode: "0644"
+
+        - name: Start the front host and the exporter
+          ansible.builtin.shell: >-
+            docker network create {{ _net }} &&
+            docker run -d --name {{ _front }} --network {{ _net }}
+            -v {{ _dir }}/Caddyfile:/etc/caddy/Caddyfile:ro caddy:2.11.9 &&
+            docker run -d --name {{ _exporter }} --network {{ _net }} -p 127.0.0.1:19115:9115
+            -v {{ _dir }}/blackbox.yml:/etc/blackbox/blackbox.yml:ro {{ monitoring_blackbox_image }}
+            --config.file=/etc/blackbox/blackbox.yml
+          changed_when: true
+
+        - name: Probe as the service behind the front host
+          ansible.builtin.uri:
+            url: "{{ _probe }}https_2xx_auth-via-front"
+            return_content: true
+          register: _fronted
+          until: _fronted.status == 200 and 'probe_success 1' in _fronted.content
+          retries: 20
+          delay: 2
+          failed_when: false
+
+        - name: Probe as the front host itself
+          ansible.builtin.uri:
+            url: "{{ _probe }}https_2xx"
+            return_content: true
+          register: _plain
+
+        - name: Assert only the fronted probe reaches the service
+          vars:
+            _fronted_lines: "{{ (_fronted.content | default('')).splitlines() }}"
+            _plain_lines: "{{ _plain.content.splitlines() }}"
+            _results: 'probe_(success|http_status_code) '
+          ansible.builtin.assert:
+            that:
+              - "'probe_success 1' in _fronted_lines"
+              - "'probe_http_status_code 200' in _fronted_lines"
+              - "'probe_success 0' in _plain_lines"
+              - "'probe_http_status_code 404' in _plain_lines"
+            fail_msg: >-
+              fronted {{ _fronted.status | default('none') }}
+              {{ _fronted_lines | select('match', _results) | list or _fronted_lines[:3] }}
+              plain {{ _plain_lines | select('match', _results) | list }}
+      always:
+        - name: Remove the containers and network
+          ansible.builtin.shell: >-
+            docker rm -f {{ _front }} {{ _exporter }};
+            docker network rm {{ _net }}; true
+          changed_when: true
+
+        - name: Remove the settings directory
+          ansible.builtin.file:
+            path: "{{ _dir }}"
+            state: absent
