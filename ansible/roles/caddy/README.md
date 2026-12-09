@@ -21,6 +21,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `caddy_config_path` | `/etc/caddy/Caddyfile` | Where the Caddyfile is written. |
 | `caddy_binary` | `/usr/local/bin/caddy` | Caddy binary used for `validate` and `reload`. |
 | `caddy_routes` | `[]` | Site data. Declarative list of routes (see below). |
+| `caddy_stream_close_delay` | `10s` | How long a proxied websocket outlives a reload before Caddy closes it. Keep it nonzero (see `Reload Caddy` below). Short, as a stream stays on its old upstream until it's closed. |
 | `caddy_authentik_upstreams` | `[]` | Authentik embedded-outpost upstreams (server on `:9000`) that back a route's `authentik_gated` forward-auth. Empty means gating is unavailable. |
 | `caddy_allowed_sources` | `[]` | Source CIDRs allowed to reach the site. Others get 403, except on routes with `any_source: true`. Covers the fallback response and any new route. Empty leaves every route open. Layer4 proxies aren't covered. |
 | `caddy_l4_proxies` | `[]` | Raw-TCP (layer4) passthrough proxies. Each entry renders a `:port` block proxying to `upstreams` with no TLS termination. |
@@ -44,7 +45,7 @@ None.
 
 Handlers, ordered deliberately:
 - `Update CA trust` runs `update-ca-certificates`. Defined before `Reload Caddy` so the store is refreshed first.
-- `Reload Caddy` does a graceful, sub-second config swap (`caddy reload`).
+- `Reload Caddy` swaps the config with `caddy reload`, which returns once the new config is serving. In-flight requests and layer4 sessions carry on through it. Proxied websockets get `caddy_stream_close_delay` more, then Caddy closes them and clients reconnect to the new config. The delay must stay nonzero: Caddy closes each websocket with a write that has no deadline, and with no delay that write runs inside the reload, so one viewer that has stopped reading (a phone asleep on a camera stream) hangs `caddy reload`, and the play with it, forever. With the delay the same write blocks a timer instead, until the viewer reads or its connection dies.
 - `Restart Caddy` (three handlers listening on that name) reloads systemd and does a full restart, only for a trust-store or secret env change. Caddy caches the system cert pool and reads its environment at startup, so a graceful reload keeps the stale pool and the old environment. A transient systemd timer runs the restart 3s after the handler returns, because Ansible's own connection can pass through this Caddy: the lab reaches its Incus API through Caddy's layer4 proxy, and a restart inside the task cut the connection the task reports back on. The role then waits for the host to answer again and checks Caddy is active. The defer doesn't stagger hosts: every host in one batch restarts at once, and keepalived (`fall 2` at a 2s interval) is slower than a restart, so for an HA pair run the play with `serial: 1`, and each Caddy is back before the next one restarts. Defined last so if a run also changed the Caddyfile, the reload runs first and the restart lands on the current config.
 
 ## Example
@@ -71,6 +72,6 @@ Handlers, ordered deliberately:
 ## Notes
 
 - This role does not install or update Caddy. If the deployed binary lacks the Route53 DNS module, the wildcard cert block fails at runtime even though `caddy validate` passes.
-- Trust and secret env changes require the full restart (brief connection drop, including any Incus or SSH session proxied through this Caddy). Ordinary route changes reload gracefully with no dropped connections.
+- Trust and secret env changes require the full restart (brief connection drop, including any Incus or SSH session proxied through this Caddy). Ordinary route changes reload without dropping requests or layer4 sessions; websockets reconnect after `caddy_stream_close_delay`.
 - Prefer trusting an internal CA via `caddy_trusted_ca_certs` over `tls_skip_verify`, so upstream identity is actually verified.
 - `strict_sni_host` is what makes an L4 SNI passthrough in front of this role safe. Without it the single wildcard site routes on Host alone, so a passthrough that forwards one SNI exposes every route. Verify a live path with `scripts/check-sni-host-binding.sh --ip <relay> --sni <forwarded-name> <other-host>...`. Browsers that reuse one HTTP/2 connection across hostnames on the same wildcard cert get a 421, which HTTP allows them to retry on a fresh connection.

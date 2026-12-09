@@ -6,7 +6,7 @@
   ansible.builtin.command: update-ca-certificates
   changed_when: true
 
-# Graceful, sub-second config swap — no dropped connections, no restart.
+# Swaps the config with no restart; websockets close after the stream delay.
 - name: Reload Caddy
   become: true
   ansible.builtin.command: "{{ caddy_binary }} reload --adapter caddyfile --config {{ caddy_config_path }}"

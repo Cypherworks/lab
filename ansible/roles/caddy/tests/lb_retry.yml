@@ -25,6 +25,7 @@
     caddy_l4_proxies: []
     caddy_allowed_sources: []
     caddy_authentik_upstreams: ["http://stub:9000"]
+    caddy_stream_close_delay: 10s
     # Port 8081 on the stub has no listener, so it refuses every connection.
     caddy_routes:
       - name: retrying

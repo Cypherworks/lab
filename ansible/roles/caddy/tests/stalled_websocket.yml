@@ -1,0 +1,194 @@
+---
+# Runs the rendered Caddyfile on real Caddy with a websocket route whose
+# upstream keeps sending, like a camera stream, to a viewer that has stopped
+# reading, like a phone gone to sleep. A reload closes the old config's
+# websockets by writing a close frame, which blocks on that viewer; without
+# a stream close delay the write runs inside the reload, so `caddy reload`
+# never returns and Ansible's Reload Caddy hangs with it. Proves the reload
+# returns and the new config serves. Only the DNS-01 TLS line changes, as the
+# stock image has no route53 module, so clients skip verifying its internal
+# cert. Needs Docker and internet for images. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/caddy/tests/stalled_websocket.yml
+- name: Verify a reload returns while a websocket viewer has stalled
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: caddy-stalled-ws-test
+    _dir: "{{ playbook_dir }}/.stalled_websocket"
+    _caddy_ip: 172.30.96.10
+    _viewer_ip: 172.30.96.20
+    _client: 172.30.96.30
+    caddy_domain: stall.test
+    caddy_acme_email: test@stall.test
+    caddy_l4_proxies: []
+    caddy_allowed_sources: []
+    caddy_authentik_upstreams: []
+    # The role's own default, so this proves what ships.
+    caddy_stream_close_delay: >-
+      {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../defaults/main.yml')
+      | from_yaml).caddy_stream_close_delay }}
+    caddy_routes:
+      - name: camera
+        host: camera.stall.test
+        upstream: "http://stub:8081"
+    # Accepts any websocket, then sends 60 kB frames until the socket fails.
+    _stub: |
+      import base64, hashlib, socketserver
+      GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+      class WS(socketserver.StreamRequestHandler):
+          def handle(self):
+              key = b""
+              while True:
+                  line = self.rfile.readline().strip()
+                  if not line:
+                      break
+                  name, _, value = line.partition(b":")
+                  if name.lower() == b"sec-websocket-key":
+                      key = value.strip()
+              accept = base64.b64encode(hashlib.sha1(key + GUID).digest())
+              self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                               b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+              payload = b"v" * 60000
+              frame = bytes([0x82, 127]) + len(payload).to_bytes(8, "big") + payload
+              try:
+                  while True:
+                      self.wfile.write(frame)
+              except OSError:
+                  return
+      socketserver.ThreadingTCPServer(("0.0.0.0", 8081), WS).serve_forever()
+    # Opens the websocket, prints the status line, then never reads again.
+    _viewer: |
+      import base64, os, socket, ssl, time
+      key = base64.b64encode(os.urandom(16))
+      ctx = ssl.create_default_context()
+      ctx.check_hostname = False
+      ctx.verify_mode = ssl.CERT_NONE
+      ctx.set_alpn_protocols(["http/1.1"])
+      raw = socket.create_connection(("{{ _caddy_ip }}", 443))
+      raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+      s = ctx.wrap_socket(raw, server_hostname="camera.stall.test")
+      s.sendall(b"GET / HTTP/1.1\r\nHost: camera.stall.test\r\nUpgrade: websocket\r\n"
+                b"Connection: Upgrade\r\nSec-WebSocket-Key: " + key + b"\r\n"
+                b"Sec-WebSocket-Version: 13\r\n\r\n")
+      print(s.recv(200).split(b"\r\n")[0].decode(), flush=True)
+      time.sleep(3600)
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f caddy-stall-caddy caddy-stall-stub caddy-stall-viewer 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Create the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Render the role's Caddyfile
+      ansible.builtin.template:
+        src: ../templates/Caddyfile.j2
+        dest: "{{ _dir }}/Caddyfile"
+        mode: "0644"
+
+    - name: Swap DNS-01 for an internal issuer
+      ansible.builtin.replace:
+        path: "{{ _dir }}/Caddyfile"
+        regexp: 'dns route53'
+        replace: 'issuer internal'
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create --subnet 172.30.96.0/24 {{ _net }}
+      changed_when: true
+
+    - name: Start the streaming upstream
+      ansible.builtin.command:
+        argv: [docker, run, -d, --name, caddy-stall-stub, --network, "{{ _net }}", --network-alias, stub,
+               python:3.13-alpine, python3, -c, "{{ _stub }}"]
+      changed_when: true
+
+    # The directory, not the file, so the edit below reaches the container.
+    - name: Start Caddy
+      ansible.builtin.command: >-
+        docker run -d --name caddy-stall-caddy --network {{ _net }} --ip {{ _caddy_ip }}
+        -v {{ _dir }}:/etc/caddy:ro caddy:2
+      changed_when: true
+
+    - name: Wait for the Caddy listener
+      ansible.builtin.command: >-
+        docker run --rm --network {{ _net }} --ip {{ _client }} curlimages/curl:8.11.1
+        -sk -o /dev/null -w '%{http_code}' --resolve other.stall.test:443:{{ _caddy_ip }}
+        https://other.stall.test/
+      register: _up
+      until: _up.stdout == "200"
+      retries: 20
+      delay: 2
+      changed_when: false
+      failed_when: false
+
+    - name: Open the websocket from a viewer that stops reading
+      ansible.builtin.command:
+        argv: [docker, run, -d, --name, caddy-stall-viewer, --network, "{{ _net }}", --ip, "{{ _viewer_ip }}",
+               python:3.13-alpine, python3, -c, "{{ _viewer }}"]
+      changed_when: true
+
+    - name: Wait for the websocket to open
+      ansible.builtin.command: docker logs caddy-stall-viewer
+      register: _opened
+      until: "'101' in _opened.stdout"
+      retries: 20
+      delay: 2
+      changed_when: false
+      failed_when: false
+
+    # Long enough for the stream to fill the viewer's buffers and Caddy's.
+    - name: Let the stream back up
+      ansible.builtin.wait_for:
+        timeout: 5
+
+    - name: Change the config
+      ansible.builtin.replace:
+        path: "{{ _dir }}/Caddyfile"
+        regexp: 'respond "lab ingress"'
+        replace: 'respond "lab ingress, reloaded"'
+
+    - name: Reload as the role's handler does, giving up after 30s
+      ansible.builtin.command: >-
+        docker exec caddy-stall-caddy timeout 30
+        caddy reload --adapter caddyfile --config /etc/caddy/Caddyfile
+      register: _reload
+      changed_when: false
+      failed_when: false
+
+    - name: Ask for the changed page
+      ansible.builtin.command: >-
+        docker run --rm --network {{ _net }} --ip {{ _client }} curlimages/curl:8.11.1
+        -sk --resolve other.stall.test:443:{{ _caddy_ip }} https://other.stall.test/
+      register: _after
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the containers
+      ansible.builtin.shell: >-
+        docker rm -f caddy-stall-caddy caddy-stall-stub caddy-stall-viewer;
+        docker network rm {{ _net }}
+      changed_when: true
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert the reload returns and the new config serves
+      ansible.builtin.assert:
+        that:
+          - "'101' in _opened.stdout"
+          - _reload.rc == 0
+          - _after.stdout == "lab ingress, reloaded"
+        fail_msg: >-
+          viewer={{ _opened.stdout }} reload rc={{ _reload.rc }} {{ _reload.stderr[-300:] }}
+          after={{ _after.stdout }}
