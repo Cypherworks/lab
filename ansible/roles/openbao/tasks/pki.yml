@@ -62,3 +62,10 @@
       loop_control:
         label: "{{ item.name }}"
       changed_when: true
+
+- name: Reconcile the intermediate CAs
+  ansible.builtin.include_tasks: pki_intermediate.yml
+  loop: "{{ openbao_pki_intermediates }}"
+  loop_control:
+    loop_var: openbao_pki_int
+    label: "{{ openbao_pki_int.mount }}"

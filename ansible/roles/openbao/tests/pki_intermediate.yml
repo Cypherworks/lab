@@ -1,0 +1,270 @@
+---
+# Initialises a fresh OpenBao with an intermediate CA mount signed by the
+# root, one exact-name client role on it, and an AppRole that may only issue
+# from that role, on systemd in a privileged throwaway container with moto
+# standing in for AWS KMS and SSM. Proves the intermediate chains to the root
+# with a path length of 0 and a name constraint, is signed once and left alone
+# by a second converge, issues a client-only leaf for the exact name and
+# refuses any other name, and that the AppRole can't issue from the root or
+# sign a CSR. Needs Docker, the community.docker collection, and internet for
+# images, debs and pip. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=$PWD/roles ansible-playbook -i localhost, \
+#     roles/openbao/tests/pki_intermediate.yml
+- name: Boot a fake AWS and a systemd host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: openbao-int-test
+    _aws: openbao-int-aws
+    _host: openbao-int-host
+    _make_key: >-
+      import boto3;
+      print(boto3.client('kms', endpoint_url='http://127.0.0.1:5000',
+      region_name='eu-west-2', aws_access_key_id='fake',
+      aws_secret_access_key='fake').create_key()['KeyMetadata']['KeyId'])
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _host }} {{ _aws }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create {{ _net }}
+      changed_when: true
+
+    - name: Start moto as KMS and SSM
+      ansible.builtin.command: >-
+        docker run -d --name {{ _aws }} --network {{ _net }} python:3.13-alpine
+        sh -c "pip install -q 'moto[server]' && exec moto_server -H 0.0.0.0 -p 5000"
+      changed_when: true
+
+    - name: Create the unseal and recovery keys
+      ansible.builtin.command: docker exec {{ _aws }} python3 -c "{{ _make_key }}"
+      register: _keys
+      until: _keys.rc == 0
+      retries: 40
+      delay: 3
+      changed_when: true
+      loop: [unseal, recovery]
+
+    - name: Boot systemd on Debian 13, as the service containers run
+      ansible.builtin.command: >-
+        docker run -d --name {{ _host }} --privileged --cgroupns=host
+        --tmpfs /run --tmpfs /run/lock --network {{ _net }} debian:13 sh -c
+        'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv
+        python3 python3-apt ca-certificates openssl jq && exec /lib/systemd/systemd'
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: docker exec {{ _host }} systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Read the architecture
+      ansible.builtin.command: docker exec {{ _host }} dpkg --print-architecture
+      register: _arch
+      changed_when: false
+
+    - name: Target the container
+      ansible.builtin.add_host:
+        name: "{{ _host }}"
+        ansible_connection: community.docker.docker
+        ansible_become: false
+        ansible_python_interpreter: /usr/bin/python3
+        openbao_arch: "{{ _arch.stdout }}"
+        openbao_kms_key_id: "{{ _keys.results[0].stdout }}"
+        openbao_recovery_kms_key_id: "{{ _keys.results[1].stdout }}"
+        openbao_kms_endpoint: "http://{{ _aws }}:5000"
+        openbao_aws_cli_env:
+          AWS_ACCESS_KEY_ID: fake-access
+          AWS_SECRET_ACCESS_KEY: fake-secret
+          AWS_DEFAULT_REGION: eu-west-2
+          AWS_ENDPOINT_URL: "http://{{ _aws }}:5000"
+
+- name: Converge with a broker intermediate and an AppRole that issues from it
+  hosts: openbao-int-host
+  gather_facts: false
+  vars:
+    openbao_init_host: openbao-int-host
+    openbao_api_addr: https://127.0.0.1:8200
+    openbao_cluster_addr: https://127.0.0.1:8201
+    openbao_aws_region: eu-west-2
+    openbao_aws_access_key_id: fake-access
+    openbao_aws_secret_access_key: fake-secret
+    openbao_deb_sha256_by_arch:
+      amd64: 42bd0890a8e2060e5f29410ea828ee047aa2de21028045731a0516d5a532928c
+      arm64: f9f40f906aaf673f536e59e45be3f485408b36cdb75697e89bb5201b8545dc46
+    openbao_kms_plugin_binary_by_arch:
+      amd64: openbao-plugin-kms-aws_linux_amd64_v1
+      arm64: openbao-plugin-kms-aws_linux_arm64_v8
+    openbao_kms_plugin_sha256_by_arch:
+      amd64: f00ebed7fa1cbec080e0fed908e167125bc14b266df7e4af845f82aa4650ed4e
+      arm64: 8f173d8590d3df52c3501dd3af79b5f90fbc8ae4386b04abb706ca8b82a55b23
+    openbao_deb_sha256: "{{ openbao_deb_sha256_by_arch[openbao_arch] }}"
+    openbao_kms_plugin_binary: "{{ openbao_kms_plugin_binary_by_arch[openbao_arch] }}"
+    openbao_kms_plugin_sha256: "{{ openbao_kms_plugin_sha256_by_arch[openbao_arch] }}"
+    openbao_auto_init: true
+    openbao_ssm_recovery_param: /openbao/recovery-keys
+    openbao_ssm_provisioner_param: /openbao/provisioner-creds
+    openbao_pki_root_common_name: Intermediate Test Root CA
+    openbao_pki_intermediates:
+      - mount: pki-broker
+        common_name: Broker Test Intermediate CA
+        ttl: 8760h
+        permitted_dns_domains: broker.example.test
+        roles:
+          - name: broker
+            allowed_domains: broker.example.test
+            server_flag: false
+            max_ttl: 24h
+    openbao_policies:
+      - name: broker-issue
+        rules: |
+          path "pki-broker/issue/broker" { capabilities = ["update"] }
+    openbao_approles:
+      - {name: broker, policies: [broker-issue], ssm_param: /openbao/broker-creds}
+    _env:
+      BAO_ADDR: https://127.0.0.1:8200
+      BAO_SKIP_VERIFY: "true"
+  tasks:
+    - name: Converge
+      ansible.builtin.include_role:
+        name: openbao
+
+    - name: Read the intermediate after the first converge
+      environment: "{{ _env }}"
+      ansible.builtin.command: bao read -field=certificate pki-broker/cert/ca
+      register: _int_first
+      changed_when: false
+
+    - name: Converge again
+      ansible.builtin.include_role:
+        name: openbao
+
+    - name: Read the intermediate and the root after the second converge
+      environment: "{{ _env }}"
+      ansible.builtin.command: "bao read -field=certificate {{ item }}/cert/ca"
+      loop: [pki-broker, pki]
+      register: _cas
+      changed_when: false
+
+    - name: Write the root and the intermediate for openssl
+      ansible.builtin.copy:
+        content: "{{ item.stdout }}\n"
+        dest: "/tmp/{{ item.item }}.pem"
+        mode: "0644"
+      loop: "{{ _cas.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Inspect the intermediate
+      ansible.builtin.command: >-
+        openssl x509 -in /tmp/pki-broker.pem -noout -subject -issuer
+        -ext basicConstraints,nameConstraints
+      register: _int_text
+      changed_when: false
+
+    - name: Assert the intermediate was signed once, by the root, and constrained
+      ansible.builtin.assert:
+        that:
+          - _int_first.stdout == _cas.results[0].stdout
+          - _int_text.stdout is search('subject=CN ?= ?Broker Test Intermediate CA')
+          - _int_text.stdout is search('issuer=CN ?= ?Intermediate Test Root CA')
+          - _int_text.stdout is search('CA:TRUE, pathlen:0')
+          - _int_text.stdout is search('Permitted:\s+DNS:broker\.example\.test')
+        fail_msg: "{{ _int_text.stdout }}"
+
+    - name: Read the broker AppRole's creds
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/broker-creds --with-decryption
+        --query Parameter.Value --output text
+      register: _stored
+      changed_when: false
+      no_log: true
+
+    - name: Log in as the broker AppRole
+      environment: "{{ _env }}"
+      vars:
+        _creds: "{{ _stored.stdout | from_json }}"
+      ansible.builtin.command:
+        argv: [bao, write, -field=token, auth/approle/login, "role_id={{ _creds.role_id }}",
+               "secret_id={{ _creds.secret_id }}"]
+      register: _login
+      changed_when: false
+      no_log: true
+
+    - name: Issue for the exact name, another name, a subdomain, from the root and by CSR
+      environment: "{{ _env | combine({'BAO_TOKEN': _login.stdout}) }}"
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [bao, write, -field=certificate, pki-broker/issue/broker, common_name=broker.example.test, ttl=1h]
+        - [bao, write, -field=certificate, pki-broker/issue/broker, common_name=other.example.test, ttl=1h]
+        - [bao, write, -field=certificate, pki-broker/issue/broker, common_name=x.broker.example.test, ttl=1h]
+        - [bao, write, -field=certificate, pki/issue/broker, common_name=broker.example.test, ttl=1h]
+        - [bao, write, -field=certificate, pki-broker/sign/broker, csr=not-a-csr, ttl=1h]
+      loop_control:
+        label: "{{ item[3] }} {{ item[4] }}"
+      register: _issues
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Write the issued leaf for openssl
+      ansible.builtin.copy:
+        content: "{{ _issues.results[0].stdout }}\n"
+        dest: /tmp/leaf.pem
+        mode: "0644"
+
+    - name: Inspect the leaf and verify its chain
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        openssl x509 -in /tmp/leaf.pem -noout -ext basicConstraints,keyUsage,extendedKeyUsage;
+        openssl verify -CAfile /tmp/pki.pem -untrusted /tmp/pki-broker.pem /tmp/leaf.pem
+      args:
+        executable: /bin/bash
+      register: _leaf
+      changed_when: false
+      failed_when: false
+
+    - name: Assert only the exact name issues, client-only, chained to the root
+      vars:
+        _errors: "{{ _issues.results | map(attribute='stderr') | list }}"
+      ansible.builtin.assert:
+        that:
+          - _issues.results[0].rc == 0
+          - _leaf.rc == 0
+          - _leaf.stdout is search('/tmp/leaf.pem: OK')
+          - _leaf.stdout is search('CA:FALSE')
+          - _leaf.stdout is search('Digital Signature')
+          - _leaf.stdout is search('TLS Web Client Authentication')
+          - _leaf.stdout is not search('TLS Web Server Authentication')
+          - _errors[1] is search('not allowed')
+          - _errors[2] is search('not allowed')
+          - _errors[3] is search('permission denied')
+          - _errors[4] is search('permission denied')
+        fail_msg: "leaf: {{ _leaf.stdout }} {{ _leaf.stderr }}; errors: {{ _errors }}"
+
+- name: Remove the containers
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Remove the host and the fake AWS
+      ansible.builtin.command: docker rm -f openbao-int-host openbao-int-aws
+      changed_when: true
+
+    - name: Remove the network
+      ansible.builtin.command: docker network rm openbao-int-test
+      changed_when: true

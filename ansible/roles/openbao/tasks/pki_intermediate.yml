@@ -1,0 +1,105 @@
+---
+# One intermediate CA: its own mount, signed once by the root like the root's
+# own guard, then its URLs and issuing roles re-applied every run.
+- name: Check the intermediate's settings
+  ansible.builtin.assert:
+    that:
+      - openbao_pki_int.mount | default('') | length > 0
+      - openbao_pki_int.mount != openbao_pki_mount
+      - openbao_pki_int.common_name | default('') | length > 0
+      - openbao_pki_int.ttl | default('') | length > 0
+      - openbao_pki_int.roles | default([]) | map(attribute='name') | select | list | length == openbao_pki_int.roles | default([]) | length
+    fail_msg: >-
+      openbao_pki_intermediates entries need mount (not {{ openbao_pki_mount }}),
+      common_name, ttl and a name on every role.
+
+- name: Reconcile intermediate {{ openbao_pki_int.mount }}
+  environment:
+    BAO_ADDR: "{{ openbao_api_addr }}"
+    BAO_TOKEN: "{{ openbao_mgmt_token }}"
+    BAO_SKIP_VERIFY: "true"
+  block:
+    - name: Enable the intermediate's PKI mount
+      ansible.builtin.command:
+        cmd: "bao secrets enable -path={{ openbao_pki_int.mount }} pki"
+      register: openbao_pki_int_enable
+      changed_when: openbao_pki_int_enable.rc == 0
+      failed_when:
+        - openbao_pki_int_enable.rc != 0
+        - "'path is already in use' not in openbao_pki_int_enable.stderr"
+
+    - name: Tune the intermediate's max lease TTL
+      ansible.builtin.command:
+        cmd: "bao secrets tune -max-lease-ttl={{ openbao_pki_int.ttl }} {{ openbao_pki_int.mount }}"
+      changed_when: true
+
+    - name: Check whether the intermediate is already signed
+      ansible.builtin.command:
+        cmd: "bao read -field=certificate {{ openbao_pki_int.mount }}/cert/ca"
+      register: openbao_pki_int_ca
+      changed_when: false
+      failed_when: false
+
+    - name: Generate, sign and import the intermediate once
+      when: openbao_pki_int_ca.rc != 0 or (openbao_pki_int_ca.stdout | trim | length == 0)
+      block:
+        - name: Generate the intermediate's key and CSR
+          ansible.builtin.command:
+            argv:
+              - bao
+              - write
+              - -field=csr
+              - "{{ openbao_pki_int.mount }}/intermediate/generate/internal"
+              - "common_name={{ openbao_pki_int.common_name }}"
+          register: openbao_pki_int_csr
+          changed_when: true
+
+        - name: Sign the intermediate with the root
+          ansible.builtin.command:
+            argv: >-
+              {{ ['bao', 'write', '-field=certificate',
+                  openbao_pki_mount ~ '/root/sign-intermediate',
+                  'csr=' ~ openbao_pki_int_csr.stdout,
+                  'common_name=' ~ openbao_pki_int.common_name,
+                  'ttl=' ~ openbao_pki_int.ttl,
+                  'max_path_length=0']
+                 + (['permitted_dns_domains=' ~ openbao_pki_int.permitted_dns_domains]
+                    if openbao_pki_int.permitted_dns_domains is defined else []) }}
+          register: openbao_pki_int_signed
+          changed_when: true
+
+        - name: Import the signed intermediate
+          ansible.builtin.command:
+            argv:
+              - bao
+              - write
+              - "{{ openbao_pki_int.mount }}/intermediate/set-signed"
+              - "certificate={{ openbao_pki_int_signed.stdout }}"
+          changed_when: true
+
+    - name: Configure the intermediate's issuing and CRL URLs
+      ansible.builtin.command:
+        argv:
+          - bao
+          - write
+          - "{{ openbao_pki_int.mount }}/config/urls"
+          - "issuing_certificates={{ openbao_pki_int.issuing_url }}"
+          - "crl_distribution_points={{ openbao_pki_int.crl_url }}"
+      when: openbao_pki_int.issuing_url | default('') | length > 0
+      changed_when: true
+
+    - name: Create the intermediate's issuing roles
+      vars:
+        openbao_pki_int_role: >-
+          {{ openbao_pki_intermediate_role_defaults | combine(item)
+             | dict2items | rejectattr('key', 'eq', 'name') }}
+      ansible.builtin.command:
+        argv: >-
+          {{ ['bao', 'write', openbao_pki_int.mount ~ '/roles/' ~ item.name]
+             + (openbao_pki_int_role | map(attribute='key')
+                | zip(openbao_pki_int_role | map(attribute='value') | map('string'))
+                | map('join', '=') | list) }}
+      loop: "{{ openbao_pki_int.roles | default([]) }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: true
