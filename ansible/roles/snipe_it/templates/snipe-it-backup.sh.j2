@@ -1,0 +1,15 @@
+#!/bin/sh
+# Managed by the snipe_it role. Writes Snipe-IT's own backup (a zip of the
+# database dump, uploads and API keys) to the path given, then removes the
+# copy left in the data volume, even if a step fails.
+#
+#   snipe-it-backup /path/to/snipe-it.zip
+set -eu
+out="$1"
+name="backup-$$"
+# Snipe-IT's backup config puts its filename_prefix before any --filename.
+zip="/var/lib/snipeit/dumps/snipe-it-$name.zip"
+cd {{ snipe_it_compose_dir }}
+trap 'docker compose exec -T app rm -f "$zip"' EXIT
+docker compose exec -T -u docker app php artisan snipeit:backup --filename="$name"
+docker compose cp "app:$zip" "$out"

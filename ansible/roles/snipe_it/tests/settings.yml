@@ -1,0 +1,193 @@
+---
+# Renders the role's environment file, compose and backup script and checks
+# them: both images pinned by digest, MariaDB as a sidecar the app waits on,
+# the secrets reaching both containers only as files, TLS-only cookies and
+# URLs for an https address, the proxies trusted, password sign-in refused
+# under REQUIRE_SAML, mail kept in the log, backups that leave the .env out,
+# and a backup script that dumps as the app's own user and always clears its
+# copy in the volume. No secret reaches any rendered file. Then feeds bad
+# input to the role's checks and asserts each fails with the expected
+# message and never prints a secret. No Docker. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/snipe_it/tests/settings.yml
+- name: Verify the Snipe-IT settings
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _app_key: "base64:dGVzdC1vbmx5LXNuaXBlLWl0LWFwcC1rZXktMzJieXQ="
+    _db_password: "test-only-snipe-it-db-password-value"
+    _db_root_password: "test-only-snipe-it-db-root-password-value"
+    _good:
+      snipe_it_url: https://assets.example.com
+      snipe_it_trusted_proxies: [192.0.2.11, 192.0.2.12]
+      snipe_it_require_saml: true
+      snipe_it_app_key: "{{ _app_key }}"
+      snipe_it_db_password: "{{ _db_password }}"
+      snipe_it_db_root_password: "{{ _db_root_password }}"
+    _plain: "{{ _good | combine({'snipe_it_url': 'http://127.0.0.1', 'snipe_it_trusted_proxies': [], 'snipe_it_require_saml': false}) }}"
+    _secrets:
+      - "{{ _app_key }}"
+      - "{{ _db_password }}"
+      - "{{ _db_root_password }}"
+    _valid: "{{ _good }}"
+    # Each case: what it changes in _valid, then text its failure must hold.
+    _bad_inputs:
+      - vars: {snipe_it_app_key: ""}
+        message: snipe_it_app_key is required
+      - vars: {snipe_it_app_key: "test-only-app-key-missing-its-prefix"}
+        message: "snipe_it_app_key must be base64: and 32 bytes of base64"
+      - vars: {snipe_it_app_key: "base64:dG9vLXNob3J0"}
+        message: "snipe_it_app_key must be base64: and 32 bytes of base64"
+      - vars: {snipe_it_db_password: ""}
+        message: snipe_it_db_password is required
+      - vars: {snipe_it_db_password: "too-short-example"}
+        message: snipe_it_db_password needs at least 24 of A-Z a-z 0-9 _ -
+      - vars: {snipe_it_db_password: "has'a-quote-0123456789abcdef"}
+        message: snipe_it_db_password needs at least 24 of A-Z a-z 0-9 _ -
+      - vars: {snipe_it_db_root_password: ""}
+        message: snipe_it_db_root_password is required
+      - vars: {snipe_it_db_root_password: "too-short-example"}
+        message: snipe_it_db_root_password needs at least 24 of A-Z a-z 0-9 _ -
+      - vars: {snipe_it_url: ""}
+        message: snipe_it_url is required
+      - vars: {snipe_it_url: assets.example.com}
+        message: "snipe_it_url must start with http:// or https:// and have no trailing slash: assets.example.com"
+      - vars: {snipe_it_url: https://assets.example.com/}
+        message: "snipe_it_url must start with http:// or https:// and have no trailing slash: https://assets.example.com/"
+      - vars: {snipe_it_trusted_proxies: ["192.0.2.11", "*"]}
+        message: "snipe_it_trusted_proxies holds only IP addresses and CIDR ranges: ['192.0.2.11', '*']"
+      - vars: {snipe_it_trusted_proxies: "192.0.2.11"}
+        message: "snipe_it_trusted_proxies holds only IP addresses and CIDR ranges: 192.0.2.11"
+  # Play vars, below the task vars each case sets (include_vars would win).
+  vars_files:
+    - ../defaults/main.yml
+  tasks:
+    - name: Render the environment, compose and backup script
+      ansible.builtin.set_fact:
+        _env: "{{ lookup('ansible.builtin.template', '../templates/app.env.j2', template_vars=_good) }}"
+        _env_plain: "{{ lookup('ansible.builtin.template', '../templates/app.env.j2', template_vars=_plain) }}"
+        _compose: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) | from_yaml }}"
+        _compose_text: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) }}"
+        _backup: "{{ lookup('ansible.builtin.template', '../templates/snipe-it-backup.sh.j2', template_vars=_good) }}"
+
+    - name: Assert the app runs in production against the MariaDB sidecar
+      ansible.builtin.assert:
+        that:
+          - "_env is search('(?m)^APP_ENV=production$')"
+          - "_env is search('(?m)^APP_DEBUG=false$')"
+          - "_env is search('(?m)^DB_CONNECTION=mariadb$')"
+          - "_env is search('(?m)^DB_HOST=db$')"
+          - "_env is search('(?m)^DB_PORT=3306$')"
+          - "_env is search('(?m)^DB_DATABASE=snipeit$')"
+          - "_env is search('(?m)^DB_USERNAME=snipeit$')"
+          - "_env is search('(?m)^LOG_CHANNEL=stderr$')"
+        fail_msg: "{{ _env }}"
+
+    - name: Assert the secrets reach the app only as files
+      ansible.builtin.assert:
+        that:
+          - "_env is search('(?m)^APP_KEY_FILE=/run/secrets/app_key$')"
+          - "_env is search('(?m)^DB_PASSWORD_FILE=/run/secrets/db_password$')"
+          - "_env is not search('(?m)^(APP_KEY|DB_PASSWORD)=')"
+        fail_msg: "{{ _env }}"
+
+    - name: Assert an https address gets TLS-only URLs and cookies, and trusts only the proxies
+      ansible.builtin.assert:
+        that:
+          - "_env is search('(?m)^APP_URL=https://assets.example.com$')"
+          - "_env is search('(?m)^APP_FORCE_TLS=true$')"
+          - "_env is search('(?m)^SECURE_COOKIES=true$')"
+          - "_env is search('(?m)^APP_TRUSTED_PROXIES=192.0.2.11,192.0.2.12$')"
+          - "_env_plain is search('(?m)^APP_URL=http://127.0.0.1$')"
+          - "_env_plain is search('(?m)^APP_FORCE_TLS=false$')"
+          - "_env_plain is search('(?m)^SECURE_COOKIES=false$')"
+          - "_env_plain is not search('APP_TRUSTED_PROXIES')"
+        fail_msg: "{{ _env }} --- {{ _env_plain }}"
+
+    - name: Assert REQUIRE_SAML follows the switch
+      ansible.builtin.assert:
+        that:
+          - "_env is search('(?m)^REQUIRE_SAML=true$')"
+          - "_env_plain is search('(?m)^REQUIRE_SAML=false$')"
+        fail_msg: "{{ _env }} --- {{ _env_plain }}"
+
+    - name: Assert mail stays in the log and backups are consistent, kept and free of the .env
+      ansible.builtin.assert:
+        that:
+          - "_env is search('(?m)^MAIL_MAILER=log$')"
+          - "_env is search('(?m)^DB_DUMP_SINGLE_TRANSACTION=true$')"
+          - "_env is search('(?m)^BACKUP_ENV=false$')"
+          - "_env is search('(?m)^ALLOW_BACKUP_DELETE=false$')"
+          - "_env is search('(?m)^ALLOW_DATA_PURGE=false$')"
+        fail_msg: "{{ _env }}"
+
+    - name: Assert the compose runs both pinned images, the app waiting on a healthy database
+      vars:
+        _app: "{{ _compose.services.app }}"
+        _db: "{{ _compose.services.db }}"
+      ansible.builtin.assert:
+        that:
+          - _app.image == snipe_it_image
+          - _app.image is search('^snipe/snipe-it:v[0-9.]+@sha256:[0-9a-f]{64}$')
+          - _db.image == snipe_it_mariadb_image
+          - _db.image is search('^mariadb:[0-9.]+@sha256:[0-9a-f]{64}$')
+          - _app.depends_on.db.condition == 'service_healthy'
+          - _db.healthcheck.test == ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+          - _app.env_file == [snipe_it_compose_dir ~ '/app.env']
+          - _app.ports == [snipe_it_http_port ~ ':80']
+          - _db.ports is not defined
+          - "'snipe-it-data:/var/lib/snipeit' in _app.volumes"
+          - "'snipe-it-db:/var/lib/mysql' in _db.volumes"
+          - "_app.logging == {'driver': 'journald'}"
+          - "_db.logging == {'driver': 'journald'}"
+          - _app.restart == 'unless-stopped'
+          - _db.restart == 'unless-stopped'
+          - _compose.volumes.keys() | sort == ['snipe-it-data', 'snipe-it-db']
+        fail_msg: "{{ _compose | to_json }}"
+
+    - name: Assert each container gets only its own secrets, as files
+      vars:
+        _app: "{{ _compose.services.app }}"
+        _db: "{{ _compose.services.db }}"
+      ansible.builtin.assert:
+        that:
+          - _app.secrets | sort == ['app_key', 'db_password']
+          - _db.secrets | sort == ['db_password', 'db_root_password']
+          - _db.environment.MARIADB_DATABASE == 'snipeit'
+          - _db.environment.MARIADB_USER == 'snipeit'
+          - _db.environment.MARIADB_PASSWORD_FILE == '/run/secrets/db_password'
+          - _db.environment.MARIADB_ROOT_PASSWORD_FILE == '/run/secrets/db_root_password'
+          - _db.environment.keys() | select('match', '.*PASSWORD$') | list == []
+          - _compose.secrets.app_key.file == snipe_it_compose_dir ~ '/secrets/app_key'
+          - _compose.secrets.db_password.file == snipe_it_compose_dir ~ '/secrets/db_password'
+          - _compose.secrets.db_root_password.file == snipe_it_compose_dir ~ '/secrets/db_root_password'
+        fail_msg: "{{ _compose | to_json }}"
+
+    - name: Assert the backup script dumps as the app's user and always clears its copy
+      ansible.builtin.assert:
+        that:
+          - "_backup is search('(?m)^set -eu$')"
+          - "_backup is search('(?m)^cd ' ~ snipe_it_compose_dir ~ '$')"
+          - "_backup is search('exec -T -u docker app php artisan snipeit:backup --filename=\"\\$name\"')"
+          - "_backup is search('(?m)^zip=\"/var/lib/snipeit/dumps/snipe-it-\\$name.zip\"$')"
+          - "_backup is search('cp \"app:\\$zip\" \"\\$out\"')"
+          - "_backup is search(\"(?m)^trap '.*rm -f \\\"\\$zip\\\".*' EXIT$\")"
+          - _backup.index('trap ') < _backup.index('snipeit:backup')
+        fail_msg: "{{ _backup }}"
+
+    - name: Assert no secret reaches the environment, compose or backup script
+      ansible.builtin.assert:
+        that:
+          - _secrets | select('in', _env) | list == []
+          - _secrets | select('in', _compose_text) | list == []
+          - _secrets | select('in', _backup) | list == []
+        fail_msg: secrets found outside the secret files
+
+    - name: Assert each bad input fails for the right reason
+      ansible.builtin.include_tasks: _bad_input.yml
+      loop: "{{ _bad_inputs }}"
+      loop_control:
+        loop_var: _case
+        label: "{{ _case.message }}"

@@ -1,0 +1,87 @@
+---
+# Docker itself comes from the shared `docker` role (meta dependency).
+- name: Check the secrets, URL and proxies
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Create the snipe-it directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ snipe_it_compose_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the secrets directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ snipe_it_compose_dir }}/secrets"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Both images read these as root before they drop privileges.
+- name: Write the secret files
+  become: true
+  ansible.builtin.copy:
+    content: "{{ item.value }}"
+    dest: "{{ snipe_it_compose_dir }}/secrets/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - {name: app_key, value: "{{ snipe_it_app_key }}"}
+    - {name: db_password, value: "{{ snipe_it_db_password }}"}
+    - {name: db_root_password, value: "{{ snipe_it_db_root_password }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  notify: Restart snipe-it
+
+- name: Render the snipe-it environment
+  become: true
+  ansible.builtin.template:
+    src: app.env.j2
+    dest: "{{ snipe_it_compose_dir }}/app.env"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Render the snipe-it compose
+  become: true
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ snipe_it_compose_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the snipe-it backup script
+  become: true
+  ansible.builtin.template:
+    src: snipe-it-backup.sh.j2
+    dest: /usr/local/bin/snipe-it-backup
+    owner: root
+    group: root
+    mode: "0755"
+
+# A changed environment or compose recreates the containers here.
+- name: Start snipe-it
+  become: true
+  community.docker.docker_compose_v2:
+    project_src: "{{ snipe_it_compose_dir }}"
+    state: present
+    pull: missing
+
+- name: Apply a pending restart
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for snipe-it's health check
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ snipe_it_http_port }}/health"
+    status_code: 200
+  register: _snipe_it_health
+  until: _snipe_it_health.status == 200
+  retries: 60
+  delay: 5

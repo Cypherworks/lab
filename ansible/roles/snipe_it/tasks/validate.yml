@@ -1,0 +1,61 @@
+---
+# Refuses bad input before anything is written. An assert prints its
+# expression and message, never a secret's value, so it needs no no_log.
+- name: Check the app key is set
+  ansible.builtin.assert:
+    that: snipe_it_app_key | length > 0
+    fail_msg: snipe_it_app_key is required
+    quiet: true
+
+# Laravel's form: base64: and 32 random bytes, as key:generate --show prints.
+- name: Check the app key is 32 bytes of base64
+  ansible.builtin.assert:
+    that: snipe_it_app_key is match('^base64:[A-Za-z0-9+/]{43}=$')
+    fail_msg: "snipe_it_app_key must be base64: and 32 bytes of base64"
+    quiet: true
+
+- name: Check the database password is set
+  ansible.builtin.assert:
+    that: snipe_it_db_password | length > 0
+    fail_msg: snipe_it_db_password is required
+    quiet: true
+
+- name: Check the database password is long and plain
+  ansible.builtin.assert:
+    that: snipe_it_db_password is match('^[A-Za-z0-9_-]{24,}$')
+    fail_msg: snipe_it_db_password needs at least 24 of A-Z a-z 0-9 _ -
+    quiet: true
+
+- name: Check the database root password is set
+  ansible.builtin.assert:
+    that: snipe_it_db_root_password | length > 0
+    fail_msg: snipe_it_db_root_password is required
+    quiet: true
+
+- name: Check the database root password is long and plain
+  ansible.builtin.assert:
+    that: snipe_it_db_root_password is match('^[A-Za-z0-9_-]{24,}$')
+    fail_msg: snipe_it_db_root_password needs at least 24 of A-Z a-z 0-9 _ -
+    quiet: true
+
+- name: Check the URL is set
+  ansible.builtin.assert:
+    that: snipe_it_url | length > 0
+    fail_msg: snipe_it_url is required
+    quiet: true
+
+# Snipe-IT appends paths such as /setup straight onto APP_URL.
+- name: Check the URL is a web address with no trailing slash
+  ansible.builtin.assert:
+    that: snipe_it_url is match('https?://[^/]+(/.*[^/])?$')
+    fail_msg: "snipe_it_url must start with http:// or https:// and have no trailing slash: {{ snipe_it_url }}"
+    quiet: true
+
+- name: Check the trusted proxies are addresses or ranges
+  ansible.builtin.assert:
+    that:
+      - snipe_it_trusted_proxies is not string
+      - snipe_it_trusted_proxies is sequence
+      - snipe_it_trusted_proxies | reject('match', '^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$') | list == []
+    fail_msg: "snipe_it_trusted_proxies holds only IP addresses and CIDR ranges: {{ snipe_it_trusted_proxies }}"
+    quiet: true

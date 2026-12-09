@@ -1,0 +1,30 @@
+---
+# Snipe-IT, an asset register, on one host via docker compose with MariaDB
+# beside it. Secrets reach both containers as files. Meant to sit behind a
+# TLS reverse proxy; REQUIRE_SAML turns password sign-in off.
+
+snipe_it_compose_dir: /opt/snipe-it
+
+# Both pinned by tag and the tag's index digest; MariaDB is an LTS series.
+snipe_it_image: "snipe/snipe-it:v8.8.6@sha256:9a97631866cf9afb08c041a50d9ec3b6e3fd9f369959a9f6bba3cf08931de889"
+snipe_it_mariadb_image: "mariadb:12.3.4@sha256:627879448e584e4483ca080e2278c504e222324a745185b4e313a4e9a5ae3bba"
+snipe_it_logging_driver: journald  # so the host's log shipper sees it
+
+# Host port published for the app's HTTP (80 in the container).
+snipe_it_http_port: 80
+
+# Required: the proxied URL, with no trailing slash.
+snipe_it_url: ""
+snipe_it_timezone: UTC
+snipe_it_locale: en-US
+
+# Proxies whose X-Forwarded-* headers are believed: addresses or CIDRs.
+snipe_it_trusted_proxies: []
+
+# Refuse passwords, admins too; turn on once SAML is set up in Snipe-IT.
+snipe_it_require_saml: false
+
+# Required secrets (README: how to generate each).
+snipe_it_app_key: ""
+snipe_it_db_password: ""
+snipe_it_db_root_password: ""

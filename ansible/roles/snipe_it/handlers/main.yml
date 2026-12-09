@@ -1,0 +1,8 @@
+---
+# Changed secret files reach the containers on their next start.
+- name: Restart the snipe-it containers
+  become: true
+  community.docker.docker_compose_v2:
+    project_src: "{{ snipe_it_compose_dir }}"
+    state: restarted
+  listen: Restart snipe-it

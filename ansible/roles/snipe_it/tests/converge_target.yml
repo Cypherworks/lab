@@ -1,0 +1,13 @@
+---
+# The converge that converge.yml runs against its test host, with the values
+# it passes in. Not run by hand: it needs the systemd container that playbook
+# boots.
+- name: Converge Snipe-IT
+  hosts: all
+  vars:
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3
+  tasks:
+    - name: Apply the snipe_it role
+      ansible.builtin.include_role:
+        name: snipe_it
