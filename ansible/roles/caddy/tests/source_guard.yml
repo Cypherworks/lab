@@ -23,6 +23,7 @@
     caddy_l4_proxies: []
     caddy_allowed_sources: ["{{ _inside }}/32"]
     caddy_authentik_upstreams: ["http://stub:9000"]
+    caddy_stream_close_delay: 10s
     caddy_routes:
       - { name: scoped, host: gatedopen.guard.test, upstream: "http://stub:8080", any_source: true, sources: ["{{ _outside }}/32"], paths: ["/api/*"] }
       - { name: guardedpage, host: guarded.guard.test, paths: ["/page.html"], page: "{{ _page }}" }
@@ -235,6 +236,7 @@
     caddy_l4_proxies: []
     caddy_allowed_sources: []
     caddy_authentik_upstreams: []
+    caddy_stream_close_delay: 10s
     caddy_routes: []
     _rendered: "{{ lookup('ansible.builtin.template', '../templates/Caddyfile.j2') }}"
   tasks:

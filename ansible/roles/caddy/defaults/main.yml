@@ -25,6 +25,9 @@ caddy_allowed_sources: []
 # sent upstream (e.g. UniFi rejects a proxied Origin/Host).
 caddy_routes: []
 
+# Nonzero, or a websocket viewer that stopped reading hangs every reload.
+caddy_stream_close_delay: 10s
+
 # Raw TCP (layer4) passthrough proxies — needs the caddy-l4 plugin in the binary.
 # No TLS termination, so mutual-TLS backends and cert-pinning clients work through
 # it. Each entry: port, upstreams (list of host:port), lb_policy (default

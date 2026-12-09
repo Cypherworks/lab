@@ -84,6 +84,10 @@
 		redir * {{ route.redirect }}
 {% else %}
 		reverse_proxy {{ route.upstreams | default([route.upstream]) | join(' ') }} {
+{# A reload closes the old config's websockets with a close frame that blocks
+   on a viewer that stopped reading; deferred, it blocks a timer, not the
+   reload. #}
+			stream_close_delay {{ caddy_stream_close_delay }}
 {% if (route.upstreams | default([]) | length > 1) or route.lb_policy is defined %}
 			lb_policy {{ route.lb_policy | default('round_robin') }}
 {% endif %}
