@@ -32,6 +32,23 @@ modules:
       method: GET
       preferred_ip_protocol: "ip4"
 {% endif %}
+{% for t in monitoring_blackbox_service_targets | selectattr('server_name', 'defined') %}
+  # Connects to the URL's host but asks for {{ t.server_name }}, in SNI and Host.
+  https_2xx_{{ t.instance }}:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      fail_if_not_ssl: true
+      preferred_ip_protocol: "ip4"
+      headers:
+        Host: "{{ t.server_name }}"
+      tls_config:
+        server_name: "{{ t.server_name }}"
+{% if monitoring_blackbox_tls_skip_verify | default(false) %}
+        insecure_skip_verify: true
+{% endif %}
+{% endfor %}
 {% if monitoring_blackbox_cctv_targets %}
   # A camera is up when its restream hands back a JPEG frame.
   http_jpeg:

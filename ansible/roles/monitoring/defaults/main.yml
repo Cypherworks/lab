@@ -80,7 +80,7 @@ monitoring_blackbox_verify_interval: "5m"
 # Addresses pinged once per scrape, to count packet loss between scrapes of the
 # 6-hourly speedtest. Plain list; the address becomes the `instance` label.
 monitoring_blackbox_icmp_targets: []
-# Health URLs for the kiosk's tiles and ServiceDown, as {url, instance}.
+# Health URLs for tiles and ServiceDown, {url, instance[, server_name]}.
 monitoring_blackbox_service_targets: []
 # One frame URL per camera, as {url, instance}. Each probe decodes a frame, so
 # they run at their own, slower pace.

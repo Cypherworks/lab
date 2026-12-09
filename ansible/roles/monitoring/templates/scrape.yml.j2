@@ -173,6 +173,8 @@ scrape_configs:
           instance: "{{ t.instance }}"
 {% if t.url is match('http://') %}
           __param_module: http_2xx
+{% elif t.server_name is defined %}
+          __param_module: https_2xx_{{ t.instance }}
 {% endif %}
 {% endfor %}
     relabel_configs:
