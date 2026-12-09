@@ -102,6 +102,22 @@ The PKI reconcile runs only when a management token is available (see Management
 | `openbao_pki_issuing_url` | `""` | Where clients fetch the CA (served via Caddy; site data). |
 | `openbao_pki_crl_url` | `""` | CRL distribution point (site data). |
 | `openbao_pki_roles` | `[]` | Issuing roles, each `{name, allowed_domains, allow_subdomains, max_ttl}`. |
+| `openbao_pki_intermediates` | `[]` | Intermediate CAs, each `{mount, common_name, ttl, permitted_dns_domains?, issuing_url?, crl_url?, roles}`. Each gets its own mount, is signed once by the root with path length 0 (and a DNS name constraint when `permitted_dns_domains` is set), and is never re-signed while it has a CA. The provisioner policy covers each mount. |
+| `openbao_pki_intermediate_role_defaults` | *exact name, no IPs/wildcards, CA:FALSE marked, 72h* | Parameters every intermediate role starts from; a role's own keys override them and are written as-is to `<mount>/roles/<name>`. |
+
+An intermediate for one service's client certificates, issued only for its exact name:
+
+```yaml
+openbao_pki_intermediates:
+  - mount: pki-broker
+    common_name: "Example Broker Intermediate CA"
+    ttl: "43800h"
+    permitted_dns_domains: broker.example.com
+    roles:
+      - { name: broker, allowed_domains: broker.example.com, server_flag: false, max_ttl: "24h" }
+```
+
+Nothing renews an intermediate: it's signed once, so pick a `ttl` well past the service's life and watch its expiry.
 
 ### Listener cert
 

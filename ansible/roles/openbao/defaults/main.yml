@@ -104,6 +104,9 @@ openbao_provisioner_policy_rules: |
   path "auth/oidc/*"                     { capabilities = ["create", "read", "update", "list"] }
   path "auth/approle/*"                  { capabilities = ["create", "read", "update", "list"] }
   path "identity/*"                      { capabilities = ["create", "read", "update", "list"] }
+  {% for _int in openbao_pki_intermediates %}
+  path "{{ _int.mount }}/*" { capabilities = ["create", "read", "update", "list"] }
+  {% endfor %}
 # Computed at run time (the AppRole login token, else the root token). Don't set this.
 openbao_mgmt_token: ""
 
@@ -162,6 +165,22 @@ openbao_pki_root_common_name: ""
 openbao_pki_issuing_url: ""
 openbao_pki_crl_url: ""
 openbao_pki_roles: []
+
+# Intermediate CAs, each its own mount signed once by the root (README).
+openbao_pki_intermediates: []
+
+# Every intermediate role starts from one exact name, no IPs or wildcards.
+openbao_pki_intermediate_role_defaults:
+  allow_bare_domains: true
+  allow_subdomains: false
+  allow_glob_domains: false
+  allow_wildcard_certificates: false
+  allow_localhost: false
+  allow_ip_sans: false
+  server_flag: true
+  client_flag: true
+  basic_constraints_valid_for_non_ca: true
+  max_ttl: "72h"
 
 # Listener cert from the internal PKI — replaces the package's self-signed bootstrap
 # cert so Caddy can verify the upstream against the CA. Issued once and guarded on a
