@@ -52,6 +52,7 @@ INSTALL_LOCK = true
 SECRET_KEY = {{ forgejo_secret_key }}
 INTERNAL_TOKEN = {{ forgejo_internal_token }}
 REVERSE_PROXY_LIMIT = 1
+DISABLE_QUERY_AUTH_TOKEN = true
 
 [oauth2]
 JWT_SECRET = {{ forgejo_jwt_secret }}

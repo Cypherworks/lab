@@ -3,10 +3,10 @@
 # and checks them: Forgejo gets every secret it would otherwise generate and
 # write back (its app.ini is mounted read-only), SQLite and the image's own
 # paths, sign-in only through the OIDC source with no account linking by
-# email, the built-in SSH server on the clone name, and metrics only with a
-# token. The secrets never reach the compose file. Then feeds bad input to the
-# role's checks and asserts each fails with the expected message and never
-# prints a secret. No Docker. From ansible/:
+# email, the built-in SSH server on the clone name, API tokens only from
+# headers, and metrics only with a token. The secrets never reach the compose
+# file. Then feeds bad input to the role's checks and asserts each fails with
+# the expected message and never prints a secret. No Docker. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/forgejo/tests/settings.yml
 - name: Verify the Forgejo settings
@@ -178,6 +178,12 @@
           - "_ini is search('(?m)^USERNAME = preferred_username$')"
           - "_ini is search('(?m)^ACCOUNT_LINKING = disabled$')"
         fail_msg: "{{ _ini | regex_replace('(SECRET_KEY|INTERNAL_TOKEN|JWT_SECRET|TOKEN) = .*', '\\1 = ...') }}"
+
+    - name: Assert API tokens are taken only from headers, never from the URL
+      ansible.builtin.assert:
+        that:
+          - _ini.split('[security]')[1].split('\n[')[0] is search('(?m)^DISABLE_QUERY_AUTH_TOKEN = true$')
+        fail_msg: "keys={{ _ini.splitlines() | map('regex_replace', ' = .*', '') | list }}"
 
     - name: Assert metrics need the token, and stay off without one
       ansible.builtin.assert:
