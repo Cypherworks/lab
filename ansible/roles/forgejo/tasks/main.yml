@@ -1,0 +1,87 @@
+---
+# Docker itself comes from the shared `docker` role (meta dependency).
+- name: Check the secrets, URL and sign-in source
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Create the forgejo directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ forgejo_compose_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Readable by the container's git user (1000), writable by no one in it.
+- name: Render the forgejo app.ini (secrets)
+  become: true
+  ansible.builtin.template:
+    src: app.ini.j2
+    dest: "{{ forgejo_compose_dir }}/app.ini"
+    owner: root
+    group: "1000"
+    mode: "0640"
+  no_log: true
+  notify: Restart forgejo
+
+- name: Render the forgejo compose
+  become: true
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ forgejo_compose_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart forgejo
+
+- name: Install the forgejo dump script
+  become: true
+  ansible.builtin.template:
+    src: forgejo-dump.sh.j2
+    dest: /usr/local/bin/forgejo-dump
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Start forgejo
+  become: true
+  community.docker.docker_compose_v2:
+    project_src: "{{ forgejo_compose_dir }}"
+    state: present
+    pull: missing
+
+# A pending restart (changed app.ini) lands before the source is touched.
+- name: Apply a pending restart
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for forgejo's health check
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ forgejo_http_port }}/api/healthz"
+    status_code: 200
+  register: _forgejo_health
+  until: _forgejo_health.status == 200
+  retries: 40
+  delay: 3
+
+# `forgejo dump` fails until the first repository creates this.
+- name: Create the repositories directory
+  become: true
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - exec
+      - -T
+      - forgejo
+      - sh
+      - -c
+      - test -d {{ _dir }} || { mkdir -p {{ _dir }} && echo created; }
+    chdir: "{{ forgejo_compose_dir }}"
+  vars:
+    _dir: /var/lib/gitea/git/repositories
+  register: _forgejo_repo_dir
+  changed_when: _forgejo_repo_dir.stdout == 'created'
+
+- name: Manage the OpenID Connect sign-in source
+  ansible.builtin.include_tasks: oidc.yml
+  when: forgejo_oidc_name | length > 0

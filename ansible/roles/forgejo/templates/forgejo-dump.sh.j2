@@ -1,0 +1,12 @@
+#!/bin/sh
+# Managed by the forgejo role. Writes a Forgejo dump (tar.gz: repositories,
+# the SQLite database and data) to the path given. Forgejo is stopped for the
+# dump, as its backup guide advises, and started again even if it fails.
+#
+#   forgejo-dump /path/to/forgejo.tar.gz
+set -eu
+out="$1"
+cd {{ forgejo_compose_dir }}
+docker compose stop forgejo
+trap 'docker compose start forgejo' EXIT
+docker compose run --rm --no-deps -T -e TMPDIR=/tmp --entrypoint /usr/local/bin/forgejo forgejo -c /etc/forgejo/app.ini dump --file - --type tar.gz > "$out"

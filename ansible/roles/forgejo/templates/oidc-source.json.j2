@@ -1,0 +1,11 @@
+{{ {
+  'name': forgejo_oidc_name,
+  'provider': 'openidConnect',
+  'auto_discover_url': forgejo_oidc_discovery_url,
+  'key': forgejo_oidc_client_id,
+  'secret': forgejo_oidc_client_secret,
+  'scopes': forgejo_oidc_scopes,
+  'group_claim_name': forgejo_oidc_group_claim,
+  'admin_group': forgejo_oidc_admin_group,
+  'skip_local_2fa': forgejo_oidc_skip_local_2fa | bool,
+} | to_nice_json }}
