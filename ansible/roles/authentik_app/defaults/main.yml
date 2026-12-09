@@ -124,3 +124,8 @@ vcenter_oidc_redirect_uris: []
 technitium_oidc_client_id: ""
 technitium_oidc_client_secret: ""
 technitium_oidc_redirect_uri: ""
+# Forgejo OIDC: id/secret via !Env (SOPS); shared with the forgejo role. The
+# redirect URI is /user/oauth2/<source name>/callback; empty renders nothing.
+forgejo_oidc_client_id: ""
+forgejo_oidc_client_secret: ""
+forgejo_oidc_redirect_uri: ""
