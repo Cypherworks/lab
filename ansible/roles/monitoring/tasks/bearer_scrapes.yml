@@ -1,0 +1,36 @@
+---
+# Each bearer scrape's token, a 0600 docker secret vmagent reads via
+# credentials_file, so it is never in the scrape config or the env. A token
+# whose scrape was dropped is removed.
+- name: Write each bearer scrape's token (0600, docker-secret source)
+  become: true
+  ansible.builtin.copy:
+    content: "{{ item.token }}"
+    dest: "{{ monitoring_config_dir }}/scrape_token_{{ item.job }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ monitoring_bearer_scrapes }}"
+  loop_control:
+    label: "{{ item.job }}"
+  no_log: true
+  notify: Restart monitoring
+
+- name: Find the bearer scrape tokens on the host
+  become: true
+  ansible.builtin.find:
+    paths: "{{ monitoring_config_dir }}"
+    patterns: scrape_token_*
+  register: _bearer_token_files
+
+- name: Remove the tokens of scrapes no longer set
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ _bearer_token_files.files | map(attribute='path')
+       | reject('in', monitoring_bearer_scrapes | map(attribute='job')
+                      | map('regex_replace', '^', monitoring_config_dir ~ '/scrape_token_') | list)
+       | list }}
+  notify: Restart monitoring

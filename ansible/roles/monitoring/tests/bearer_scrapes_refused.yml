@@ -1,0 +1,18 @@
+---
+# One refused case for bearer_scrapes.yml: the role's checks must fail on
+# _case.scrapes with a message holding _case.why.
+- name: Refuse bearer scrapes that {{ _case.why }}
+  block:
+    - name: Check the settings
+      ansible.builtin.include_tasks: ../tasks/validate.yml
+      vars:
+        monitoring_bearer_scrapes: "{{ _case.scrapes }}"
+
+    - name: Fail, as the check let them through
+      ansible.builtin.fail:
+        msg: The check let these bearer scrapes through
+  rescue:
+    - name: Assert the check refused them for the right reason
+      ansible.builtin.assert:
+        that: _case.why in ansible_failed_result.msg
+        fail_msg: "{{ ansible_failed_result.msg }}"
