@@ -1,0 +1,62 @@
+---
+# Renders the Forgejo blueprint and checks what a sign-in depends on, and that
+# a site without Forgejo gets no entries. authentik itself isn't run here.
+# From ansible/:
+#
+#   ansible-playbook -i localhost, \
+#     roles/authentik_app/tests/forgejo_blueprint.yml
+- name: Verify the Forgejo blueprint
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _role: "{{ playbook_dir }}/.."
+    _template: ../templates/blueprints/forgejo.yaml.j2
+    _callback: https://git.example.test/user/oauth2/authentik/callback
+    _rendered: >-
+      {{ lookup('ansible.builtin.template', _template,
+                template_vars={'forgejo_oidc_redirect_uri': _callback}) }}
+    _unset: >-
+      {{ lookup('ansible.builtin.template', _template,
+                template_vars={'forgejo_oidc_redirect_uri': ''}) }}
+    _tasks: "{{ lookup('ansible.builtin.file', _role ~ '/tasks/main.yml') | from_yaml }}"
+    _task: "{{ dict(_tasks | map(attribute='name') | zip(_tasks)) }}"
+    _env: "{{ lookup('ansible.builtin.file', _role ~ '/templates/env.j2') }}"
+  tasks:
+    - name: Assert sign-in uses the callback and the SOPS credentials
+      ansible.builtin.assert:
+        that:
+          - "'url: \"' ~ _callback ~ '\"' in _rendered"
+          - "'matching_mode: strict' in _rendered"
+          - "'client_id: !Env FORGEJO_OIDC_CLIENT_ID' in _rendered"
+          - "'client_secret: !Env FORGEJO_OIDC_CLIENT_SECRET' in _rendered"
+          - "'slug: forgejo' in _rendered"
+        fail_msg: "{{ _rendered }}"
+
+    # The stock profile mapping carries the groups claim Forgejo reads.
+    - name: Assert only forgejo-users or forgejo-admins may sign in
+      ansible.builtin.assert:
+        that:
+          - "'name: forgejo-users' in _rendered"
+          - "'name: forgejo-admins' in _rendered"
+          - "'[scope_name, profile]]' in _rendered"
+          - "'policy_engine_mode: any' in _rendered"
+          - "'group: !KeyOf group-forgejo-users' in _rendered"
+          - "'group: !KeyOf group-forgejo-admins' in _rendered"
+        fail_msg: "{{ _rendered }}"
+
+    - name: Assert a site without Forgejo renders no entries
+      ansible.builtin.assert:
+        that:
+          - "'entries: []' in _unset"
+          - "'model:' not in _unset"
+        fail_msg: "{{ _unset }}"
+
+    - name: Assert the role renders the blueprint and passes its credentials
+      ansible.builtin.assert:
+        that:
+          - "'forgejo' in _task['Render the authentik blueprints'].loop"
+          - _env is search('(?m)^FORGEJO_OIDC_CLIENT_ID=\\S+ forgejo_oidc_client_id ')
+          - _env is search('(?m)^FORGEJO_OIDC_CLIENT_SECRET=\\S+ forgejo_oidc_client_secret ')
+        fail_msg: "{{ _task['Render the authentik blueprints'].loop }}"

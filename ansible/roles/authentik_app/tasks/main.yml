@@ -77,6 +77,7 @@
     - openbao
     - vcenter
     - technitium
+    - forgejo
     - ldap
     - user
     - forward_auth
