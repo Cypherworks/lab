@@ -4,6 +4,8 @@
 # auth.example.com passthrough.
 
 tailscale_login_server: "https://headscale.example.com"
+# Release to hold, such as 1.106.4, alike on every node; empty holds none.
+tailscale_version: ""
 # Short-lived pre-auth key minted on Headscale. From SOPS — never defaulted real.
 tailscale_authkey: ""
 # Optional command run at join time to mint a key instead of using the static one

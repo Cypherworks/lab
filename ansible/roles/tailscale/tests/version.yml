@@ -1,0 +1,242 @@
+---
+# Proves the version pin holds Tailscale where the caller put it, on a host
+# booted like a router: systemd in a privileged Debian 13 container with
+# Tailscale's own apt repository. Pins an older release and checks that a
+# second converge changes nothing and that a full `apt-get upgrade`, as
+# apt-maintenance runs it, can't move the package. Then bumps the pin and
+# checks the package follows, pins back and checks it downgrades (a router
+# rebuilt from cloud-init comes up on the latest release), clears the pin
+# and checks the hold is gone, and gives a version that isn't a release and
+# checks the run fails naming the variable. Needs Docker, community.docker,
+# and internet for the image and the apt packages. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/tailscale/tests/version.yml
+- name: Boot a host like a router
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: tailscale-version-router
+    _dir: "{{ playbook_dir }}/.version"
+  tasks:
+    - name: Clear what a failed run left behind
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Make the settings directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: directory
+        mode: "0700"
+
+    # A public resolver, as filtering ones may block Tailscale's package host.
+    - name: Boot systemd in Debian 13, as the routers run
+      ansible.builtin.command: >-
+        docker run -d --name {{ _target }} --privileged --cgroupns=host --dns 1.1.1.1
+        --tmpfs /run --tmpfs /run/lock --entrypoint sh debian:13 -c
+        'apt-get update -qq && apt-get install -y -qq python3 python3-debian sudo systemd systemd-sysv ca-certificates
+        && exec /usr/lib/systemd/systemd'
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: docker exec {{ _target }} systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Write the converge settings for each pin
+      ansible.builtin.copy:
+        content: "{{ item.settings | to_json }}"
+        dest: "{{ _dir }}/{{ item.name }}.json"
+        mode: "0600"
+      loop:
+        - { name: older, settings: { tailscale_version: "1.104.7" } }
+        - { name: newer, settings: { tailscale_version: "1.106.4" } }
+        - { name: unpinned, settings: { tailscale_version: "" } }
+        - { name: not-a-release, settings: { tailscale_version: "latest" } }
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Address the router through Docker
+      ansible.builtin.add_host:
+        name: "{{ _target }}"
+        groups: version_target
+        ansible_connection: community.docker.docker
+        ansible_python_interpreter: /usr/bin/python3
+
+- name: Pin, upgrade, bump, roll back and release Tailscale
+  hosts: version_target
+  gather_facts: false
+  vars:
+    _dir: "{{ playbook_dir }}/.version"
+    _hold: /etc/apt/preferences.d/tailscale
+    _converge: >-
+      ansible-playbook -i {{ inventory_hostname }}, -c community.docker.docker
+      {{ playbook_dir }}/version_converge.yml -e settings={{ _dir }}
+    _installed: dpkg-query -W -f=${Version} tailscale
+    # The apt-maintenance role's own upgrade, not the apt module's.
+    _upgrade: >-
+      apt-get update -qq &&
+      DEBIAN_FRONTEND=noninteractive apt-get -q -o Dpkg::Options::=--force-confdef
+      -o Dpkg::Options::=--force-confold -y upgrade --with-new-pkgs
+  tasks:
+    - name: Pin, upgrade, bump, roll back, release and clean up
+      block:
+        - name: Add Tailscale's apt repository
+          ansible.builtin.deb822_repository:
+            name: tailscale
+            types: [deb]
+            uris: https://pkgs.tailscale.com/stable/debian
+            suites: trixie
+            components: [main]
+            signed_by: https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg
+
+        - name: Converge pinned at the older release
+          ansible.builtin.command: "{{ _converge }}/older.json"
+          delegate_to: localhost
+          connection: local
+          vars: &control_host
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          environment: &roles
+            ANSIBLE_ROLES_PATH: "{{ playbook_dir }}/../.."
+            ANSIBLE_DISPLAY_OK_HOSTS: "false"
+            ANSIBLE_DISPLAY_SKIPPED_HOSTS: "false"
+          changed_when: true
+
+        - name: Converge again with nothing changed
+          ansible.builtin.command: "{{ _converge }}/older.json"
+          delegate_to: localhost
+          connection: local
+          vars: *control_host
+          environment: *roles
+          register: _again
+          changed_when: false
+
+        - name: Upgrade everything, as apt-maintenance does
+          ansible.builtin.shell: "{{ _upgrade }}"  # noqa command-instead-of-shell
+          changed_when: true
+
+        - name: Read the version after the upgrade
+          ansible.builtin.command: "{{ _installed }}"
+          register: _after_upgrade
+          changed_when: false
+
+        - name: Read the hold
+          ansible.builtin.slurp:
+            src: "{{ _hold }}"
+          register: _hold_file
+
+        - name: Read how the hold is kept
+          ansible.builtin.stat:
+            path: "{{ _hold }}"
+          register: _hold_stat
+
+        - name: Assert the pin holds the older release through an upgrade
+          vars:
+            _lines: "{{ (_hold_file.content | b64decode).splitlines() }}"
+          ansible.builtin.assert:
+            that:
+              - "'changed=0' in _again.stdout"
+              - _after_upgrade.stdout == '1.104.7'
+              - "'Package: tailscale' in _lines"
+              - "'Pin: version 1.104.7' in _lines"
+              - "'Pin-Priority: 1001' in _lines"
+              - _hold_stat.stat.mode == '0644'
+              - _hold_stat.stat.pw_name == 'root'
+            fail_msg: >-
+              {{ _after_upgrade.stdout }} {{ _lines }}
+              {{ _again.stdout | regex_findall('TASK \[[^\]]*\]|changed: .*') | join(' ') }}
+
+        - name: Converge pinned at the newer release
+          ansible.builtin.command: "{{ _converge }}/newer.json"
+          delegate_to: localhost
+          connection: local
+          vars: *control_host
+          environment: *roles
+          changed_when: true
+
+        - name: Read the version after the bump
+          ansible.builtin.command: "{{ _installed }}"
+          register: _after_bump
+          changed_when: false
+
+        - name: Converge pinned back at the older release
+          ansible.builtin.command: "{{ _converge }}/older.json"
+          delegate_to: localhost
+          connection: local
+          vars: *control_host
+          environment: *roles
+          changed_when: true
+
+        - name: Read the version after pinning back
+          ansible.builtin.command: "{{ _installed }}"
+          register: _after_rollback
+          changed_when: false
+
+        - name: Assert the package follows the pin both ways
+          ansible.builtin.assert:
+            that:
+              - _after_bump.stdout == '1.106.4'
+              - _after_rollback.stdout == '1.104.7'
+            fail_msg: "bump {{ _after_bump.stdout }}, back {{ _after_rollback.stdout }}"
+
+        - name: Converge with no pin
+          ansible.builtin.command: "{{ _converge }}/unpinned.json"
+          delegate_to: localhost
+          connection: local
+          vars: *control_host
+          environment: *roles
+          changed_when: true
+
+        - name: Read whether the hold is left
+          ansible.builtin.stat:
+            path: "{{ _hold }}"
+          register: _released
+
+        - name: Read the version with no pin
+          ansible.builtin.command: "{{ _installed }}"
+          register: _unpinned
+          changed_when: false
+
+        - name: Converge with a version that isn't a release
+          ansible.builtin.command: "{{ _converge }}/not-a-release.json"
+          delegate_to: localhost
+          connection: local
+          vars: *control_host
+          environment: *roles
+          register: _refused
+          changed_when: false
+          failed_when: false
+
+        - name: Assert no pin removes the hold, and a bad version fails the run
+          ansible.builtin.assert:
+            that:
+              - not _released.stat.exists
+              - _unpinned.stdout == '1.104.7'
+              - _refused.rc != 0
+              - "'tailscale_version must be empty or a release such as 1.106.4, not latest' in _refused.stdout"
+            fail_msg: >-
+              {{ _released.stat.exists }} {{ _unpinned.stdout }} {{ _refused.rc }}
+              {{ _refused.stdout | regex_findall('fatal: .*|msg.*') | join(' ') }}
+      always:
+        - name: Remove the container
+          ansible.builtin.command: docker rm -f {{ inventory_hostname }}
+          delegate_to: localhost
+          connection: local
+          vars: *control_host
+          changed_when: true
+          failed_when: false
+
+        - name: Remove the settings directory
+          ansible.builtin.file:
+            path: "{{ _dir }}"
+            state: absent
+          delegate_to: localhost
+          connection: local
+          vars: *control_host
