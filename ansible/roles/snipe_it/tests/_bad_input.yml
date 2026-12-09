@@ -1,0 +1,31 @@
+---
+# One case for settings.yml: runs the role's checks on _valid with _case.vars
+# laid over it and asserts they fail with _case.message and print no secret.
+- name: Run the role's checks on the bad input
+  vars:
+    _input: "{{ _valid | combine(_case.vars) }}"
+  block:
+    - name: Check the input
+      ansible.builtin.include_tasks: ../tasks/validate.yml
+      vars:
+        snipe_it_url: "{{ _input.snipe_it_url }}"
+        snipe_it_trusted_proxies: "{{ _input.snipe_it_trusted_proxies }}"
+        snipe_it_app_key: "{{ _input.snipe_it_app_key }}"
+        snipe_it_db_password: "{{ _input.snipe_it_db_password }}"
+        snipe_it_db_root_password: "{{ _input.snipe_it_db_root_password }}"
+
+    - name: Fail, as the checks let the bad input through
+      ansible.builtin.fail:
+        msg: "Accepted: {{ _case.message }}"
+  rescue:
+    - name: Assert the checks refused it for the right reason
+      vars:
+        _bad_secrets: "{{ _case.vars | dict2items | selectattr('key', 'search', 'key|password') | map(attribute='value') | list }}"
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.msg is defined
+          - _case.message in ansible_failed_result.msg
+          - "'Accepted:' not in ansible_failed_result.msg"
+          - _secrets | select('in', ansible_failed_result.msg) | list == []
+          - _bad_secrets | select | select('in', ansible_failed_result.msg) | list == []
+        fail_msg: "{{ _case.message }} -> {{ ansible_failed_result.msg | default(ansible_failed_result) }}"

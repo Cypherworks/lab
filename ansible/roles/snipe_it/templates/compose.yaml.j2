@@ -1,0 +1,54 @@
+{# Managed by the snipe_it role. Secrets are files under secrets/, mounted
+   at /run/secrets and read through the images' *_FILE variables. #}
+services:
+  app:
+    image: {{ snipe_it_image }}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+    env_file:
+      - {{ snipe_it_compose_dir }}/app.env
+    secrets:
+      - app_key
+      - db_password
+    logging:
+      driver: {{ snipe_it_logging_driver }}
+    volumes:
+      - snipe-it-data:/var/lib/snipeit
+    ports:
+      - "{{ snipe_it_http_port }}:80"
+
+  db:
+    image: {{ snipe_it_mariadb_image }}
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: snipeit
+      MARIADB_USER: snipeit
+      MARIADB_PASSWORD_FILE: /run/secrets/db_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
+    secrets:
+      - db_password
+      - db_root_password
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: {{ snipe_it_logging_driver }}
+    volumes:
+      - snipe-it-db:/var/lib/mysql
+
+secrets:
+  app_key:
+    file: {{ snipe_it_compose_dir }}/secrets/app_key
+  db_password:
+    file: {{ snipe_it_compose_dir }}/secrets/db_password
+  db_root_password:
+    file: {{ snipe_it_compose_dir }}/secrets/db_root_password
+
+volumes:
+  snipe-it-data:
+  snipe-it-db:

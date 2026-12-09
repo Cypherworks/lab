@@ -1,0 +1,263 @@
+---
+# Boots systemd in a privileged Debian 13 container with its own dockerd and
+# converges the role, with its docker dependency, password sign-in allowed.
+# Checks /health passes, the secrets sit only in root-only files, and every
+# page sends a fresh install to /setup. Completes the setup wizard as a
+# person would, then signs in with the password. Converges again with
+# REQUIRE_SAML on and checks the same correct password then fails to sign in
+# (its form token comes from the password reset page, as /login goes to
+# SAML). Then: a further run changes nothing, the backup script leaves a zip
+# whose database dump holds the admin and no copy in the volume, and a
+# missing app key fails the run. Needs Docker, community.docker, and internet
+# for the images and Docker's apt repo. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/snipe_it/tests/converge.yml
+- name: Verify Snipe-IT on a host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: snipe-it-converge-test
+    _admin: converge-admin
+    _run_vars:
+      snipe_it_url: http://127.0.0.1
+      snipe_it_require_saml: false
+      snipe_it_app_key: "{{ _secrets.app_key }}"
+      snipe_it_db_password: "{{ _secrets.db }}"
+      snipe_it_db_root_password: "{{ _secrets.db_root }}"
+    _saml_vars: "{{ _run_vars | combine({'snipe_it_require_saml': true}) }}"
+    _boot: >-
+      rm -f /usr/sbin/policy-rc.d
+      && apt-get update -qq
+      && apt-get install -y -qq systemd systemd-sysv python3
+      && exec /lib/systemd/systemd
+    _converge_cmd: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/converge_target.yml
+    # The inner run resolves a relative roles path against its own playbook.
+    _converge_env:
+      ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+    _in_target: docker exec {{ _target }}
+    # Each check's status, final URL and redirect target, one JSON per line.
+    _client: |
+      import http.cookiejar, json, re, sys, urllib.error, urllib.parse, urllib.request
+      base = 'http://127.0.0.1'
+      mode, user, password = sys.argv[1:4]
+      class Stay(urllib.request.HTTPRedirectHandler):
+          def redirect_request(self, *args):
+              return None
+      jar = http.cookiejar.CookieJar()
+      follow = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+      stay = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), Stay)
+      def get(opener, path, data=None):
+          body = urllib.parse.urlencode(data).encode() if data else None
+          try:
+              r = opener.open(base + path, data=body, timeout=30)
+              return r.status, r.geturl(), r.headers.get('Location', ''), r.read().decode()
+          except urllib.error.HTTPError as e:
+              return e.code, e.geturl(), e.headers.get('Location', ''), ''
+      def token(path):
+          page = get(follow, path)[3]
+          found = re.search(r'name="_token" value="([^"]+)"', page)
+          return found.group(1) if found else ''
+      def show(name, result):
+          code, url, location, body = result
+          keep = body if name == 'health' else ''
+          print(json.dumps({'name': name, 'code': code, 'url': url, 'location': location, 'body': keep}))
+      if mode == 'setup':
+          show('health', get(follow, '/health'))
+          show('fresh', get(follow, '/'))
+          show('setup', get(follow, '/setup/user', {
+              '_token': token('/setup/user'), 'site_name': 'Converge', 'first_name': 'Con',
+              'last_name': 'Verge', 'email': 'converge@example.com', 'username': user,
+              'password': password, 'password_confirmation': password}))
+          show('closed', get(stay, '/setup'))
+      else:
+          page = '/login' if mode == 'login' else '/password/reset'
+          show('signin', get(follow, '/login', {'_token': token(page), 'username': user, 'password': password}))
+          show('profile', get(stay, '/account/profile'))
+    _probe: "{{ _in_target }} python3 -c {{ _client | quote }}"
+  tasks:
+    # Fixed once: a lookup in a var would draw new values at every use.
+    - name: Draw throwaway secrets for this run
+      ansible.builtin.set_fact:
+        _secrets:
+          app_key: "base64:{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) | b64encode }}"
+          db: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
+          db_root: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
+          admin: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
+
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Boot systemd on Debian 13
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --privileged
+          - --cgroupns=host
+          - --volume=/sys/fs/cgroup:/sys/fs/cgroup:rw
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          # Inner overlays can't sit on the outer one (Docker 29: containerd).
+          - --tmpfs=/var/lib/docker
+          - --tmpfs=/var/lib/containerd
+          - debian:13
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: "{{ _in_target }} systemctl is-system-running"
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge Snipe-IT with password sign-in
+      ansible.builtin.command: >-
+        {{ _converge_cmd }} -e '{{ _run_vars | to_json }}'
+      environment: "{{ _converge_env }}"
+      register: _run_first
+      changed_when: true
+
+    - name: Complete the setup wizard
+      ansible.builtin.command: "{{ _probe }} setup {{ _admin }} {{ _secrets.admin }}"
+      register: _setup
+      changed_when: true
+
+    - name: Sign in with the password
+      ansible.builtin.command: "{{ _probe }} login {{ _admin }} {{ _secrets.admin }}"
+      register: _login
+      changed_when: false
+
+    - name: Read the files' modes and where the secrets sit
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -eo pipefail
+          echo "secrets: $({{ _in_target }} stat -c '%a %U' /opt/snipe-it/secrets)"
+          for f in app_key db_password db_root_password; do
+            echo "$f: $({{ _in_target }} stat -c '%a %U' /opt/snipe-it/secrets/$f)"
+          done
+          echo "env: $({{ _in_target }} stat -c '%a %U' /opt/snipe-it/app.env)"
+          echo "backup: $({{ _in_target }} stat -c '%a %U' /usr/local/bin/snipe-it-backup)"
+          echo "key: $({{ _in_target }} grep -lF {{ _secrets.app_key | quote }} -r /opt/snipe-it | xargs)"
+          echo "db: $({{ _in_target }} grep -lF {{ _secrets.db }} -r /opt/snipe-it | xargs)"
+      register: _files
+      changed_when: false
+
+    - name: Assert a fresh install goes to the wizard, which then closes and lets the admin in
+      vars:
+        _setup_by_name: "{{ _setup.stdout_lines | map('from_json') | items2dict(key_name='name', value_name='code') }}"
+        _setup_urls: "{{ _setup.stdout_lines | map('from_json') | items2dict(key_name='name', value_name='url') }}"
+        _closed: "{{ _setup.stdout_lines | map('from_json') | selectattr('name', 'eq', 'closed') | first }}"
+        _health: "{{ (_setup.stdout_lines | map('from_json') | selectattr('name', 'eq', 'health') | first).body | from_json }}"
+        _login_by_name: "{{ _login.stdout_lines | map('from_json') | items2dict(key_name='name', value_name='code') }}"
+      ansible.builtin.assert:
+        that:
+          - _setup_by_name.health == 200
+          - _health.status == 'ok'
+          - _setup_urls.fresh is search('/setup$')
+          - _setup_urls.setup is not search('/setup')
+          - _closed.code == 302
+          - _closed.location is not search('/setup')
+          - _login_by_name.signin == 200
+          - _login_by_name.profile == 200
+          - "_files.stdout is search('(?m)^secrets: 700 root$')"
+          - "_files.stdout is search('(?m)^app_key: 600 root$')"
+          - "_files.stdout is search('(?m)^db_password: 600 root$')"
+          - "_files.stdout is search('(?m)^db_root_password: 600 root$')"
+          - "_files.stdout is search('(?m)^env: 644 root$')"
+          - "_files.stdout is search('(?m)^backup: 755 root$')"
+          - "_files.stdout is search('(?m)^key: /opt/snipe-it/secrets/app_key$')"
+          - "_files.stdout is search('(?m)^db: /opt/snipe-it/secrets/db_password$')"
+        fail_msg: >-
+          setup={{ _setup.stdout_lines }}
+          login={{ _login.stdout_lines }}
+          files={{ _files.stdout }}
+          converge={{ _run_first.stdout[-800:] }}
+
+    - name: Converge with REQUIRE_SAML on
+      ansible.builtin.command: >-
+        {{ _converge_cmd }} -e '{{ _saml_vars | to_json }}'
+      environment: "{{ _converge_env }}"
+      register: _run_saml
+      changed_when: true
+
+    - name: Try the same password under REQUIRE_SAML
+      ansible.builtin.command: "{{ _probe }} refused {{ _admin }} {{ _secrets.admin }}"
+      register: _refused
+      changed_when: false
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command: >-
+        {{ _converge_cmd }} -e '{{ _saml_vars | to_json }}'
+      environment: "{{ _converge_env }}"
+      register: _run_again
+      changed_when: false
+
+    - name: Run the backup script
+      ansible.builtin.command: "{{ _in_target }} /usr/local/bin/snipe-it-backup /root/snipe-it.zip"
+      register: _backed_up
+      changed_when: true
+
+    # The dump's entries, whether one names the admin, and zips left behind.
+    - name: Read the backup and the dumps directory
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -eo pipefail
+          {{ _in_target }} python3 -c "
+          import zipfile
+          z = zipfile.ZipFile('/root/snipe-it.zip')
+          sql = [n for n in z.namelist() if n.startswith('db-dumps/') and n.endswith('.sql')]
+          print('sql:', len(sql))
+          print('admin:', any(b'{{ _admin }}' in z.read(n) for n in sql))
+          "
+          echo "left: $({{ _in_target }} sh -c 'cd /opt/snipe-it && docker compose exec -T app sh -c "ls /var/lib/snipeit/dumps | grep -c zip || true"')"
+      register: _backup
+      changed_when: false
+
+    - name: Converge with no app key
+      ansible.builtin.command: >-
+        {{ _converge_cmd }} -e '{{ _saml_vars | combine({"snipe_it_app_key": ""}) | to_json }}'
+      environment: "{{ _converge_env }}"
+      register: _run_no_key
+      changed_when: false
+      failed_when: false
+
+    - name: Assert REQUIRE_SAML refuses the password, reruns are clean, the backup works and a missing key fails
+      vars:
+        _refused_by_name: "{{ _refused.stdout_lines | map('from_json') | items2dict(key_name='name', value_name='code') }}"
+        _profile: "{{ _refused.stdout_lines | map('from_json') | selectattr('name', 'eq', 'profile') | first }}"
+      ansible.builtin.assert:
+        that:
+          - _refused_by_name.signin == 200
+          - _profile.code == 302
+          - _profile.location is search('/login$')
+          - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - "_backup.stdout_lines == ['sql: 1', 'admin: True', 'left: 0']"
+          - _run_no_key.rc != 0
+          - _run_no_key.stdout is search('snipe_it_app_key is required')
+        fail_msg: >-
+          refused={{ _refused.stdout_lines }}
+          saml={{ _run_saml.stdout[-600:] }}
+          again={{ _run_again.stdout[-400:] }}
+          backup={{ _backup.stdout }} {{ _backed_up.stderr[-400:] }}
+          no_key={{ _run_no_key.stdout[-600:] }}
+
+    - name: Remove the test host
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: true
