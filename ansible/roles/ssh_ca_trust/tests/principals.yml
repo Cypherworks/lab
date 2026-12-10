@@ -53,7 +53,7 @@
     _read_state: >-
       docker exec {{ _target }} sh -c 'cat /etc/ssh/sshd_config.d/50-openbao-ca.conf;
       stat -c "%n %U %G %a" /etc/ssh/openbao_ca_principals 2>&1;
-      cat /etc/ssh/openbao_ca_principals 2>&1'
+      cat /etc/ssh/openbao_ca_principals 2>&1; true'
     _logins:
       - {key: host, user: ansible, ok: true, says: the host's principal}
       - {key: plain, user: ansible, ok: false, says: the bare username}
