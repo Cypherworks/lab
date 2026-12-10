@@ -20,3 +20,8 @@ ssh_ca_dropin_file: /etc/ssh/sshd_config.d/50-openbao-ca.conf
 
 # systemd unit for the SSH daemon (Debian/Ubuntu: ssh; some distros: sshd).
 ssh_ca_sshd_service: ssh
+
+# Hold one user's certs to these principals, not its username (see README).
+ssh_ca_principals_user: ""
+ssh_ca_principals: []
+ssh_ca_principals_file: /etc/ssh/openbao_ca_principals

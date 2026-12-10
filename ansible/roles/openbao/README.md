@@ -153,7 +153,7 @@ The CA is generated exactly once (guarded); regenerating it would invalidate eve
 | `openbao_ssh_mount` | `ssh-client-signer` | SSH secrets engine mount path. |
 | `openbao_ssh_default_extensions` | `{permit-pty: ""}` | Default cert extensions (a map field). |
 | `openbao_ssh_allowed_extensions` | `permit-pty,permit-port-forwarding` | Allowed cert extensions. |
-| `openbao_ssh_roles` | `[]` | Signing roles, each `{name, allowed_users}` plus optional `ttl`/`default_extensions`/`allowed_extensions`; set `principals_from_oidc: true` to lock the principal to the caller's OIDC identity. |
+| `openbao_ssh_roles` | `[]` | Signing roles, each `{name, allowed_users}` plus optional `ttl`/`max_ttl` (the longest TTL a signer may ask for)/`default_extensions`/`allowed_extensions`; set `principals_from_oidc: true` to lock the principal to the caller's OIDC identity. |
 
 ### Snapshots (raft DR backups to S3)
 
