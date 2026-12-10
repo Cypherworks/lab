@@ -1,0 +1,235 @@
+---
+# Initialises a fresh OpenBao with the SSH CA and one signing role limited to
+# a fixed list of principals with a max TTL, and an AppRole that may only sign
+# with that role, on systemd in a privileged throwaway container with moto
+# standing in for AWS KMS and SSM. Proves a cert signs for one or several of
+# the listed principals and carries exactly those, valid only as long as
+# asked; a principal outside the list, or the bare automation username, is
+# refused; a TTL past the max is refused or cut to the max, never granted;
+# and a request naming no principals never yields a cert without principals,
+# which sshd would accept for any user it doesn't hold to a principals file.
+# Needs Docker, the community.docker collection, and internet for images,
+# debs and pip. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=$PWD/roles ansible-playbook -i localhost, \
+#     roles/openbao/tests/ssh_roles.yml
+- name: Boot a fake AWS and a systemd host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: openbao-ssh-test
+    _aws: openbao-ssh-aws
+    _host: openbao-ssh-host
+    _make_key: >-
+      import boto3;
+      print(boto3.client('kms', endpoint_url='http://127.0.0.1:5000',
+      region_name='eu-west-2', aws_access_key_id='fake',
+      aws_secret_access_key='fake').create_key()['KeyMetadata']['KeyId'])
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _host }} {{ _aws }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create {{ _net }}
+      changed_when: true
+
+    - name: Start moto as KMS and SSM
+      ansible.builtin.command: >-
+        docker run -d --name {{ _aws }} --network {{ _net }} python:3.13-alpine
+        sh -c "pip install -q 'moto[server]' && exec moto_server -H 0.0.0.0 -p 5000"
+      changed_when: true
+
+    - name: Create the unseal and recovery keys
+      ansible.builtin.command: docker exec {{ _aws }} python3 -c "{{ _make_key }}"
+      register: _keys
+      until: _keys.rc == 0
+      retries: 40
+      delay: 3
+      changed_when: true
+      loop: [unseal, recovery]
+
+    - name: Boot systemd on Debian 13, as the service containers run
+      ansible.builtin.command: >-
+        docker run -d --name {{ _host }} --privileged --cgroupns=host
+        --tmpfs /run --tmpfs /run/lock --network {{ _net }} debian:13 sh -c
+        'apt-get update -qq && apt-get install -y -qq systemd systemd-sysv
+        python3 python3-apt ca-certificates openssl jq openssh-client
+        && exec /lib/systemd/systemd'
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: docker exec {{ _host }} systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Read the architecture
+      ansible.builtin.command: docker exec {{ _host }} dpkg --print-architecture
+      register: _arch
+      changed_when: false
+
+    - name: Target the container
+      ansible.builtin.add_host:
+        name: "{{ _host }}"
+        ansible_connection: community.docker.docker
+        ansible_become: false
+        ansible_python_interpreter: /usr/bin/python3
+        openbao_arch: "{{ _arch.stdout }}"
+        openbao_kms_key_id: "{{ _keys.results[0].stdout }}"
+        openbao_recovery_kms_key_id: "{{ _keys.results[1].stdout }}"
+        openbao_kms_endpoint: "http://{{ _aws }}:5000"
+        openbao_aws_cli_env:
+          AWS_ACCESS_KEY_ID: fake-access
+          AWS_SECRET_ACCESS_KEY: fake-secret
+          AWS_DEFAULT_REGION: eu-west-2
+          AWS_ENDPOINT_URL: "http://{{ _aws }}:5000"
+
+- name: Converge with a host-principal signing role and an AppRole that signs with it
+  hosts: openbao-ssh-host
+  gather_facts: false
+  vars:
+    openbao_init_host: openbao-ssh-host
+    openbao_api_addr: https://127.0.0.1:8200
+    openbao_cluster_addr: https://127.0.0.1:8201
+    openbao_aws_region: eu-west-2
+    openbao_aws_access_key_id: fake-access
+    openbao_aws_secret_access_key: fake-secret
+    openbao_deb_sha256_by_arch:
+      amd64: 42bd0890a8e2060e5f29410ea828ee047aa2de21028045731a0516d5a532928c
+      arm64: f9f40f906aaf673f536e59e45be3f485408b36cdb75697e89bb5201b8545dc46
+    openbao_kms_plugin_binary_by_arch:
+      amd64: openbao-plugin-kms-aws_linux_amd64_v1
+      arm64: openbao-plugin-kms-aws_linux_arm64_v8
+    openbao_kms_plugin_sha256_by_arch:
+      amd64: f00ebed7fa1cbec080e0fed908e167125bc14b266df7e4af845f82aa4650ed4e
+      arm64: 8f173d8590d3df52c3501dd3af79b5f90fbc8ae4386b04abb706ca8b82a55b23
+    openbao_deb_sha256: "{{ openbao_deb_sha256_by_arch[openbao_arch] }}"
+    openbao_kms_plugin_binary: "{{ openbao_kms_plugin_binary_by_arch[openbao_arch] }}"
+    openbao_kms_plugin_sha256: "{{ openbao_kms_plugin_sha256_by_arch[openbao_arch] }}"
+    openbao_auto_init: true
+    openbao_ssm_recovery_param: /openbao/recovery-keys
+    openbao_ssm_provisioner_param: /openbao/provisioner-creds
+    openbao_ssh_enabled: true
+    openbao_ssh_roles:
+      - name: broker
+        allowed_users: host-a,host-b
+        ttl: 10m
+        max_ttl: 30m
+    openbao_policies:
+      - name: broker-ssh
+        rules: |
+          path "ssh-client-signer/sign/broker" { capabilities = ["update"] }
+    openbao_approles:
+      - {name: broker, policies: [broker-ssh], ssm_param: /openbao/broker-creds}
+    _env:
+      BAO_ADDR: https://127.0.0.1:8200
+      BAO_SKIP_VERIFY: "true"
+    _sign: [bao, write, -field=signed_key, ssh-client-signer/sign/broker,
+            public_key=@/tmp/job.pub, cert_type=user]
+  tasks:
+    - name: Converge
+      ansible.builtin.include_role:
+        name: openbao
+
+    - name: Read the broker AppRole's creds
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/broker-creds --with-decryption
+        --query Parameter.Value --output text
+      register: _stored
+      changed_when: false
+      no_log: true
+
+    - name: Log in as the broker AppRole
+      environment: "{{ _env }}"
+      vars:
+        _creds: "{{ _stored.stdout | from_json }}"
+      ansible.builtin.command:
+        argv: [bao, write, -field=token, auth/approle/login, "role_id={{ _creds.role_id }}",
+               "secret_id={{ _creds.secret_id }}"]
+      register: _login
+      changed_when: false
+      no_log: true
+
+    - name: Make the job's key
+      ansible.builtin.command: ssh-keygen -q -t ed25519 -N '' -f /tmp/job
+      args:
+        creates: /tmp/job
+
+    - name: Sign for one host, two hosts, an unlisted host, the username, too long, and no one
+      environment: "{{ _env | combine({'BAO_TOKEN': _login.stdout}) }}"
+      ansible.builtin.command:
+        argv: "{{ _sign + item }}"
+      loop:
+        - [valid_principals=host-a, ttl=10m]
+        - ['valid_principals=host-a,host-b', ttl=10m]
+        - [valid_principals=host-c, ttl=10m]
+        - [valid_principals=ansible, ttl=10m]
+        - [valid_principals=host-a, ttl=2h]
+        - [ttl=10m]
+      register: _signs
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    # Prints the cert's listing, then its validity span in seconds.
+    - name: Inspect each cert that was signed
+      environment:
+        CERT: "{{ item.stdout }}"
+      ansible.builtin.shell: >-
+        printf '%s\n' "$CERT" > /tmp/job-cert.pub
+        && ssh-keygen -L -f /tmp/job-cert.pub
+        && ssh-keygen -L -f /tmp/job-cert.pub | python3 -c
+        'import re, sys, datetime as d;
+        a, b = re.search(r"from (\S+) to (\S+)", sys.stdin.read()).groups();
+        print("span", int((d.datetime.fromisoformat(b) - d.datetime.fromisoformat(a)).total_seconds()))'
+      loop: "{{ _signs.results }}"
+      loop_control:
+        label: "{{ item.item | join(' ') }}"
+      register: _certs
+      changed_when: false
+      when: item.rc == 0
+
+    - name: Assert the role signs only listed principals, never for longer than its max
+      vars:
+        _rc: "{{ _signs.results | map(attribute='rc') | list }}"
+        _listing: "{{ _certs.results | map(attribute='stdout', default='') | list }}"
+        _span: "{{ _listing | map('regex_replace', '(?s)^.*span (\\d+)\\s*$', '\\1') | map('int') | list }}"
+      ansible.builtin.assert:
+        that:
+          - _rc[0] == 0
+          - _listing[0] is search('Principals:\s+host-a\s+Critical')
+          - _span[0] <= 600 + 60
+          - _rc[1] == 0
+          - _listing[1] is search('Principals:\s+host-a\s+host-b\s+Critical')
+          - _rc[2] != 0
+          - _rc[3] != 0
+          - _rc[4] != 0 or _span[4] <= 1800 + 60
+          - _rc[5] != 0 or _listing[5] is not search('Principals:\s+\(none\)')
+        fail_msg: >-
+          rc={{ _rc }} spans={{ _span }}
+          errors={{ _signs.results | map(attribute='stderr') | list }}
+          listings={{ _listing }}
+
+- name: Remove the containers
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Remove the host and the fake AWS
+      ansible.builtin.command: docker rm -f openbao-ssh-host openbao-ssh-aws
+      changed_when: true
+
+    - name: Remove the network
+      ansible.builtin.command: docker network rm openbao-ssh-test
+      changed_when: true

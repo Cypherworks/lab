@@ -1,0 +1,12 @@
+---
+# Runs the role on principals.yml's container. The trust settings come in as
+# extra vars from principals.yml.
+- name: Converge ssh_ca_trust
+  hosts: all
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+  tasks:
+    - name: Run the ssh_ca_trust role
+      ansible.builtin.include_role:
+        name: ssh_ca_trust
