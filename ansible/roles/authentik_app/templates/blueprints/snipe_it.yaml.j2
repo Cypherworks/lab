@@ -1,0 +1,55 @@
+# Managed by the authentik_app role. Snipe-IT SAML SSO, the lab's one SAML
+# provider. snipe-it-users gates the app (default-deny). NameID carries the
+# username, which Snipe-IT matches or auto-creates; admin rights are set in
+# Snipe-IT, which ignores groups, so none are sent. IdP metadata is served at
+# /application/saml/snipe-it/metadata/. No entries until the deploy sets
+# snipe_it_saml_url.
+version: 1
+metadata:
+  name: lab - snipe-it saml
+{% if snipe_it_saml_url | length > 0 %}
+entries:
+  - model: authentik_core.group
+    id: group-snipe-it-users
+    identifiers:
+      name: snipe-it-users
+    attrs:
+      name: snipe-it-users
+
+  # Snipe-IT's entity ID is its APP_URL; SAML responses go by POST only.
+  - model: authentik_providers_saml.samlprovider
+    id: provider-snipe-it
+    identifiers:
+      name: Snipe-IT
+    attrs:
+      name: Snipe-IT
+      acs_url: "{{ snipe_it_saml_url }}/saml/acs"
+      audience: "{{ snipe_it_saml_url }}"
+      sp_binding: post
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-explicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      signing_kp: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
+      name_id_mapping: !Find [authentik_providers_saml.samlpropertymapping, [managed, goauthentik.io/providers/saml/username]]
+      property_mappings:
+        - !Find [authentik_providers_saml.samlpropertymapping, [managed, goauthentik.io/providers/saml/email]]
+
+  - model: authentik_core.application
+    id: app-snipe-it
+    identifiers:
+      slug: snipe-it
+    attrs:
+      name: Snipe-IT
+      slug: snipe-it
+      provider: !KeyOf provider-snipe-it
+      policy_engine_mode: any
+
+  - model: authentik_policies.policybinding
+    identifiers:
+      target: !KeyOf app-snipe-it
+      group: !KeyOf group-snipe-it-users
+      order: 0
+    attrs:
+      enabled: true
+{% else %}
+entries: []
+{% endif %}

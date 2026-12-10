@@ -1,0 +1,67 @@
+---
+# Renders the Snipe-IT SAML blueprint and checks what a sign-in depends on,
+# and that a site without Snipe-IT gets no entries. authentik itself isn't run
+# here. From ansible/:
+#
+#   ansible-playbook -i localhost, \
+#     roles/authentik_app/tests/snipe_it_blueprint.yml
+- name: Verify the Snipe-IT blueprint
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _role: "{{ playbook_dir }}/.."
+    _template: ../templates/blueprints/snipe_it.yaml.j2
+    _url: https://assets.example.test
+    _rendered: >-
+      {{ lookup('ansible.builtin.template', _template,
+                template_vars={'snipe_it_saml_url': _url}) }}
+    _unset: >-
+      {{ lookup('ansible.builtin.template', _template,
+                template_vars={'snipe_it_saml_url': ''}) }}
+    _tasks: "{{ lookup('ansible.builtin.file', _role ~ '/tasks/main.yml') | from_yaml }}"
+    _task: "{{ dict(_tasks | map(attribute='name') | zip(_tasks)) }}"
+  tasks:
+    # Snipe-IT's entity ID is its APP_URL and php-saml checks the audience.
+    - name: Assert the provider posts a signed assertion to Snipe-IT's ACS
+      ansible.builtin.assert:
+        that:
+          - "'model: authentik_providers_saml.samlprovider' in _rendered"
+          - "'acs_url: \"' ~ _url ~ '/saml/acs\"' in _rendered"
+          - "'audience: \"' ~ _url ~ '\"' in _rendered"
+          - "'sp_binding: post' in _rendered"
+          - "'signing_kp: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]' in _rendered"
+          - "'slug: snipe-it' in _rendered"
+        fail_msg: "{{ _rendered }}"
+
+    # Without a mapping, NameID is the user's hashed uid, not the username.
+    - name: Assert NameID carries the username and only email rides along
+      ansible.builtin.assert:
+        that:
+          - "'name_id_mapping: !Find [authentik_providers_saml.samlpropertymapping, [managed, goauthentik.io/providers/saml/username]]' in _rendered"
+          - "'goauthentik.io/providers/saml/email]]' in _rendered"
+          - "'goauthentik.io/providers/saml/groups' not in _rendered"
+          - _rendered is not search('managed, goauthentik.io/providers/saml/(upn|name|uid|ms-windowsaccountname)]')
+        fail_msg: "{{ _rendered }}"
+
+    - name: Assert only snipe-it-users may sign in
+      ansible.builtin.assert:
+        that:
+          - "'name: snipe-it-users' in _rendered"
+          - "'policy_engine_mode: any' in _rendered"
+          - "'group: !KeyOf group-snipe-it-users' in _rendered"
+        fail_msg: "{{ _rendered }}"
+
+    - name: Assert a site without Snipe-IT renders no entries
+      ansible.builtin.assert:
+        that:
+          - "'entries: []' in _unset"
+          - "'model:' not in _unset"
+        fail_msg: "{{ _unset }}"
+
+    - name: Assert the role renders the blueprint
+      ansible.builtin.assert:
+        that:
+          - "'snipe_it' in _task['Render the authentik blueprints'].loop"
+        fail_msg: "{{ _task['Render the authentik blueprints'].loop }}"

@@ -78,6 +78,7 @@
     - vcenter
     - technitium
     - forgejo
+    - snipe_it
     - ldap
     - user
     - forward_auth

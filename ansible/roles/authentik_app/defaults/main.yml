@@ -129,3 +129,5 @@ technitium_oidc_redirect_uri: ""
 forgejo_oidc_client_id: ""
 forgejo_oidc_client_secret: ""
 forgejo_oidc_redirect_uri: ""
+# Snipe-IT SAML: its APP_URL, no trailing slash; empty renders nothing.
+snipe_it_saml_url: ""
