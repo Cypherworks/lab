@@ -1,4 +1,19 @@
 ---
+# Principals land in a file sshd reads one per line, and the user in a Match
+# line, so neither may carry whitespace, a comma or a pattern.
+- name: Check the principals settings
+  ansible.builtin.assert:
+    that:
+      - ssh_ca_principals_user | length == 0 or ssh_ca_principals_user is match('^[a-z_][a-z0-9_-]*$')
+      - (ssh_ca_principals_user | length > 0) == (ssh_ca_principals | length > 0)
+      - ssh_ca_principals | reject('match', '^[A-Za-z0-9][A-Za-z0-9._@:-]*$') | list | length == 0
+    fail_msg: >-
+      ssh_ca_principals_user must be one plain username, set together with
+      ssh_ca_principals, a non-empty list of principals with no whitespace,
+      commas or patterns (got user '{{ ssh_ca_principals_user }}',
+      principals {{ ssh_ca_principals }})
+    quiet: true
+
 # No-op unless a CA key is supplied.
 - name: Install the OpenBao SSH CA public key
   become: true
@@ -11,6 +26,29 @@
   when: ssh_ca_public_key | length > 0
   notify: Reload sshd
 
+# sshd reads this file at each login, so a change needs no reload.
+- name: Write the principals the user's certs must carry
+  become: true
+  ansible.builtin.copy:
+    content: "{{ ssh_ca_principals | join('\n') }}\n"
+    dest: "{{ ssh_ca_principals_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - ssh_ca_public_key | length > 0
+    - ssh_ca_principals_user | length > 0
+
+- name: Remove the principals file when no user is held to principals
+  become: true
+  ansible.builtin.file:
+    path: "{{ ssh_ca_principals_file }}"
+    state: absent
+  when:
+    - ssh_ca_public_key | length > 0
+    - ssh_ca_principals_user | length == 0
+
+# sshd ends a drop-in's Match block at the end of the drop-in.
 - name: Trust the SSH CA for user certificates (additive drop-in)
   become: true
   ansible.builtin.copy:
@@ -18,6 +56,12 @@
       # Managed by ssh_ca_trust. Accept user certs signed by the OpenBao SSH CA.
       # Additive only — existing key-based auth (the ansible user) is untouched.
       TrustedUserCAKeys {{ ssh_ca_trust_file }}
+      {% if ssh_ca_principals_user | length > 0 %}
+
+      # This user's certs must carry a principal listed in the file.
+      Match User {{ ssh_ca_principals_user }}
+          AuthorizedPrincipalsFile {{ ssh_ca_principals_file }}
+      {% endif %}
     dest: "{{ ssh_ca_dropin_file }}"
     owner: root
     group: root

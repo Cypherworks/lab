@@ -1,0 +1,225 @@
+---
+# Converges the role on a systemd Ubuntu 24.04 container running sshd, as the
+# SSH-managed hosts run, with a test CA and the automation user's principals
+# limited to one host principal. Then logs in over real SSH and proves: a cert
+# carrying that host principal logs in as the automation user; a cert carrying
+# only the bare username, or another host's principal, is refused for lack of
+# an authorized principal; a person's cert for their own username still logs
+# in, since the principals file covers the automation user alone; and the
+# automation user's authorized key still logs in. A second run changes
+# nothing. A principal with a space or a comma, a user pattern, and a user
+# without principals or principals without a user each fail the run, naming
+# the variable, and leave the host as it was. Clearing both settings removes
+# the principals file and the Match block, so sshd goes back to matching the
+# username. Needs Docker, community.docker, and internet for the image and
+# apt. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/ssh_ca_trust/tests/principals.yml
+- name: Verify the automation user's certs are held to the host's principal
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  # The nested converge resolves a relative roles path against its own dir.
+  environment:
+    ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: ssh-ca-trust-test
+    _converge: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/converge.yml
+    _boot: >-
+      apt-get update -qq
+      && apt-get install -y -qq systemd systemd-sysv python3 sudo openssh-server
+      && exec /lib/systemd/systemd
+    # Only key is authorized for ansible; the rest log in by cert alone.
+    _setup: |
+      set -e
+      useradd -m -s /bin/bash -p '*' ansible
+      useradd -m -s /bin/bash -p '*' alice
+      mkdir -m 0700 /root/t
+      cd /root/t
+      ssh-keygen -q -t ed25519 -N '' -C test-ca -f ca
+      for k in key host plain other alice; do ssh-keygen -q -t ed25519 -N '' -f $k; done
+      install -d -m 0700 -o ansible -g ansible /home/ansible/.ssh
+      install -m 0600 -o ansible -g ansible key.pub /home/ansible/.ssh/authorized_keys
+      ssh-keygen -q -s ca -I host -n host-test-1 -V +1h host.pub
+      ssh-keygen -q -s ca -I plain -n ansible -V +1h plain.pub
+      ssh-keygen -q -s ca -I other -n host-test-2 -V +1h other.pub
+      ssh-keygen -q -s ca -I alice -n alice -V +1h alice.pub
+    _login: >-
+      docker exec {{ _target }} ssh -o BatchMode=yes -o IdentitiesOnly=yes
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+    _read_state: >-
+      docker exec {{ _target }} sh -c 'cat /etc/ssh/sshd_config.d/50-openbao-ca.conf;
+      stat -c "%n %U %G %a" /etc/ssh/openbao_ca_principals 2>&1;
+      cat /etc/ssh/openbao_ca_principals 2>&1; true'
+    _logins:
+      - {key: host, user: ansible, ok: true, says: the host's principal}
+      - {key: plain, user: ansible, ok: false, says: the bare username}
+      - {key: other, user: ansible, ok: false, says: another host's principal}
+      - {key: alice, user: alice, ok: true, says: a person's cert for their own name}
+      - {key: key, user: ansible, ok: true, says: the automation user's key}
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Boot systemd on Ubuntu 24.04 with sshd
+      ansible.builtin.command:
+        argv: [docker, run, -d, "--name={{ _target }}", "--hostname={{ _target }}", --privileged,
+               --cgroupns=host, --tmpfs=/run, --tmpfs=/run/lock, ubuntu:24.04, sh, -c, "{{ _boot }}"]
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: docker exec {{ _target }} systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Make the users, the test CA, the keys and their certs
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", sh, -c, "{{ _setup }}"]
+      changed_when: true
+
+    # sshd starts on first connect; the handler reloads a running sshd.
+    - name: Connect once, so sshd is running
+      ansible.builtin.command: docker exec {{ _target }} ssh-keyscan 127.0.0.1
+      changed_when: false
+
+    - name: Wait for sshd
+      ansible.builtin.command: docker exec {{ _target }} systemctl is-active ssh
+      register: _sshd
+      until: _sshd.stdout == 'active'
+      retries: 20
+      delay: 1
+      changed_when: false
+
+    - name: Read the test CA's public key
+      ansible.builtin.command: docker exec {{ _target }} cat /root/t/ca.pub
+      register: _ca
+      changed_when: false
+
+    - name: Converge with one host principal for the automation user
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{{ {'ssh_ca_public_key': _ca.stdout,
+        'ssh_ca_principals_user': 'ansible', 'ssh_ca_principals': ['host-test-1']} | to_json }}'
+      register: _run_first
+      changed_when: true
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{{ {'ssh_ca_public_key': _ca.stdout,
+        'ssh_ca_principals_user': 'ansible', 'ssh_ca_principals': ['host-test-1']} | to_json }}'
+      register: _run_again
+      changed_when: false
+
+    - name: Log in with each cert and the key
+      ansible.builtin.command: "{{ _login }} -i /root/t/{{ item.key }} {{ item.user }}@127.0.0.1 true"
+      loop: "{{ _logins }}"
+      loop_control:
+        label: "{{ item.says }}"
+      register: _logged_in
+      changed_when: false
+      failed_when: false
+
+    - name: Read sshd's reasons for refusing
+      ansible.builtin.shell: >-
+        docker exec {{ _target }} journalctl -o cat --no-pager
+        | grep -c 'Certificate does not contain an authorized principal'
+      register: _refusals
+      changed_when: false
+      failed_when: false
+
+    - name: Read the drop-in and the principals file
+      ansible.builtin.command: "{{ _read_state }}"
+      register: _state
+      changed_when: false
+
+    - name: Converge with settings the role must refuse
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{{ {'ssh_ca_public_key': _ca.stdout} | combine(item.vars) | to_json }}'
+      loop:
+        - vars: {ssh_ca_principals_user: ansible, ssh_ca_principals: [two words]}
+          names: ssh_ca_principals
+          says: a principal with a space
+        - vars: {ssh_ca_principals_user: ansible, ssh_ca_principals: ['host-a,host-b']}
+          names: ssh_ca_principals
+          says: a principal with a comma
+        - vars: {ssh_ca_principals_user: '*', ssh_ca_principals: [host-test-1]}
+          names: ssh_ca_principals_user
+          says: a user pattern
+        - vars: {ssh_ca_principals_user: ansible, ssh_ca_principals: []}
+          names: ssh_ca_principals
+          says: a user without principals
+        - vars: {ssh_ca_principals_user: '', ssh_ca_principals: [host-test-1]}
+          names: ssh_ca_principals_user
+          says: principals without a user
+      loop_control:
+        label: "{{ item.says }}"
+      register: _run_refused
+      changed_when: false
+      failed_when: false
+
+    - name: Read the drop-in and the principals file after the refusals
+      ansible.builtin.command: "{{ _read_state }}"
+      register: _state_after_refusals
+      changed_when: false
+
+    - name: Converge with the principals cleared
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{{ {'ssh_ca_public_key': _ca.stdout,
+        'ssh_ca_principals_user': '', 'ssh_ca_principals': []} | to_json }}'
+      register: _run_cleared
+      changed_when: true
+
+    - name: Read the drop-in and the principals file once cleared
+      ansible.builtin.command: "{{ _read_state }}"
+      register: _cleared
+      changed_when: false
+
+    - name: Log in once cleared, with the bare username's cert and the host's
+      ansible.builtin.command: "{{ _login }} -i /root/t/{{ item }} ansible@127.0.0.1 true"
+      loop: [plain, host]
+      register: _cleared_logins
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the container
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: true
+
+    - name: Assert the automation user's certs are held to the host's principal
+      vars:
+        _results: "{{ _logged_in.results }}"
+        _refused: "{{ _run_refused.results }}"
+      ansible.builtin.assert:
+        that:
+          - _results | selectattr('item.ok') | map(attribute='rc') | reject('eq', 0) | list | length == 0
+          - _results | rejectattr('item.ok') | map(attribute='rc') | select('eq', 0) | list | length == 0
+          - _refusals.stdout | int >= 2
+          - "'changed=0' in _run_again.stdout"
+          - _state.stdout is search('(?m)^TrustedUserCAKeys /etc/ssh/openbao_ssh_ca.pub$')
+          - _state.stdout is search('(?m)^Match User ansible$')
+          - _state.stdout is search('(?m)^\s+AuthorizedPrincipalsFile /etc/ssh/openbao_ca_principals$')
+          - _state.stdout is search('(?m)^/etc/ssh/openbao_ca_principals root root 644$')
+          - _state.stdout is search('(?m)^host-test-1$')
+          - _refused | rejectattr('rc') | list | length == 0
+          - _refused | rejectattr('stdout', 'search', 'ssh_ca_principals') | list | length == 0
+          - _refused | selectattr('item.names', 'eq', 'ssh_ca_principals_user')
+            | rejectattr('stdout', 'search', 'ssh_ca_principals_user') | list | length == 0
+          - _state_after_refusals.stdout == _state.stdout
+          - _cleared.stdout is not search('Match')
+          - _cleared.stdout is search('openbao_ca_principals: No such file')
+          - _cleared_logins.results[0].rc == 0
+          - _cleared_logins.results[1].rc != 0
+        fail_msg: >-
+          logins={{ _results | map(attribute='item.says') | zip(_results | map(attribute='rc')) | list }}
+          refusals={{ _refusals.stdout }} state={{ _state.stdout }}
+          again={{ _run_again.stdout[-300:] }} cleared={{ _cleared.stdout }}
+          cleared_logins={{ _cleared_logins.results | map(attribute='rc') | list }}
+          {{ _refused | map(attribute='stdout') | map('regex_search', 'msg.{0,200}') | list }}

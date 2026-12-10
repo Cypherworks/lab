@@ -51,9 +51,10 @@
     - name: Create the SSH signing roles
       ansible.builtin.command:
         cmd: "bao write {{ openbao_ssh_mount }}/roles/{{ item.name }} -"
-        stdin: "{{ openbao_ssh_role_body | to_json }}"
+        stdin: "{{ openbao_ssh_role_body | combine(_max_ttl) | to_json }}"
       vars:
         _oidc_principal: "{{ '{{identity.entity.aliases.' ~ openbao_oidc_accessor | default('') ~ '.name}}' }}"
+        _max_ttl: "{{ {'max_ttl': item.max_ttl} if item.max_ttl is defined else {} }}"
         openbao_ssh_role_body:
           key_type: ca
           allow_user_certificates: true
