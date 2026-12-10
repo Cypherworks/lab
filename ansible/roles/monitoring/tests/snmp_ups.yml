@@ -1,0 +1,54 @@
+---
+# Renders the snmp_exporter config and checks the Synology module reads the
+# UPS on the NAS's USB port from DSM's SYNOLOGY-UPS-MIB: its NUT status and
+# self-test result as strings, which snmp_exporter puts in a label named after
+# the metric, and its load as the Opaque float DSM serves. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/snmp_ups.yml
+- name: Verify the NAS's UPS is read over SNMP
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    monitoring_snmp_v3_username: snmp-test-only
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Make a scratch dir
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .monitoring
+      register: _scratch
+
+    - name: Render, check, and clean up
+      block:
+        - name: Render the snmp_exporter config
+          ansible.builtin.template:
+            src: ../templates/snmp.yml.j2
+            dest: "{{ _scratch.path }}/snmp.yml"
+            mode: "0644"
+
+        - name: Assert the module walks the UPS info and reads its three variables
+          vars:
+            _module: "{{ (lookup('ansible.builtin.file', _scratch.path ~ '/snmp.yml') | from_yaml).modules.synology }}"
+            _ups: "{{ _module.metrics | selectattr('name', 'match', 'synology_ups_') | list }}"
+          ansible.builtin.assert:
+            that:
+              - "'1.3.6.1.4.1.6574.4.2' in _module.walk"
+              - >-
+                _ups | map(attribute='name') | list ==
+                ['synology_ups_status', 'synology_ups_load', 'synology_ups_test_result']
+              - >-
+                _ups | map(attribute='oid') | list ==
+                ['1.3.6.1.4.1.6574.4.2.1', '1.3.6.1.4.1.6574.4.2.12.1', '1.3.6.1.4.1.6574.4.2.16.2']
+              - _ups | map(attribute='type') | list == ['DisplayString', 'Float', 'DisplayString']
+              - _ups | selectattr('indexes', 'defined') | list | length == 0
+            fail_msg: "UPS metrics: {{ _ups }}; walk: {{ _module.walk }}"
+      always:
+        - name: Remove the scratch dir
+          ansible.builtin.file:
+            path: "{{ _scratch.path }}"
+            state: absent
