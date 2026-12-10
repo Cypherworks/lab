@@ -4,6 +4,7 @@
      SYNOLOGY-SYSTEM-MIB  base 1.3.6.1.4.1.6574.1
      SYNOLOGY-DISK-MIB    diskEntry 1.3.6.1.4.1.6574.2.1.1
      SYNOLOGY-RAID-MIB    raidEntry 1.3.6.1.4.1.6574.3.1.1
+     SYNOLOGY-UPS-MIB     upsInfo 1.3.6.1.4.1.6574.4.2 (Observium MIB mirror)
    Secrets (auth/priv passwords) are interpolated from ./.env at render time. #}
 auths:
   synology_v3:
@@ -21,6 +22,7 @@ modules:
       - 1.3.6.1.4.1.6574.1     # SYNOLOGY-SYSTEM-MIB (system status, temperature)
       - 1.3.6.1.4.1.6574.2.1.1 # SYNOLOGY-DISK-MIB diskEntry (disk temp/status)
       - 1.3.6.1.4.1.6574.3.1.1 # SYNOLOGY-RAID-MIB raidEntry (volume free/total)
+      - 1.3.6.1.4.1.6574.4.2   # SYNOLOGY-UPS-MIB upsInfo (UPS on the NAS's USB)
     metrics:
       # --- System health + temperature ---
       - name: synology_system_status
@@ -131,3 +133,17 @@ modules:
             labelname: raidName
             oid: 1.3.6.1.4.1.6574.3.1.1.2
             type: DisplayString
+
+      # --- UPS (NUT's variables, as DSM serves them; strings land in a label) ---
+      - name: synology_ups_status
+        oid: 1.3.6.1.4.1.6574.4.2.1
+        type: DisplayString
+        help: SYNOLOGY-UPS-MIB upsInfoStatus - NUT ups.status flags, e.g. OL, OB DISCHRG, OL CHRG
+      - name: synology_ups_load
+        oid: 1.3.6.1.4.1.6574.4.2.12.1
+        type: Float
+        help: SYNOLOGY-UPS-MIB upsInfoLoadValue - percent of rated power drawn
+      - name: synology_ups_test_result
+        oid: 1.3.6.1.4.1.6574.4.2.16.2
+        type: DisplayString
+        help: SYNOLOGY-UPS-MIB upsInfoTestResult - NUT ups.test.result, e.g. Done and passed
