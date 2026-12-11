@@ -14,6 +14,8 @@
         forgejo_domain: "{{ _input.forgejo_domain }}"
         forgejo_root_url: "{{ _input.forgejo_root_url }}"
         forgejo_metrics_token: "{{ _input.forgejo_metrics_token | default('') }}"
+        forgejo_mirror_enabled: "{{ _input.forgejo_mirror_enabled | default(true) }}"
+        forgejo_webhook_allowed_hosts: "{{ _input.forgejo_webhook_allowed_hosts | default('external') }}"
         forgejo_oidc_name: "{{ _input.forgejo_oidc_name | default('') }}"
         forgejo_oidc_discovery_url: "{{ _input.forgejo_oidc_discovery_url | default('') }}"
         forgejo_oidc_client_id: "{{ _input.forgejo_oidc_client_id | default('') }}"

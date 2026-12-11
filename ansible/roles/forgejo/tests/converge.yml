@@ -7,8 +7,12 @@
 # document stands in for the identity provider. Then: a second run changes
 # nothing, a changed admin group updates the same source, the dump script
 # leaves a dump holding the database and Forgejo running, and a missing
-# secret key fails the run. Needs Docker, community.docker, and internet for
-# the images and Docker's apt repo. From ansible/:
+# secret key fails the run. Last, it wipes Forgejo and its volume and
+# restores the dump: a missing archive and one with no database fail, the
+# real one brings back a repository, an issue, its attachment (downloaded
+# through Forgejo) and the SSH host keys, and a second run keeps the restored
+# database. Needs Docker, community.docker, and internet for the images and
+# Docker's apt repo. From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
 #     roles/forgejo/tests/converge.yml
@@ -75,6 +79,56 @@
       for name, (code, url, body) in checks:
           keep = body if name == 'healthz' else ''
           print(json.dumps({'name': name, 'code': code, 'url': url, 'body': keep}))
+    _in_forgejo: cd /opt/forgejo && docker compose exec -T forgejo
+    _host_keys: "{{ _in_forgejo }} sh -c 'find /var/lib/gitea/ssh -type f | sort | xargs sha256sum'"
+    # A repository, an issue and an attachment on it, through the API.
+    _seed_script: |
+      import hashlib, json, sys, urllib.request, uuid
+      token = sys.argv[1]
+      api = 'http://127.0.0.1:3000/api/v1'
+      def call(method, path, data=None, kind='application/json'):
+          body = json.dumps(data).encode() if kind == 'application/json' and data is not None else data
+          headers = {'Authorization': 'token ' + token, 'Content-Type': kind}
+          req = urllib.request.Request(api + path, data=body, headers=headers, method=method)
+          with urllib.request.urlopen(req, timeout=30) as r:
+              return json.loads(r.read())
+      repo = call('POST', '/user/repos', {'name': 'restored', 'auto_init': True, 'private': True})
+      issue = call('POST', '/repos/restore-check/restored/issues', {'title': 'Survives a restore'})
+      content = ('restore-check ' + uuid.uuid4().hex).encode()
+      edge = uuid.uuid4().hex
+      form = (('--%s\r\nContent-Disposition: form-data; name="attachment"; filename="restore.txt"\r\n'
+               'Content-Type: text/plain\r\n\r\n') % edge).encode() + content + ('\r\n--%s--\r\n' % edge).encode()
+      asset = call('POST', '/repos/restore-check/restored/issues/%d/assets' % issue['number'], form,
+                   'multipart/form-data; boundary=' + edge)
+      head = call('GET', '/repos/restore-check/restored/branches/' + repo['default_branch'])['commit']['id']
+      print(json.dumps({'issue': issue['number'], 'url': asset['browser_download_url'],
+                        'sha256': hashlib.sha256(content).hexdigest(), 'head': head}))
+    # The seed as the restored Forgejo serves it; a failed read is its status.
+    _check_script: |
+      import hashlib, json, sys, urllib.error, urllib.request
+      token, issue, url = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+      def get(url):
+          req = urllib.request.Request(url, headers={'Authorization': 'token ' + token})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return r.status, r.read()
+          except urllib.error.HTTPError as e:
+              return e.code, b''
+      api = 'http://127.0.0.1:3000/api/v1/repos/restore-check/restored'
+      code, body = get(api)
+      out = {'repo': code}
+      if code == 200:
+          branch = json.loads(body)['default_branch']
+          out['head'] = json.loads(get(api + '/branches/' + branch)[1])['commit']['id']
+          code, body = get(api + '/issues/%d' % issue)
+          out['issue'] = json.loads(body)['title'] if code == 200 else code
+          code, body = get(api + '/issues/%d/assets' % issue)
+          out['assets'] = [a['name'] for a in json.loads(body)] if code == 200 else code
+          code, body = get(url)
+          out['download'] = hashlib.sha256(body).hexdigest() if code == 200 else code
+      print(json.dumps(out))
+    _restore_from: >-
+      {{ _converge_cmd }} -e '{{ _run_vars | combine({"forgejo_restore_archive": _archive}) | to_json }}'
   tasks:
     # Fixed once: a lookup in a var would draw new values at every use.
     - name: Draw throwaway secrets for this run
@@ -198,6 +252,46 @@
       until: _sources_after.rc == 0
       changed_when: false
 
+    - name: Make an admin
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ _target }}"
+          - sh
+          - -c
+          - >-
+            {{ _in_forgejo }} forgejo -c /etc/forgejo/app.ini admin user create
+            --username restore-check --email restore-check@example.com
+            --random-password --must-change-password=false --admin
+      changed_when: true
+
+    - name: Give the admin an API token
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ _target }}"
+          - sh
+          - -c
+          - >-
+            {{ _in_forgejo }} forgejo -c /etc/forgejo/app.ini admin user
+            generate-access-token --username restore-check --scopes all --raw
+      register: _token
+      changed_when: true
+
+    - name: Seed a repository, an issue and an attachment
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", python3, -c, "{{ _seed_script }}", "{{ _token.stdout | trim }}"]
+      register: _seeded
+      changed_when: true
+
+    - name: Read the SSH host keys before the dump
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", sh, -c, "{{ _host_keys }}"]
+      register: _keys_before
+      changed_when: false
+
     - name: Run the dump script
       ansible.builtin.command: "{{ _in_target }} /usr/local/bin/forgejo-dump /root/forgejo.tar.gz"
       register: _dumped
@@ -241,6 +335,97 @@
           sources={{ _sources_after.stdout }}
           dump={{ _dumped.stderr[-400:] }} after={{ _after_dump.stdout }}
           no_secret={{ _run_no_secret.stdout[-600:] }}
+
+    - name: Wipe Forgejo and its data volume
+      ansible.builtin.command: "{{ _in_target }} sh -c 'cd /opt/forgejo && docker compose down -v'"
+      changed_when: true
+
+    - name: Make an archive with no database in it
+      ansible.builtin.command: "{{ _in_target }} sh -c 'mkdir -p /root/nodb/repos && tar -czf /root/nodb.tar.gz -C /root/nodb repos'"
+      changed_when: true
+
+    - name: Restore from an archive that isn't there
+      ansible.builtin.command: "{{ _restore_from }}"
+      vars:
+        _archive: /root/missing.tar.gz
+      environment: "{{ _converge_env }}"
+      register: _restore_missing
+      changed_when: false
+      failed_when: false
+
+    - name: Restore from an archive with no database
+      ansible.builtin.command: "{{ _restore_from }}"
+      vars:
+        _archive: /root/nodb.tar.gz
+      environment: "{{ _converge_env }}"
+      register: _restore_nodb
+      changed_when: false
+      failed_when: false
+
+    - name: Restore the dump
+      ansible.builtin.command: "{{ _restore_from }}"
+      vars:
+        _archive: /root/forgejo.tar.gz
+      environment: "{{ _converge_env }}"
+      register: _restore_run
+      changed_when: true
+
+    - name: Restore again over the restored database
+      ansible.builtin.command: "{{ _restore_from }}"
+      vars:
+        _archive: /root/forgejo.tar.gz
+      environment: "{{ _converge_env }}"
+      register: _restore_again
+      changed_when: false
+
+    - name: Read back the seed from the restored Forgejo
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ _target }}"
+          - python3
+          - -c
+          - "{{ _check_script }}"
+          - "{{ _token.stdout | trim }}"
+          - "{{ (_seeded.stdout | from_json).issue | string }}"
+          - "{{ (_seeded.stdout | from_json).url }}"
+      register: _restored
+      changed_when: false
+
+    - name: Read the SSH host keys after the restore
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _target }}", sh, -c, "{{ _host_keys }}"]
+      register: _keys_after
+      changed_when: false
+
+    - name: Assert bad archives fail, the dump restores once, and the seed and host keys come back
+      vars:
+        _seed: "{{ _seeded.stdout | from_json }}"
+        _got: "{{ _restored.stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - _restore_missing.rc != 0
+          - _restore_missing.stdout is search('no such archive: /root/missing.tar.gz')
+          - _restore_nodb.rc != 0
+          - _restore_nodb.stdout is search('the archive holds no data/data/gitea.db')
+          - "_restore_run.stdout is search('Restore the dump into an empty data volume\\] \\*+\\nchanged:')"
+          - _restore_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - "_restore_again.stdout is search('Restore the dump into an empty data volume\\] \\*+\\nok:')"
+          - _got.repo == 200
+          - _got.head == _seed.head
+          - _got.issue == 'Survives a restore'
+          - _got.assets == ['restore.txt']
+          - _got.download == _seed.sha256
+          - _keys_before.stdout_lines | length > 0
+          - _keys_after.stdout == _keys_before.stdout
+        fail_msg: >-
+          missing={{ _restore_missing.stdout[-500:] }}
+          nodb={{ _restore_nodb.stdout[-500:] }}
+          run={{ _restore_run.stdout[-800:] }}
+          again={{ _restore_again.stdout[-400:] }}
+          got={{ _restored.stdout }} seed={{ _seeded.stdout }}
+          keys={{ _keys_before.stdout_lines | length }}/{{ _keys_after.stdout_lines | length }}
 
     - name: Remove the test host
       ansible.builtin.command: docker rm -f {{ _target }}

@@ -1,0 +1,39 @@
+#!/bin/sh
+# Managed by the forgejo role. Restores a `forgejo dump` tar.gz into the
+# data volume of a Forgejo that has no database yet, before it first starts,
+# and never over one. Prints "restored", or "kept" when a database is there.
+# The copy runs in the image as its own user, so the files come out its own.
+# Forgejo has no restore command; its backup guide says to put the database
+# and data directory back, which is what this does.
+#
+#   forgejo-restore /path/to/forgejo.tar.gz
+set -eu
+in="$1"
+cd {{ forgejo_compose_dir }}
+run() {
+  docker compose run --rm --no-deps -T -e TMPDIR=/tmp --entrypoint sh forgejo -c "$1"
+}
+state=$(run 'if test -e /var/lib/gitea/data/gitea.db; then echo present; else echo absent; fi')
+if [ "$state" = present ]; then
+  echo kept
+  exit 0
+fi
+test -f "$in" || { echo "no such archive: $in" >&2; exit 1; }
+# The dump keeps attachments under data/, apart from the data directory.
+# shellcheck disable=SC2016 # expanded by the container's sh, not here
+run '
+set -eu
+work=$(mktemp -d /tmp/restore.XXXXXX)
+tar -xzf - -C "$work"
+test -f "$work/data/data/gitea.db" || { echo "the archive holds no data/data/gitea.db" >&2; exit 1; }
+test -d "$work/repos" || { echo "the archive holds no repos/" >&2; exit 1; }
+cp -a "$work/data/." /var/lib/gitea/
+if [ -d /var/lib/gitea/attachments ]; then
+  mkdir -p /var/lib/gitea/data/attachments
+  cp -a /var/lib/gitea/attachments/. /var/lib/gitea/data/attachments/
+  rm -rf /var/lib/gitea/attachments
+fi
+mkdir -p /var/lib/gitea/git/repositories
+cp -a "$work/repos/." /var/lib/gitea/git/repositories/
+' < "$in"
+echo restored

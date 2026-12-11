@@ -35,6 +35,8 @@
       forgejo_oidc_client_secret: "{{ _client_secret }}"
       forgejo_oidc_admin_group: forgejo-admins
     _no_metrics: "{{ _good | combine({'forgejo_metrics_token': ''}) }}"
+    # A restored copy that must not push mirrors or reach outside hosts.
+    _quarantined: "{{ _good | combine({'forgejo_mirror_enabled': false, 'forgejo_webhook_allowed_hosts': 'loopback'}) }}"
     _secrets:
       - "{{ _secret_key }}"
       - "{{ _internal_token }}"
@@ -66,6 +68,12 @@
         message: "forgejo_root_url must start with http:// or https:// and end with /: git.example.com"
       - vars: {forgejo_metrics_token: "has space 0123456789abcdef"}
         message: forgejo_metrics_token holds only A-Z a-z 0-9 _ -
+      - vars: {forgejo_mirror_enabled: "no"}
+        message: forgejo_mirror_enabled must be true or false
+      - vars: {forgejo_webhook_allowed_hosts: ""}
+        message: forgejo_webhook_allowed_hosts is required
+      - vars: {forgejo_webhook_allowed_hosts: "external;private"}
+        message: "forgejo_webhook_allowed_hosts can't hold ; or #: external;private"
       - vars: {forgejo_oidc_name: "has space"}
         message: "forgejo_oidc_name holds only A-Z a-z 0-9 _ -: has space"
       - vars: {forgejo_oidc_name: sso}
@@ -131,10 +139,12 @@
       ansible.builtin.set_fact:
         _ini: "{{ lookup('ansible.builtin.template', '../templates/app.ini.j2', template_vars=_good) }}"
         _ini_no_metrics: "{{ lookup('ansible.builtin.template', '../templates/app.ini.j2', template_vars=_no_metrics) }}"
+        _ini_quarantined: "{{ lookup('ansible.builtin.template', '../templates/app.ini.j2', template_vars=_quarantined) }}"
         _compose: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) | from_yaml }}"
         _compose_text: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) }}"
         _source: "{{ lookup('ansible.builtin.template', '../templates/oidc-source.json.j2', template_vars=_good) | from_json }}"
         _dump: "{{ lookup('ansible.builtin.template', '../templates/forgejo-dump.sh.j2', template_vars=_good) }}"
+        _restore: "{{ lookup('ansible.builtin.template', '../templates/forgejo-restore.sh.j2', template_vars=_good) }}"
 
     # One "key = value" per line, so a section header is checked with its key.
     - name: Assert app.ini holds every secret Forgejo would write back
@@ -193,6 +203,15 @@
           - "_ini_no_metrics is not search('(?m)^TOKEN = ')"
         fail_msg: "metrics lines={{ _ini_no_metrics.splitlines() | select('match', '(ENABLED|TOKEN)') | map('regex_replace', ' = .*', '') | list }}"
 
+    - name: Assert mirrors run and webhooks reach outside hosts unless turned off
+      ansible.builtin.assert:
+        that:
+          - "_ini is search('(?m)^\\[mirror\\]\\nENABLED = true$')"
+          - "_ini is search('(?m)^\\[webhook\\]\\nALLOWED_HOST_LIST = external$')"
+          - "_ini_quarantined is search('(?m)^\\[mirror\\]\\nENABLED = false$')"
+          - "_ini_quarantined is search('(?m)^\\[webhook\\]\\nALLOWED_HOST_LIST = loopback$')"
+        fail_msg: "lines={{ _ini_quarantined.splitlines() | select('match', '(\\[|ENABLED|ALLOWED)') | list }}"
+
     - name: Assert the compose runs the pinned image with app.ini read-only
       vars:
         _svc: "{{ _compose.services.forgejo }}"
@@ -232,11 +251,23 @@
           - _dump.index('docker compose stop forgejo') < _dump.index('trap ') < _dump.index(' dump --file')
         fail_msg: "{{ _dump }}"
 
-    - name: Assert no secret reaches the compose file or the dump script
+    # The dump stores attachments apart from the data directory.
+    - name: Assert the restore script puts attachments where app.ini looks for them
+      vars:
+        _attachments: "{{ _ini | regex_search('(?m)^\\[attachment\\]\\nPATH = (.+)$', '\\1') | first }}"
+      ansible.builtin.assert:
+        that:
+          - _restore is search('(?m)^set -eu$')
+          - _restore is search('cp -a /var/lib/gitea/attachments/\\. ' ~ (_attachments | regex_escape) ~ '/$', multiline=true)
+          - _restore.index('gitea.db') < _restore.index('cp -a ')
+        fail_msg: "{{ _restore }}"
+
+    - name: Assert no secret reaches the compose file or the scripts
       ansible.builtin.assert:
         that:
           - _secrets | select('in', _compose_text) | list == []
           - _secrets | select('in', _dump) | list == []
+          - _secrets | select('in', _restore) | list == []
         fail_msg: secrets found outside app.ini and the source settings
 
     - name: Assert each bad input fails for the right reason
