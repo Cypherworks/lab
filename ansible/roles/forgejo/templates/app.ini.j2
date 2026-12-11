@@ -68,6 +68,12 @@ ENABLE_AUTO_REGISTRATION = true
 USERNAME = preferred_username
 ACCOUNT_LINKING = disabled
 
+[mirror]
+ENABLED = {{ forgejo_mirror_enabled | ternary('true', 'false') }}
+
+[webhook]
+ALLOWED_HOST_LIST = {{ forgejo_webhook_allowed_hosts }}
+
 [metrics]
 {% if forgejo_metrics_token | length > 0 %}
 ENABLED = true

@@ -36,6 +36,9 @@ Runs [Forgejo](https://forgejo.org/), a git forge, on one host via docker compos
 | `forgejo_oidc_group_claim` | `groups` | Claim holding the user's groups. |
 | `forgejo_oidc_admin_group` | `""` | Members of this group get admin when they sign in. Whether leaving the group removes admin at the next sign-in isn't verified. Empty leaves admin to be set by hand. |
 | `forgejo_oidc_skip_local_2fa` | `true` | Skip Forgejo's own second factor for this source, as the provider already asks for one. |
+| `forgejo_mirror_enabled` | `true` | `[mirror] ENABLED`. `false` stops every mirror updating, push mirrors included. |
+| `forgejo_webhook_allowed_hosts` | `external` | `[webhook] ALLOWED_HOST_LIST`, the hosts webhooks may call (`loopback`, `private`, `external`, `*`, CIDRs or wildcard names, comma separated). |
+| `forgejo_restore_archive` | `""` | Path on the host to a `forgejo dump` tar.gz to restore before Forgejo first starts. Only restored into a data volume with no database; see What it does. |
 
 ## Dependencies
 
@@ -50,6 +53,10 @@ It then renders `app.ini` (`0640`, root-owned, group 1000 so the container's `gi
 Once `/api/healthz` answers, it creates the repositories directory if it's missing, since a fresh instance has none until its first repository and `forgejo dump` fails without it. Then it manages the sign-in source with `forgejo admin auth`. If no source has the name, it adds one. If the settings differ from the ones last applied (kept in `oidc-source.json`, `0600`, written only after the CLI succeeds), it updates the source in place. Either way it restarts Forgejo, which loads sources when it starts. Forgejo fetches the discovery document when the source is added or updated, and refuses the change if it can't.
 
 It also installs `/usr/local/bin/forgejo-dump <file>`. That stops Forgejo, writes `forgejo dump` (repositories, the database and data) as a tar.gz to the file, and starts Forgejo again even if the dump fails. Forgejo's backup guide advises stopping it for a consistent copy. The `s3_backup` role can take it as its command.
+
+Its counterpart is `/usr/local/bin/forgejo-restore <file>`. Forgejo has no restore command, and its backup guide says to put back the database and the data directory, so the script does that. With `forgejo_restore_archive` set, the role runs it before Forgejo first starts. If the data volume already holds a database it prints `kept` and changes nothing, so it never restores over a live Forgejo and a rerun is clean. Otherwise it reads the archive in the image, as the image's own user. It fails before writing anything if the archive is missing or holds no `data/data/gitea.db` or `repos/`. Then it copies the data directory and the repositories into place. `forgejo dump` stores attachments apart from the data directory, so the script moves them back to the `[attachment] PATH` in `app.ini`.
+
+A restored copy that can reach the network acts as the original would: mirrors push on their schedule and webhooks fire. `forgejo_mirror_enabled: false` and `forgejo_webhook_allowed_hosts: loopback` keep a drill copy to itself.
 
 ## Example
 
@@ -80,6 +87,6 @@ It also installs `/usr/local/bin/forgejo-dump <file>`. That stops Forgejo, write
 - Generating the secrets: the internal token and the JWT secret come from the image, with `docker run --rm --entrypoint forgejo <image> generate secret INTERNAL_TOKEN` and `... generate secret JWT_SECRET`. The secret key can be `openssl rand -hex 32`. Forgejo's own `generate secret SECRET_KEY` may print characters the check refuses.
 - Who may sign in is decided at the provider, for example by binding the application to a group. The source itself admits anyone the provider lets through.
 - Break-glass: with password sign-in off, the web login refuses every password, an admin's included. Without the provider, work through the CLI on the host: `docker compose exec forgejo forgejo -c /etc/forgejo/app.ini admin ...` in `forgejo_compose_dir`.
-- Data lives in the `forgejo-data` docker volume. Restoring a dump means restoring that data and the SQLite file, then running the SSH-key and index rebuilds from Forgejo's admin panel (Forgejo's backup guide). The secrets must be the same ones the dump was taken with.
+- Data lives in the `forgejo-data` docker volume. A restore needs the same secrets the dump was taken with: `SECRET_KEY` decrypts what Forgejo stores encrypted, and the JWT secret signs its OAuth tokens. The dump carries the built-in SSH server's host keys and the search indexes. Forgejo's guide also lists regenerating `authorized_keys` from the admin panel, which only matters with OpenSSH in front instead of the built-in server.
 - Upgrades: Forgejo refuses to start on a database a newer version has migrated, so take a dump before bumping `forgejo_image`. Forgejo also asks for a backup before every major upgrade.
-- Tests: `tests/settings.yml` renders the templates and checks the input checks, the source-list parsing and the CLI flags without Docker. `tests/converge.yml` converges the role in a systemd container with its own dockerd. It uses Forgejo's own discovery document in place of a provider, and checks sign-in, metrics, the source, a rerun and the dump script. It needs Docker and internet. Each file's header says how to run it.
+- Tests: `tests/settings.yml` renders the templates and checks the input checks, the source-list parsing and the CLI flags without Docker. `tests/converge.yml` converges the role in a systemd container with its own dockerd. It uses Forgejo's own discovery document in place of a provider, and checks sign-in, metrics, the source, a rerun and the dump script. It then seeds a repository, an issue and an attachment, dumps, wipes the volume and restores, checking that bad archives fail and that everything seeded comes back. It needs Docker and internet. Each file's header says how to run it.

@@ -43,6 +43,23 @@
     group: root
     mode: "0755"
 
+- name: Install the forgejo restore script
+  become: true
+  ansible.builtin.template:
+    src: forgejo-restore.sh.j2
+    dest: /usr/local/bin/forgejo-restore
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Restore the dump into an empty data volume
+  become: true
+  ansible.builtin.command:
+    argv: [/usr/local/bin/forgejo-restore, "{{ forgejo_restore_archive }}"]
+  register: _forgejo_restore
+  changed_when: _forgejo_restore.stdout_lines[-1:] == ['restored']
+  when: forgejo_restore_archive | length > 0
+
 - name: Start forgejo
   become: true
   community.docker.docker_compose_v2:

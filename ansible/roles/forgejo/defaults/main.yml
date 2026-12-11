@@ -43,3 +43,10 @@ forgejo_oidc_group_claim: groups
 forgejo_oidc_admin_group: ""
 # The provider already asks for a second factor.
 forgejo_oidc_skip_local_2fa: true
+
+# A restored copy sets false and loopback, so it pushes and calls nowhere.
+forgejo_mirror_enabled: true
+forgejo_webhook_allowed_hosts: external
+
+# A dump on the host, restored only into a volume with no database yet.
+forgejo_restore_archive: ""

@@ -63,6 +63,24 @@
     fail_msg: forgejo_metrics_token holds only A-Z a-z 0-9 _ -
     quiet: true
 
+- name: Check the mirror switch is a boolean
+  ansible.builtin.assert:
+    that: forgejo_mirror_enabled is boolean
+    fail_msg: forgejo_mirror_enabled must be true or false
+    quiet: true
+
+- name: Check the webhook hosts are set
+  ansible.builtin.assert:
+    that: forgejo_webhook_allowed_hosts | length > 0
+    fail_msg: forgejo_webhook_allowed_hosts is required
+    quiet: true
+
+- name: Check the webhook hosts start no comment
+  ansible.builtin.assert:
+    that: forgejo_webhook_allowed_hosts is not search('[;#\n]')
+    fail_msg: "forgejo_webhook_allowed_hosts can't hold ; or #: {{ forgejo_webhook_allowed_hosts }}"
+    quiet: true
+
 # The name is found in `forgejo admin auth list`, which splits on spaces.
 - name: Check the sign-in source name is plain
   ansible.builtin.assert:
