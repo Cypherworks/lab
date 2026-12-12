@@ -1,0 +1,21 @@
+---
+# The converge that retired_networks.yml runs against its test host, with
+# incus_networks from retired_networks_gone.yml or _busy.yml. Not run by
+# hand: it needs the container that playbook starts.
+- name: Converge the incus role's retired-network tasks
+  hosts: all
+  gather_facts: false
+  vars:
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3
+    incus_uplink_interface: up0
+  tasks:
+    - name: Run the role's retired-network tasks
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/retired_networks.yml"
+
+    - name: Assert the absent network is retired and nothing stays live
+      ansible.builtin.assert:
+        that:
+          - _incus_live_networks == []
+          - _incus_retired_networks == incus_networks
+        fail_msg: "live={{ _incus_live_networks }} retired={{ _incus_retired_networks }}"

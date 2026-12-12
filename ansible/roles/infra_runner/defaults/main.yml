@@ -2,8 +2,7 @@
 # The converge/infra runner's run toolchain (see lab-deploy D29): what a host
 # needs to run the estate's Terraform and Ansible plays natively. Generic
 # mechanism; site data (the age key at run time, AWS creds, which repos to
-# clone) comes from the deploy. Runs on images:debian/13/cloud (amd64), the
-# image the claude workbench proves this apt/checksum toolchain on. Binary
+# clone) comes from the deploy. Runs on images:debian/13/cloud (amd64). Binary
 # versions are level with the CI images; confirm sops is current on the build.
 
 # Distro packages (proven on the image by claude); age is sops's key backend.
@@ -25,7 +24,7 @@ infra_runner_apt_packages:
   - ansible-lint
   - yamllint
 
-# Terraform release zip, checksum-verified; level with the claude workbench.
+# Terraform release zip, checksum-verified; level with the CI images.
 infra_runner_terraform_version: "1.11.4"
 
 # sops: the raw getsops release binary, checksum-verified. Confirm current.

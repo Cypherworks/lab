@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cw-claude-token — mint and cache a GitHub App installation access token for the
-# cw-claude workbench identity. Prints a usable token to stdout.
+# cw-claude App identity. Prints a usable token to stdout.
 #
 # WHY: a GitHub App has no static token. You sign a short-lived JWT with the app's
 # private key, exchange it for an installation access token (~1h), and use that as
@@ -8,7 +8,7 @@
 # when it is near expiry — cheap enough to call on every git operation and every
 # login shell. It is the whole of the box's GitHub identity (replaces the old PAT).
 #
-# Config via the environment (set by the claude role's workbench env):
+# Config via the environment (infra_runner's ~/.config/cw-claude/env):
 #   CW_CLAUDE_APP_ID       the GitHub App's ID (numeric)         [required]
 #   CW_CLAUDE_APP_KEY      path to the app private key PEM        [required]
 #   CW_CLAUDE_TOKEN_CACHE  cache file (default ~/.cache/cw-claude/token.json)

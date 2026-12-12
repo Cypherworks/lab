@@ -14,8 +14,7 @@ inventory and SOPS, not from the role.
 
 ## What it does
 
-Installs the run toolchain, reusing the checksum-verified download pattern the
-`claude` workbench proves on the same image:
+Installs the run toolchain, with every release binary checksum-verified:
 
 1. The distro packages (`ansible`, `git`, `age`, python, pipx, …) via apt.
 2. Enables `sshd` (the cloud image ships only the client).
@@ -32,16 +31,15 @@ Installs the run toolchain, reusing the checksum-verified download pattern the
    `/usr/local/go` is removed first.
 9. Creates the `infra_runner_user`, clones both repos side-by-side under
    `~/git/cw` for `roles_path` and installs the galaxy collections/roles, using
-   the clone identity from `repos.yml` (the shipped
-   `cw-claude-token`/`cw-claude-credential` scripts, reused from the `claude`
-   role by reference). The age key is not delivered — supplied at run time (D29).
+   the clone identity from `repos.yml` (the role's own
+   `cw-claude-token`/`cw-claude-credential` scripts). The age key is not delivered — supplied at run time (D29).
 
 ## Role variables
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `infra_runner_apt_packages` | see defaults | Distro toolchain (proven on the image by `claude`). |
-| `infra_runner_terraform_version` | `1.11.4` | Terraform release, level with the workbench. |
+| `infra_runner_apt_packages` | see defaults | Distro toolchain. |
+| `infra_runner_terraform_version` | `1.11.4` | Terraform release, level with the CI images. |
 | `infra_runner_sops_version` | `3.9.4` | getsops release binary; confirm current. |
 | `infra_runner_pipx_packages` | `[awscli]` | Python CLIs installed isolated on `PATH`. |
 | `infra_runner_pip_packages` | `mitogen==0.3.52`, `pyvmomi` | System-python libs Ansible imports. |
@@ -69,5 +67,8 @@ Installs the run toolchain, reusing the checksum-verified download pattern the
 `tests/go.yml` runs the Go tasks against a Debian 13 container on the
 control node's architecture. It checks `go` on `PATH` is the pin, that a
 second run changes nothing, and that a host left on another release moves
-to the pin with none of the old tree left. Its header says how to run it.
-The role's other tasks have no test yet.
+to the pin with none of the old tree left. `tests/clone_scripts.yml` checks
+the role ships both clone scripts, then runs `repos.yml` with no App set and
+checks they land in `/usr/local/bin` as root-owned `0755` copies and that a
+second run changes nothing. Each header says how to run it. The scripts'
+own unit tests are `files/*.test.sh`. The toolchain tasks have no test yet.

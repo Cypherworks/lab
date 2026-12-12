@@ -4,13 +4,13 @@
 network:
   version: 2
   vlans:
-{% for net in incus_networks %}
+{% for net in incus_networks if net.state | default('present') == 'present' %}
     {{ incus_uplink_interface }}.{{ net.vlan }}:
       id: {{ net.vlan }}
       link: {{ incus_uplink_interface }}
 {% endfor %}
   bridges:
-{% for net in incus_networks %}
+{% for net in incus_networks if net.state | default('present') == 'present' %}
     {{ net.bridge }}:
       interfaces: [{{ incus_uplink_interface }}.{{ net.vlan }}]
       dhcp4: false

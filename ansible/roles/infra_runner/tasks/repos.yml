@@ -1,7 +1,7 @@
 ---
-# Provision the run identity and the repos, reusing the shipped cw-claude App
-# scripts from the claude role (option 1: no shared role, no rewrite). The age
-# key is NOT delivered here — the operator supplies it at run time (D29). A
+# Provision the run identity and the repos with the cw-claude App clone
+# scripts this role ships. The age key is NOT delivered here — the
+# operator supplies it at run time (D29). A
 # dedicated user owns the repos; roles_path needs them cloned side-by-side.
 - name: Create the runner user
   become: true
@@ -12,11 +12,10 @@
     create_home: true
     comment: Converge/infra runner
 
-# Reuse the shipped clone scripts from the claude role; single source, no copy.
-- name: Install the cw-claude clone scripts from the claude role
+- name: Install the cw-claude clone scripts
   become: true
   ansible.builtin.copy:
-    src: "{{ role_path }}/../claude/files/{{ item }}"
+    src: "{{ item }}"
     dest: "/usr/local/bin/{{ item }}"
     owner: root
     group: root

@@ -1,0 +1,5 @@
+---
+# Extra vars for retired_networks_converge.yml: a network retired while an
+# instance's NIC (nic0) is still on its bridge.
+incus_networks:
+  - {name: busy, vlan: 57, bridge: br57, state: absent}

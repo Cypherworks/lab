@@ -1,0 +1,97 @@
+---
+# Checks the role ships the cw-claude clone scripts itself, then starts a
+# Debian 13 container on the control node's architecture and runs the role's
+# repos tasks with no App configured. Checks both scripts land in
+# /usr/local/bin as root-owned 0755 copies of the role's own files, and that
+# a second run changes nothing. Needs Docker and internet for the image. From
+# ansible/:
+#
+#   ansible-playbook -i localhost, -c local \
+#     roles/infra_runner/tests/clone_scripts.yml
+- name: Verify the infra runner installs its own clone scripts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: infra-runner-clone-scripts-test
+    _converge: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/clone_scripts_converge.yml
+    _in_target: docker exec {{ _target }}
+    _scripts: [cw-claude-token, cw-claude-credential]
+  tasks:
+    - name: Look for the clone scripts in the role's own files
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/../files/{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ _scripts }}"
+      register: _shipped
+
+    - name: Assert the role ships both clone scripts
+      ansible.builtin.assert:
+        that: _shipped.results | rejectattr('stat.exists') | list == []
+        fail_msg: >-
+          missing from roles/infra_runner/files:
+          {{ _shipped.results | rejectattr('stat.exists') | map(attribute='item') | list }}
+
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Start a Debian 13 host
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - debian:13
+          - sh
+          - -c
+          - apt-get update -qq && apt-get install -y -qq python3 && exec sleep infinity
+      changed_when: true
+
+    - name: Wait for python3 on the host
+      ansible.builtin.command: "{{ _in_target }} test -x /usr/bin/python3"
+      register: _python
+      until: _python.rc == 0
+      retries: 60
+      delay: 3
+      changed_when: false
+
+    - name: Converge the repos tasks
+      ansible.builtin.command: "{{ _converge }}"
+      register: _run_first
+      changed_when: true
+
+    - name: Converge the repos tasks again
+      ansible.builtin.command: "{{ _converge }}"
+      register: _run_again
+      changed_when: false
+
+    - name: Read each installed script's owner, mode and checksum
+      ansible.builtin.command: "{{ _in_target }} sh -c 'stat -c \"%U:%G %a\" /usr/local/bin/{{ item }} && sha256sum < /usr/local/bin/{{ item }}'"
+      loop: "{{ _scripts }}"
+      register: _installed
+      changed_when: false
+
+    - name: Assert the scripts are the role's own, root-owned 0755, idempotent
+      ansible.builtin.assert:
+        that:
+          - _installed.results[idx].stdout_lines[0] == 'root:root 755'
+          - _installed.results[idx].stdout_lines[1].split()[0] == _shipped.results[idx].stat.checksum
+          - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _run_first.stderr == '' and _run_again.stderr == ''
+        fail_msg: >-
+          {{ item }}: {{ _installed.results[idx].stdout_lines }}
+          again={{ _run_again.stdout[-500:] }}
+          stderr={{ _run_first.stderr }}{{ _run_again.stderr }}
+      loop: "{{ _scripts }}"
+      loop_control:
+        index_var: idx
+
+    - name: Remove the test host
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: true
