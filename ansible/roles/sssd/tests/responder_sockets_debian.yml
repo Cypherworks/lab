@@ -1,8 +1,8 @@
 ---
 # Debian 13's sssd 2.10 ships no sssd-pam-priv.socket, which Ubuntu 24.04's
-# has. Puts a Debian 13 host in the failed state the workbench instance sits
-# in, with the responders named in `services =` and their sockets enabled,
-# and has the role clear it. Needs Docker, community.docker, and internet for
+# has. Puts a Debian 13 host in the failed state such a host reaches, with
+# the responders named in `services =` and their sockets enabled, and has
+# the role clear it. Needs Docker, community.docker, and internet for
 # the image and its apt packages. From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
@@ -83,7 +83,7 @@
       ansible.builtin.include_role:
         name: sssd
 
-    - name: Put the host in the state the workbench is in
+    - name: Put the host in the failed responder state
       ansible.builtin.shell: |
         set -e
         systemctl enable {{ _sockets | join(' ') }}

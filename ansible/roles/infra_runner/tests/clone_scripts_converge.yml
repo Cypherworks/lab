@@ -1,0 +1,18 @@
+---
+# The converge that clone_scripts.yml runs against its test host. Not run by
+# hand: it needs the container that playbook starts. No App id or key, so the
+# key, env and clone tasks skip and only the user, scripts and gitconfig run.
+- name: Converge the infra runner's repos tasks
+  hosts: all
+  gather_facts: true
+  vars:
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3
+    # debian:13 has no sudo; su works from root without a password.
+    ansible_become_method: ansible.builtin.su
+  tasks:
+    - name: Load the role's defaults
+      ansible.builtin.include_vars: "{{ playbook_dir }}/../defaults/main.yml"
+
+    - name: Run the role's repos tasks
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/repos.yml"

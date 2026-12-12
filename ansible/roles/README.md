@@ -50,7 +50,6 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `go2rtc` | go2rtc camera restream to browsers over MSE, with optional H.264 transcode. |
 | `kiosk` | Fullscreen Chromium kiosk (X11) on a headless Ubuntu host, as a systemd service. |
 | `wol` | Wake-on-LAN web app for powering on burst hosts. |
-| `claude` | AI-assisted development workbench: CI toolchain, Claude Code, and the cw-claude GitHub App helper scripts. |
 | `github_runner` | Self-hosted, ephemeral GitHub Actions runner as a container on a Docker host. |
 | `github_jit_runner` | Native GitHub Actions runner that runs one job from a JIT config handed in at runtime, for hosts reset after every job. |
 | `runner_supervisor` | Per-VM service that resets an Incus VM to its golden snapshot after every job and registers it with a single-job JIT config. |

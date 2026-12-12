@@ -1,0 +1,4 @@
+---
+# Extra vars for retired_networks_converge.yml: one network retired.
+incus_networks:
+  - {name: workbench, vlan: 55, bridge: br55, state: absent}

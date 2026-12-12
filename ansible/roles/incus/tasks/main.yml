@@ -68,6 +68,9 @@
     groups: incus-admin
     append: true
 
+- name: Retire the lab VLANs marked absent
+  ansible.builtin.include_tasks: retired_networks.yml
+
 - name: Render per-VLAN bridges for instance networking
   become: true
   ansible.builtin.template:
@@ -101,7 +104,7 @@
       [ "$changed" -eq 1 ] && echo changed || echo ok
   register: _vlan_reconcile
   changed_when: "'changed' in _vlan_reconcile.stdout"
-  loop: "{{ incus_networks }}"
+  loop: "{{ _incus_live_networks }}"
   loop_control:
     label: "{{ incus_uplink_interface }}.{{ item.vlan }}"
 
@@ -199,7 +202,7 @@
   register: _incus_profile
   changed_when: _incus_profile.rc == 0
   failed_when: _incus_profile.rc != 0 and 'already exists' not in _incus_profile.stderr
-  loop: "{{ incus_networks }}"
+  loop: "{{ _incus_live_networks }}"
   when: _incus_is_bootstrap
 
 - name: Give each VLAN profile a bridged NIC
@@ -208,7 +211,26 @@
   register: _incus_profile_nic
   changed_when: _incus_profile_nic.rc == 0
   failed_when: _incus_profile_nic.rc != 0 and 'already exists' not in _incus_profile_nic.stderr
-  loop: "{{ incus_networks }}"
+  loop: "{{ _incus_live_networks }}"
+  when: _incus_is_bootstrap
+
+- name: Look for each retired VLAN's profile
+  become: true
+  ansible.builtin.command: "incus profile show {{ item.name }}"
+  register: _incus_retired_profile
+  changed_when: false
+  failed_when: false
+  loop: "{{ _incus_retired_networks }}"
+  when: _incus_is_bootstrap
+
+# Fails while any instance still uses the profile, which is the point.
+- name: Delete each retired VLAN's profile
+  become: true
+  ansible.builtin.command: "incus profile delete {{ item.item.name }}"
+  changed_when: true
+  loop: "{{ _incus_retired_profile.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'eq', 0) | list }}"
+  loop_control:
+    label: "{{ item.item.name }}"
   when: _incus_is_bootstrap
 
 # --- Anti-affinity placement scriptlet (#217) ---

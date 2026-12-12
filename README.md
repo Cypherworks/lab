@@ -14,7 +14,7 @@ The code was written for a defence/government-oriented home lab and follows secu
 ## Layout
 
 ```
-ansible/roles/     39 roles — OS baseline, DNS, ingress, HA data tier, virtualisation, identity, secrets, observability, CI/dev workbench, backup, Pi hardware
+ansible/roles/     39 roles — OS baseline, DNS, ingress, HA data tier, virtualisation, identity, secrets, observability, CI and control hosts, backup, Pi hardware
 terraform/modules/ 5 UniFi network modules — networks, firewall, switch ports, port forwards, WLANs
 scripts/           host imaging and operational helpers
 ```
@@ -97,11 +97,10 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`kiosk`](ansible/roles/kiosk) | Turn a headless Ubuntu host into a wall-mounted fullscreen Chromium kiosk (X11), managed as a systemd service. |
 | [`wol`](ansible/roles/wol) | Wake-on-LAN web app for powering on burst hosts, behind the ingress. |
 
-### CI and developer workbench
+### CI and control hosts
 
 | Role | Purpose |
 |------|---------|
-| [`claude`](ansible/roles/claude) | AI-assisted development workbench: the CI toolchain (Go, Node, Terraform, Ansible, linters, gh), Claude Code, tmux, and the cw-claude GitHub App helper scripts. |
 | [`github_runner`](ansible/roles/github_runner) | Self-hosted, ephemeral GitHub Actions runner as a container on a Docker host; registers against a single repository or a whole organisation, optionally into a runner group. |
 | [`github_jit_runner`](ansible/roles/github_jit_runner) | Native GitHub Actions runner from the pinned tarball, holding no token: a supervisor hands in a single-job JIT config at runtime, for VMs reset after every job. |
 | [`runner_supervisor`](ansible/roles/runner_supervisor) | One systemd instance per Incus VM that restores it to its golden snapshot, mints a single-job JIT config and hands it in, so the GitHub token never enters the VM; the binary is built from `automation/` on the control node. |

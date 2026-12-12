@@ -1,0 +1,54 @@
+---
+# Retires incus_networks entries marked state: absent. netplan drops them
+# from its file, but the live links stay until this deletes them. A bridge
+# with any port but its own VLAN link still carries an instance's NIC, so the
+# run stops there instead of cutting it off. A misspelt state would leave a
+# retired VLAN bridged into every node, so any state but present or absent
+# stops the run first.
+- name: Require a known state on each incus network
+  ansible.builtin.assert:
+    that:
+      - incus_networks | map(attribute='state', default='present') | reject('in', ['present', 'absent']) | list | length == 0
+    fail_msg: >-
+      Each incus_networks entry's state must be present or absent,
+      got {{ incus_networks | map(attribute='state', default='present') | unique | list }}
+    quiet: true
+
+- name: Split the lab VLANs into live and retired
+  ansible.builtin.set_fact:
+    _incus_live_networks: >-
+      {{ incus_networks | rejectattr('state', 'defined') | list
+         + (incus_networks | selectattr('state', 'defined') | selectattr('state', 'eq', 'present') | list) }}
+    _incus_retired_networks: "{{ incus_networks | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent') | list }}"
+
+- name: Remove the bridge and VLAN link of each retired network
+  become: true
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      vlan="{{ incus_uplink_interface }}.{{ item.vlan }}"
+      bridge="{{ item.bridge }}"
+      changed=0
+      if [ -d "/sys/class/net/$bridge" ]; then
+        others=""
+        for port in "/sys/class/net/$bridge/brif/"*; do
+          [ -e "$port" ] || continue
+          [ "${port##*/}" = "$vlan" ] || others="$others ${port##*/}"
+        done
+        if [ -n "$others" ]; then
+          echo "$bridge still has ports:$others"
+          exit 1
+        fi
+        ip link delete "$bridge"
+        changed=1
+      fi
+      if ip link show "$vlan" >/dev/null 2>&1; then
+        ip link delete "$vlan"
+        changed=1
+      fi
+      [ "$changed" -eq 1 ] && echo changed || echo ok
+  register: _retired_network
+  changed_when: "'changed' in _retired_network.stdout"
+  loop: "{{ _incus_retired_networks }}"
+  loop_control:
+    label: "{{ item.bridge }}"
