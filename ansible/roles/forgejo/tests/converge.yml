@@ -1,17 +1,18 @@
 ---
 # Boots systemd in a privileged Debian 13 container with its own dockerd and
 # converges the role, with its docker dependency. Checks Forgejo passes its
-# health check with app.ini root-owned and read-only to it, pages need sign-in,
-# the login page has no password field and a password POST gets 403, /metrics
-# needs its token, and the OIDC source exists once. Forgejo's own discovery
+# health check and its default doctor checks with app.ini root-owned and
+# read-only to it, pages need sign-in, the login page has no password field
+# and a password POST gets 403, /metrics needs its token, and the OIDC source
+# exists once. Forgejo's own discovery
 # document stands in for the identity provider. Then: a second run changes
 # nothing, a changed admin group updates the same source, the dump script
 # leaves a dump holding the database and Forgejo running, and a missing
 # secret key fails the run. Last, it wipes Forgejo and its volume and
 # restores the dump: a missing archive and one with no database fail, the
 # real one brings back a repository, an issue, its attachment (downloaded
-# through Forgejo) and the SSH host keys, and a second run keeps the restored
-# database. Needs Docker, community.docker, and internet for the images and
+# through Forgejo) and the SSH host keys, the doctor checks pass, and a second
+# run keeps the restored database. Needs Docker, community.docker, and internet for the images and
 # Docker's apt repo. From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
@@ -80,6 +81,9 @@
           keep = body if name == 'healthz' else ''
           print(json.dumps({'name': name, 'code': code, 'url': url, 'body': keep}))
     _in_forgejo: cd /opt/forgejo && docker compose exec -T forgejo
+    # Forgejo's default checks; the paths check among them needs the log
+    # directory.
+    _doctor: "{{ _in_target }} sh -c '{{ _in_forgejo }} forgejo -c /etc/forgejo/app.ini doctor check'"
     _host_keys: "{{ _in_forgejo }} sh -c 'find /var/lib/gitea/ssh -type f | sort | xargs sha256sum'"
     # A repository, an issue and an attachment on it, through the API.
     _seed_script: |
@@ -204,6 +208,12 @@
       register: _sources_first
       changed_when: false
 
+    - name: Run Forgejo's own checks
+      ansible.builtin.command: "{{ _doctor }}"
+      register: _doctor_first
+      changed_when: false
+      failed_when: false
+
     - name: Assert Forgejo serves behind sign-in with the files locked down
       vars:
         _by_name: "{{ _paths.stdout_lines | map('from_json') | items2dict(key_name='name', value_name='code') }}"
@@ -225,10 +235,13 @@
           - "_files.stdout is search('(?m)^secret: /opt/forgejo/app.ini$')"
           - "_files.stdout is search('(?m)^client: /opt/forgejo/oidc-source.json$')"
           - _sources_first.stdout_lines | select('search', '\\ssso\\s+OAuth2\\s') | list | length == 1
+          - _doctor_first.rc == 0
+          - "_doctor_first.stdout is not search('(?m)^(ERROR|FAIL)$')"
         fail_msg: >-
           probe={{ _paths.stdout_lines | map('from_json') | map(attribute='name') | zip(_paths.stdout_lines | map('from_json') | map(attribute='code')) | list }}
           files={{ _files.stdout }}
           sources={{ _sources_first.stdout }}
+          doctor={{ _doctor_first.stdout[-800:] }}
           converge={{ _run_first.stdout[-800:] }}
 
     - name: Converge again with nothing changed
@@ -399,6 +412,12 @@
       register: _keys_after
       changed_when: false
 
+    - name: Run Forgejo's own checks on the restored data
+      ansible.builtin.command: "{{ _doctor }}"
+      register: _doctor_restored
+      changed_when: false
+      failed_when: false
+
     - name: Assert bad archives fail, the dump restores once, and the seed and host keys come back
       vars:
         _seed: "{{ _seeded.stdout | from_json }}"
@@ -419,6 +438,8 @@
           - _got.download == _seed.sha256
           - _keys_before.stdout_lines | length > 0
           - _keys_after.stdout == _keys_before.stdout
+          - _doctor_restored.rc == 0
+          - "_doctor_restored.stdout is not search('(?m)^(ERROR|FAIL)$')"
         fail_msg: >-
           missing={{ _restore_missing.stdout[-500:] }}
           nodb={{ _restore_nodb.stdout[-500:] }}
@@ -426,6 +447,7 @@
           again={{ _restore_again.stdout[-400:] }}
           got={{ _restored.stdout }} seed={{ _seeded.stdout }}
           keys={{ _keys_before.stdout_lines | length }}/{{ _keys_after.stdout_lines | length }}
+          doctor={{ _doctor_restored.stdout[-800:] }}
 
     - name: Remove the test host
       ansible.builtin.command: docker rm -f {{ _target }}

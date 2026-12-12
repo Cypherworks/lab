@@ -80,8 +80,10 @@
   retries: 40
   delay: 3
 
-# `forgejo dump` fails until the first repository creates this.
-- name: Create the repositories directory
+# `forgejo dump` fails until the first repository creates the repositories
+# directory. Forgejo never creates the log directory with console logging,
+# and `forgejo doctor check` fails without it.
+- name: Create the repositories and log directories
   become: true
   ansible.builtin.command:
     argv:
@@ -92,12 +94,13 @@
       - forgejo
       - sh
       - -c
-      - test -d {{ _dir }} || { mkdir -p {{ _dir }} && echo created; }
+      - test -d {{ item }} || { mkdir -p {{ item }} && echo created; }
     chdir: "{{ forgejo_compose_dir }}"
-  vars:
-    _dir: /var/lib/gitea/git/repositories
-  register: _forgejo_repo_dir
-  changed_when: _forgejo_repo_dir.stdout == 'created'
+  loop:
+    - /var/lib/gitea/git/repositories
+    - /var/lib/gitea/data/log
+  register: _forgejo_dirs
+  changed_when: _forgejo_dirs.stdout == 'created'
 
 - name: Manage the OpenID Connect sign-in source
   ansible.builtin.include_tasks: oidc.yml
