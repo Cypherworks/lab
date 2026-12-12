@@ -11,8 +11,7 @@
     # debian:13 has no sudo; su works from root without a password.
     ansible_become_method: ansible.builtin.su
   tasks:
-    - name: Load the role's defaults
-      ansible.builtin.include_vars: "{{ playbook_dir }}/../defaults/main.yml"
-
     - name: Run the role's repos tasks
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/repos.yml"
+      ansible.builtin.include_role:
+        name: infra_runner
+        tasks_from: repos

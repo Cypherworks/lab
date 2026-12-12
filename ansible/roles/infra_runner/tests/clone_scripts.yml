@@ -18,6 +18,9 @@
     _converge: >-
       ansible-playbook -i {{ _target }}, -c community.docker.docker
       {{ playbook_dir }}/clone_scripts_converge.yml
+    # The inner run resolves a relative roles path against its own playbook.
+    _converge_env:
+      ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
     _in_target: docker exec {{ _target }}
     _scripts: [cw-claude-token, cw-claude-credential]
   tasks:
@@ -63,11 +66,13 @@
 
     - name: Converge the repos tasks
       ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
       register: _run_first
       changed_when: true
 
     - name: Converge the repos tasks again
       ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
       register: _run_again
       changed_when: false
 
