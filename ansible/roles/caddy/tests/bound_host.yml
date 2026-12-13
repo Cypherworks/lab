@@ -1,0 +1,183 @@
+---
+# Runs the rendered Caddyfile on real Caddy with two addresses, one of them
+# given to a single host through caddy_bound_hosts, and a stub backend. Proves
+# that host answers on both addresses, that the bound address answers no other
+# host, not even the fallback, and that the other address still serves every
+# route. Only the DNS-01 TLS line changes, as the stock image has no route53
+# module. Needs Docker and internet for images. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/caddy/tests/bound_host.yml
+- name: Verify a bound host owns its address
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: caddy-bound-test
+    _bound_net: caddy-bound-test-own
+    _dir: "{{ playbook_dir }}/.bound_host"
+    _shared_ip: 172.30.92.10
+    _bound_ip: 172.30.93.10
+    caddy_domain: bound.test
+    caddy_acme_email: test@bound.test
+    caddy_l4_proxies: []
+    caddy_allowed_sources: []
+    caddy_authentik_upstreams: []
+    caddy_stream_close_delay: 10s
+    caddy_routes:
+      - { name: git, host: git.bound.test, upstream: "http://stub:8080" }
+      - { name: open, host: open.bound.test, upstream: "http://stub:8080" }
+    caddy_bound_hosts:
+      - { host: git.bound.test, addresses: ["{{ _bound_ip }}"] }
+    _stub: |
+      import http.server
+      class H(http.server.BaseHTTPRequestHandler):
+          def do_GET(self):
+              self.send_response(200)
+              self.end_headers()
+              self.wfile.write(b"stub")
+          def log_message(self, *args):
+              pass
+      http.server.ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+    # host, the address asked, and the network the client sits on
+    _asks:
+      - { host: git.bound.test, ip: "{{ _bound_ip }}", net: "{{ _bound_net }}" }
+      - { host: open.bound.test, ip: "{{ _bound_ip }}", net: "{{ _bound_net }}" }
+      - { host: unrouted.bound.test, ip: "{{ _bound_ip }}", net: "{{ _bound_net }}" }
+      - { host: git.bound.test, ip: "{{ _shared_ip }}", net: "{{ _net }}" }
+      - { host: open.bound.test, ip: "{{ _shared_ip }}", net: "{{ _net }}" }
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f caddy-bound-caddy caddy-bound-stub 2>/dev/null;
+        docker network rm {{ _net }} {{ _bound_net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Create the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Render the role's Caddyfile
+      ansible.builtin.template:
+        src: ../templates/Caddyfile.j2
+        dest: "{{ _dir }}/Caddyfile"
+        mode: "0644"
+
+    - name: Swap DNS-01 for an internal issuer
+      ansible.builtin.replace:
+        path: "{{ _dir }}/Caddyfile"
+        regexp: 'dns route53'
+        replace: 'issuer internal'
+
+    - name: Make the two test networks
+      ansible.builtin.command: docker network create --subnet {{ item.subnet }} {{ item.name }}
+      loop:
+        - { name: "{{ _net }}", subnet: 172.30.92.0/24 }
+        - { name: "{{ _bound_net }}", subnet: 172.30.93.0/24 }
+      changed_when: true
+
+    - name: Start the stub backend
+      ansible.builtin.command:
+        argv: [docker, run, -d, --name, caddy-bound-stub, --network, "{{ _net }}", --network-alias, stub,
+               python:3.13-alpine, python3, -c, "{{ _stub }}"]
+      changed_when: true
+
+    # Caddy binds the bound address at start, so it must exist by then.
+    - name: Create Caddy on both networks, then start it
+      ansible.builtin.shell: >-
+        docker create --name caddy-bound-caddy --network {{ _net }} --ip {{ _shared_ip }}
+        -v {{ _dir }}/Caddyfile:/etc/caddy/Caddyfile:ro caddy:2 &&
+        docker network connect --ip {{ _bound_ip }} {{ _bound_net }} caddy-bound-caddy &&
+        docker start caddy-bound-caddy
+      changed_when: true
+
+    - name: Wait for the Caddy listeners
+      ansible.builtin.command: >-
+        docker run --rm --network {{ _net }} curlimages/curl:8.11.1
+        -sk -o /dev/null -w '%{http_code}' --resolve open.bound.test:443:{{ _shared_ip }}
+        https://open.bound.test/
+      register: _up
+      until: _up.stdout == "200"
+      retries: 20
+      delay: 2
+      changed_when: false
+      failed_when: false
+
+    - name: Ask each host at each address
+      ansible.builtin.command: >-
+        docker run --rm --network {{ item.net }} curlimages/curl:8.11.1
+        -sk -w ' %{http_code}' --resolve {{ item.host }}:443:{{ item.ip }}
+        https://{{ item.host }}/
+      loop: "{{ _asks }}"
+      register: _answers
+      changed_when: false
+      failed_when: false
+
+    - name: Read Caddy's log
+      ansible.builtin.command: docker logs caddy-bound-caddy
+      register: _caddy_log
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the containers
+      ansible.builtin.shell: >-
+        docker rm -f caddy-bound-caddy caddy-bound-stub;
+        docker network rm {{ _net }} {{ _bound_net }}
+      changed_when: true
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert Caddy came up
+      ansible.builtin.assert:
+        that: _up.stdout == "200"
+        fail_msg: "{{ _caddy_log.stderr_lines[-10:] }}"
+
+    - name: Assert the bound host answers at both addresses
+      ansible.builtin.assert:
+        that:
+          - _answers.results[0].stdout == "stub 200"
+          - _answers.results[3].stdout == "stub 200"
+        fail_msg: "{{ _answers.results | map(attribute='stdout') | list }}"
+
+    - name: Assert the bound address answers no other host
+      ansible.builtin.assert:
+        that:
+          - "'stub' not in item.stdout"
+          - "'lab ingress' not in item.stdout"
+        fail_msg: "{{ item.item.host }} at {{ item.item.ip }}: {{ item.stdout }}"
+        quiet: true
+      loop: "{{ _answers.results[1:3] }}"
+      loop_control:
+        label: "{{ item.item.host }}"
+
+    - name: Assert the shared address still serves every route
+      ansible.builtin.assert:
+        that: _answers.results[4].stdout == "stub 200"
+        fail_msg: "{{ _answers.results[4].stdout }}"
+
+- name: Verify no bound host leaves every route on every address
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    caddy_domain: bound.test
+    caddy_acme_email: test@bound.test
+    caddy_l4_proxies: []
+    caddy_allowed_sources: []
+    caddy_authentik_upstreams: []
+    caddy_stream_close_delay: 10s
+    caddy_routes: [{ name: open, host: open.bound.test, upstream: "http://stub:8080" }]
+    caddy_bound_hosts: []
+    _rendered: "{{ lookup('ansible.builtin.template', '../templates/Caddyfile.j2') }}"
+  tasks:
+    - name: Assert nothing is bound
+      ansible.builtin.assert:
+        that: _rendered is not search('(?m)^\s*bind ')
+        fail_msg: "{{ _rendered }}"

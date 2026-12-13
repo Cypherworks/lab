@@ -15,6 +15,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `keepalived_vip` | `""` (required) | The floating address. |
+| `keepalived_extra_vips` | `[]` | More addresses that float with `keepalived_vip`, in the same instance, so they always move together. A service that binds one by address rather than listening on all addresses needs `net.ipv4.ip_nonlocal_bind=1` on the members, or it can't start where the address isn't held. |
 | `keepalived_auth_pass` | `""` (required, SOPS) | VRRP authentication password, shared by the pair. |
 | `keepalived_state` | `BACKUP` | `MASTER` on one member, `BACKUP` on the rest. |
 | `keepalived_priority` | `100` | Higher wins the VIP. MASTER higher than BACKUP. |
@@ -25,6 +26,10 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `keepalived_check_command` | `""` | Optional health check; exit 0 when healthy. Empty disables the check. |
 | `keepalived_check_weight` | `-60` | Priority shed on check failure. Must exceed the MASTER/BACKUP gap so a failed MASTER drops below a healthy BACKUP. |
 | `keepalived_check_interval` / `_fall` / `_rise` | `2` / `2` / `2` | Check cadence and the consecutive fail/pass counts to change state. |
+
+## Testing
+
+`tests/render.yml` renders the config and checks the VIP and any extra addresses share one VRRP instance. No Docker; its header says how to run it.
 
 ## Example
 

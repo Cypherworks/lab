@@ -25,6 +25,12 @@ caddy_allowed_sources: []
 # sent upstream (e.g. UniFi rejects a proxied Origin/Host).
 caddy_routes: []
 
+# Hosts that also get a site of their own on addresses that serve nothing
+# else. Each entry: host (one of the routes' hosts) and addresses (a list).
+# An address the host may not hold yet, a keepalived VIP on the backup say,
+# needs net.ipv4.ip_nonlocal_bind=1, or Caddy fails to start.
+caddy_bound_hosts: []
+
 # Nonzero, or a websocket viewer that stopped reading hangs every reload.
 caddy_stream_close_delay: 10s
 
