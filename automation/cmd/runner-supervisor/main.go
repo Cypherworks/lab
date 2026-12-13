@@ -1,6 +1,6 @@
 // Command runner-supervisor keeps one Docker runner VM taking one job per
-// boot: it restores the VM to its golden snapshot, registers it with a
-// single-job JIT config, and resets it when the job ends. Run one per VM.
+// boot: it restores the VM to its golden snapshot, registers it as a
+// single-job Forgejo runner, and resets it when the job ends. Run one per VM.
 // SIGTERM drains: an idle VM is deregistered and stopped, a busy one is
 // stopped once its job ends. Once a week, between jobs, it patches the
 // golden snapshot. See lab-deploy docs/docker-runner-reset.md.
@@ -41,20 +41,20 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("runner-supervisor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	vm := fs.String("vm", "", "the Incus VM to supervise (required)")
-	org := fs.String("org", "", "the GitHub org the runner joins (required)")
+	org := fs.String("org", "", "the Forgejo org the runner joins (required)")
 	remote := fs.String("remote", "", "the incus remote holding the VM (required)")
 	project := fs.String("project", "", "the Incus project holding the VM (required)")
-	labels := fs.String("labels", "self-hosted,docker", "comma-separated runner labels")
-	tokenFile := fs.String("token-file", "", "file holding the GitHub token that mints runners (required)")
+	labels := fs.String("labels", "docker:host", "comma-separated runner labels")
+	tokenFile := fs.String("token-file", "", "file holding the Forgejo token that registers runners (required)")
 	incusBin := fs.String("incus", "/usr/bin/incus", "path to the incus CLI")
 	metricsDir := fs.String("metrics-dir", "", "node_exporter textfile directory; empty writes no metrics")
-	githubURL := fs.String("github-url", "https://api.github.com", "GitHub REST API base URL")
+	forgejoURL := fs.String("forgejo-url", "", "the Forgejo instance's root URL (required)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	required := []struct{ name, value string }{
 		{"vm", *vm}, {"org", *org}, {"remote", *remote}, {"project", *project},
-		{"token-file", *tokenFile},
+		{"token-file", *tokenFile}, {"forgejo-url", *forgejoURL},
 	}
 	for _, f := range required {
 		if f.value == "" {
@@ -74,8 +74,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	gh := &runners.Client{
-		BaseURL: *githubURL,
+	forge := &runners.Client{
+		BaseURL: strings.TrimSuffix(*forgejoURL, "/"),
 		HTTP:    &http.Client{Timeout: 30 * time.Second},
 		Token:   token,
 		Org:     *org,
@@ -83,7 +83,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	v := &supervisor.VM{
 		Name:       *vm,
 		Labels:     strings.Split(*labels, ","),
-		GitHub:     gh,
+		Forge:      forge,
 		Incus:      &incus.Client{Remote: *remote, Project: *project, Run: incus.CLI(*incusBin)},
 		Clock:      supervisor.RealClock{},
 		Timing:     timing(),
@@ -92,10 +92,6 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	if err := v.Cleanup(ctx); err != nil {
 		log.Warn("cleanup of earlier runners failed", "vm", *vm, "err", err)
-	}
-	v.GroupID, err = defaultGroup(ctx, gh, v.Clock, v.Timing, log)
-	if err != nil {
-		return 0
 	}
 	for {
 		if err := v.Cycle(ctx); err != nil {
@@ -112,20 +108,4 @@ func exitCode(err error, log *slog.Logger) int {
 	}
 	log.Info("drained", "err", err)
 	return 0
-}
-
-// defaultGroup looks up the Default runner group, retrying until ctx ends.
-func defaultGroup(ctx context.Context, gh *runners.Client, clock supervisor.Clock, t supervisor.Timing, log *slog.Logger) (int64, error) {
-	backoff := t.MintBackoffStart
-	for {
-		id, err := gh.DefaultGroupID(ctx)
-		if err == nil {
-			return id, nil
-		}
-		log.Warn("runner group lookup failed", "err", err)
-		if err := clock.Sleep(ctx, backoff); err != nil {
-			return 0, err
-		}
-		backoff = min(2*backoff, t.MintBackoffMax)
-	}
 }

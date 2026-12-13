@@ -1,0 +1,9 @@
+---
+forgejo_ephemeral_runner_bin: /usr/local/bin/forgejo-runner
+forgejo_ephemeral_runner_config: /etc/forgejo-runner/config.yml
+# Where start-forgejo-runner leaves the runner file (tmpfs, per boot).
+forgejo_ephemeral_runner_file: /run/forgejo-runner/.runner
+forgejo_ephemeral_runner_unit: forgejo-runner.service
+forgejo_ephemeral_runner_node_root: /opt/node
+forgejo_ephemeral_runner_node_name: "node-v{{ forgejo_ephemeral_runner_node_version }}-linux-x64"
+forgejo_ephemeral_runner_node_dir: "{{ forgejo_ephemeral_runner_node_root }}/{{ forgejo_ephemeral_runner_node_name }}"

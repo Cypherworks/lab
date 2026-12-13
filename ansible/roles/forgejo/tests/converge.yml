@@ -238,7 +238,8 @@
           - _doctor_first.rc == 0
           - "_doctor_first.stdout is not search('(?m)^(ERROR|FAIL)$')"
         fail_msg: >-
-          probe={{ _paths.stdout_lines | map('from_json') | map(attribute='name') | zip(_paths.stdout_lines | map('from_json') | map(attribute='code')) | list }}
+          probe={{ _paths.stdout_lines | map('from_json') | map(attribute='name')
+          | zip(_paths.stdout_lines | map('from_json') | map(attribute='code')) | list }}
           files={{ _files.stdout }}
           sources={{ _sources_first.stdout }}
           doctor={{ _doctor_first.stdout[-800:] }}

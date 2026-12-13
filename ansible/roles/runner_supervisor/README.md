@@ -2,10 +2,12 @@
 
 Runs lab's `automation/cmd/runner-supervisor` as one systemd instance per
 Incus VM (`runner-supervisor@<vm>`). Each instance restores its VM to the
-newest `golden-*` snapshot, mints a single-job JIT config with the GitHub
-token, hands it in with `start-jit-runner` (the `github_jit_runner` role),
-and resets the VM once the job ends. The VM never sees the token. The
-design is lab-deploy's `docs/docker-runner-reset.md`.
+newest `golden-*` snapshot, registers an ephemeral (single-job) Forgejo
+runner with the org token, hands its `.runner` file in with
+`start-forgejo-runner` (the `forgejo_ephemeral_runner` role), and resets
+the VM once the job ends. The VM never sees the token. The design is
+lab-deploy's `docs/docker-runner-reset.md`, moved to Forgejo by
+`docs/forgejo-runners.md`.
 
 Once the newest golden is a week old, the instance refreshes it between
 jobs: it boots the golden, which no job has touched, runs `apt-get
@@ -22,21 +24,21 @@ Debian 13 or Ubuntu 24.04 with systemd, as root (or `become`). On the
 control node: Go (the version `automation/go.mod` asks for, or newer) and
 the lab checkout the roles come from, since the role builds the binary from
 it. `community.crypto` for the client certificate. Internet access to
-`pkgs.zabbly.com` and the GitHub API.
+`pkgs.zabbly.com` and the Forgejo API.
 
 ## Role variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `runner_supervisor_vms` | `[]` | The Incus VMs to supervise, one instance each. Required. |
-| `runner_supervisor_org` | `""` | The GitHub org the runners join. Required. |
-| `runner_supervisor_labels` | `[self-hosted, docker]` | Runner labels. GitHub doesn't add `self-hosted` to a JIT runner, so it's listed. |
+| `runner_supervisor_org` | `""` | The Forgejo org the runners join. Required. |
+| `runner_supervisor_labels` | `["docker:host"]` | forgejo-runner labels, `name:backend`. Workflows pick a runner by the names (`runs-on: docker`). |
 | `runner_supervisor_remote_name` | `lab` | Name of the incus remote the supervisor uses. |
 | `runner_supervisor_remote_address` | `""` | Host or IP of the Incus API (port 8443). Required. |
 | `runner_supervisor_server_cert` | `""` | The cluster's server certificate (PEM), pinned so the remote isn't trusted on first use. Required. |
 | `runner_supervisor_project` | `""` | The Incus project holding the VMs. Required. |
-| `runner_supervisor_token` | `""` | GitHub token that mints, polls and deletes runners, from SOPS. Required. |
-| `runner_supervisor_github_url` | `https://api.github.com` | GitHub REST API base URL. |
+| `runner_supervisor_forgejo_url` | `""` | The Forgejo instance's root URL, such as `https://git.example.com`. The runner gets it too. Required. |
+| `runner_supervisor_token` | `""` | Forgejo access token that registers, polls and deletes runners, from SOPS. It needs the `write:organization` scope and an org owner's account. Required. |
 | `runner_supervisor_metrics_dir` | `""` | node_exporter's textfile directory, created root 0755 if missing so the units start before node_exporter is installed. Empty writes no metrics. |
 | `runner_supervisor_cert_dest` | `""` | Path on the control node the client certificate is fetched to, for the deploy to trust (Terraform `incus_certificate`, restricted to the project). Required. |
 | `runner_supervisor_cert_name` | `runner-supervisor` | The client certificate's common name. |
@@ -53,7 +55,8 @@ than Debian's older `incus-client`.
 ## What it does
 
 1. Asserts the token, the VM list, the server certificate, the org, the
-   Incus endpoint, the project and the certificate destination are set.
+   Forgejo URL, the Incus endpoint, the project and the certificate
+   destination are set.
 2. Installs `python3-debian`, adds the Zabbly repository and pin, and
    installs `incus-client` and `python3-cryptography`.
 3. Builds `./cmd/runner-supervisor` on the control node (`CGO_ENABLED=0`,
@@ -80,10 +83,11 @@ than Debian's older `incus-client`.
       vars:
         runner_supervisor_vms: [docker-runner-1, docker-runner-2]
         runner_supervisor_org: example
+        runner_supervisor_forgejo_url: https://git.example.com
         runner_supervisor_remote_address: 192.0.2.10
         runner_supervisor_server_cert: "{{ lookup('file', 'files/incus-server.crt') }}"
         runner_supervisor_project: docker-runners
-        runner_supervisor_token: "{{ github_runner_pat }}"
+        runner_supervisor_token: "{{ forgejo_runner_registration_token }}"
         runner_supervisor_metrics_dir: /var/lib/prometheus/node-exporter
         runner_supervisor_cert_dest: "{{ playbook_dir }}/../../terraform/incus/files/runner-supervisor.crt"
 ```
@@ -108,7 +112,15 @@ restart runner-supervisor@<vm>` retries once the cause is fixed.
 
 Stopping or restarting an instance drains it: an idle VM is deregistered
 and stopped, a busy one is stopped once its job ends. A converge that
-restarts the instances can therefore wait for a running job.
+restarts the instances can therefore wait for a running job. Forgejo
+doesn't cancel a task whose runner is deleted, so a job handed out in the
+instant between the last poll and a drain's delete is left running in the
+UI until Forgejo's zombie-task timeout ends it.
+
+Forgejo deletes an ephemeral runner as soon as its job reports a result, so
+the instance takes a runner that's gone as the end of the job. A busy
+runner (status `active`, a report in the last 10 seconds) going `idle`
+doesn't end it, since that status is a timing window, not a job state.
 
 The incus CLI rewrites its `config.yml` as it's used. The template copies
 the CLI's own layout so those rewrites match it. Whether they add keys in
@@ -121,7 +133,7 @@ Removing a VM from `runner_supervisor_vms` doesn't stop its instance; run
 ## Testing
 
 `tests/supervisor.yml` converges the role in a privileged Debian 13 systemd
-container for two VMs, with GitHub pointed at a closed local port. It checks
+container for two VMs, with Forgejo pointed at a closed local port. It checks
 the CLI's version and origin, the binary, the key's mode, the certificate's
 subject and that the fetched copy matches, the remote and the pinned server
 certificate, the token file, that the build leaves nothing at a fixed

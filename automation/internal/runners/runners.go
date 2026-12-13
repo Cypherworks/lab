@@ -1,7 +1,7 @@
-// Package runners manages an org's self-hosted runners over the GitHub REST
-// API: it mints single-job JIT configs, reads a runner's state, lists the
-// org's runners and deletes one. Errors carry the method, path and HTTP
-// status, never a response body, since a mint's body is a credential.
+// Package runners manages an org's Actions runners over Forgejo's REST API:
+// it registers single-job (ephemeral) runners, reads a runner's state, lists
+// the org's runners and deletes one. Errors carry the method, path and HTTP
+// status, never a response body, since a registration's body is a credential.
 package runners
 
 import (
@@ -14,19 +14,16 @@ import (
 	"net/http"
 )
 
-// apiVersion is the GitHub REST API version the client speaks.
-const apiVersion = "2022-11-28"
-
-// maxBody bounds every GitHub response read.
+// maxBody bounds every Forgejo response read.
 const maxBody = 1 << 20
 
-// perPage is GitHub's largest page size for the runner listings.
-const perPage = 100
+// pageSize is the page size asked for; the server may cap it lower.
+const pageSize = 50
 
-// ErrNotFound means GitHub has no runner with that id.
+// ErrNotFound means Forgejo has no runner with that id.
 var ErrNotFound = errors.New("runner not found")
 
-// Client talks to the runner endpoints of one org with a bearer token.
+// Client talks to the runner endpoints of one org with an access token.
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
@@ -34,39 +31,57 @@ type Client struct {
 	Org     string
 }
 
-// Runner is the part of GitHub's runner record the supervisor acts on.
+// Runner is the part of Forgejo's runner record the supervisor acts on.
 type Runner struct {
 	ID     int64  `json:"id"`
 	Name   string `json:"name"`
 	Status string `json:"status"`
-	Busy   bool   `json:"busy"`
 }
 
-// MintJIT registers a single-job runner and returns its encoded JIT config.
-func (c *Client) MintJIT(ctx context.Context, name string, groupID int64, labels []string) (Runner, string, error) {
-	body := map[string]any{
-		"name":            name,
-		"runner_group_id": groupID,
-		"labels":          labels,
-	}
+// Busy reports a runner that has reported on a task in the last 10 seconds.
+func (r Runner) Busy() bool { return r.Status == "active" }
+
+// Online reports a runner that has talked to Forgejo in the last minute.
+func (r Runner) Online() bool { return r.Status != "offline" }
+
+// runnerFile is forgejo-runner's .runner registration file.
+type runnerFile struct {
+	ID      int64    `json:"id"`
+	UUID    string   `json:"uuid"`
+	Name    string   `json:"name"`
+	Token   string   `json:"token"`
+	Address string   `json:"address"`
+	Labels  []string `json:"labels"`
+}
+
+// Register creates an ephemeral runner and returns its .runner file.
+func (c *Client) Register(ctx context.Context, name string, labels []string) (Runner, string, error) {
+	body := map[string]any{"name": name, "ephemeral": true}
 	var resp struct {
-		Runner Runner `json:"runner"`
-		Config string `json:"encoded_jit_config"`
+		ID    int64  `json:"id"`
+		UUID  string `json:"uuid"`
+		Token string `json:"token"`
 	}
-	path := "/runners/generate-jitconfig"
-	if err := c.expect(ctx, http.MethodPost, path, body, http.StatusCreated, &resp); err != nil {
+	if err := c.expect(ctx, http.MethodPost, "", body, http.StatusCreated, &resp); err != nil {
 		return Runner{}, "", err
 	}
-	if resp.Config == "" {
-		return Runner{}, "", fmt.Errorf("POST %s: no encoded_jit_config", path)
+	if resp.UUID == "" || resp.Token == "" {
+		return Runner{}, "", fmt.Errorf("POST %s: no uuid or token", c.path(""))
 	}
-	return resp.Runner, resp.Config, nil
+	file, err := json.Marshal(runnerFile{
+		ID: resp.ID, UUID: resp.UUID, Name: name, Token: resp.Token,
+		Address: c.BaseURL, Labels: labels,
+	})
+	if err != nil {
+		return Runner{}, "", fmt.Errorf("encode the runner file: %w", err)
+	}
+	return Runner{ID: resp.ID, Name: name, Status: "offline"}, string(file), nil
 }
 
-// Get reads one runner; ErrNotFound once GitHub has removed it.
+// Get reads one runner; ErrNotFound once Forgejo has removed it.
 func (c *Client) Get(ctx context.Context, id int64) (Runner, error) {
 	var r Runner
-	path := fmt.Sprintf("/runners/%d", id)
+	path := fmt.Sprintf("/%d", id)
 	status, err := c.do(ctx, http.MethodGet, path, nil, &r)
 	switch {
 	case err != nil:
@@ -74,60 +89,43 @@ func (c *Client) Get(ctx context.Context, id int64) (Runner, error) {
 	case status == http.StatusNotFound:
 		return Runner{}, ErrNotFound
 	case status != http.StatusOK:
-		return Runner{}, fmt.Errorf("GET %s: HTTP %d", path, status)
+		return Runner{}, fmt.Errorf("GET %s: HTTP %d", c.path(path), status)
 	}
 	return r, nil
 }
 
 // Delete removes a runner. One that's already gone counts as removed.
 func (c *Client) Delete(ctx context.Context, id int64) error {
-	path := fmt.Sprintf("/runners/%d", id)
+	path := fmt.Sprintf("/%d", id)
 	status, err := c.do(ctx, http.MethodDelete, path, nil, nil)
 	if err != nil {
 		return err
 	}
 	if status != http.StatusNoContent && status != http.StatusNotFound {
-		return fmt.Errorf("DELETE %s: HTTP %d", path, status)
+		return fmt.Errorf("DELETE %s: HTTP %d", c.path(path), status)
 	}
 	return nil
 }
 
-// DefaultGroupID finds the runner group GitHub marks as the default.
-func (c *Client) DefaultGroupID(ctx context.Context) (int64, error) {
-	var resp struct {
-		Groups []struct {
-			ID      int64 `json:"id"`
-			Default bool  `json:"default"`
-		} `json:"runner_groups"`
-	}
-	path := fmt.Sprintf("/runner-groups?per_page=%d", perPage)
-	if err := c.expect(ctx, http.MethodGet, path, nil, http.StatusOK, &resp); err != nil {
-		return 0, err
-	}
-	for _, g := range resp.Groups {
-		if g.Default {
-			return g.ID, nil
-		}
-	}
-	return 0, errors.New("no runner group is marked default")
-}
-
-// List reads every runner registered in the org, a page at a time.
+// List reads every runner registered in the org, until an empty page.
 func (c *Client) List(ctx context.Context) ([]Runner, error) {
 	var all []Runner
 	for page := 1; ; page++ {
-		var resp struct {
-			Runners []Runner `json:"runners"`
-		}
-		path := fmt.Sprintf("/runners?per_page=%d&page=%d", perPage, page)
-		if err := c.expect(ctx, http.MethodGet, path, nil, http.StatusOK, &resp); err != nil {
+		var runners []Runner
+		path := fmt.Sprintf("?limit=%d&page=%d", pageSize, page)
+		if err := c.expect(ctx, http.MethodGet, path, nil, http.StatusOK, &runners); err != nil {
 			return nil, err
 		}
-		all = append(all, resp.Runners...)
-		if len(resp.Runners) < perPage {
+		if len(runners) == 0 {
 			return all, nil
 		}
+		all = append(all, runners...)
 	}
+}
+
+// path is the API path of the org's runners with suffix appended.
+func (c *Client) path(suffix string) string {
+	return "/api/v1/orgs/" + c.Org + "/actions/runners" + suffix
 }
 
 // expect is do for calls with a single successful status.
@@ -137,7 +135,7 @@ func (c *Client) expect(ctx context.Context, method, path string, in any, want i
 		return err
 	}
 	if status != want {
-		return fmt.Errorf("%s %s: HTTP %d", method, path, status)
+		return fmt.Errorf("%s %s: HTTP %d", method, c.path(path), status)
 	}
 	return nil
 }
@@ -148,24 +146,22 @@ func (c *Client) do(ctx context.Context, method, path string, in any, out any) (
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return 0, fmt.Errorf("encode %s %s: %w", method, path, err)
+			return 0, fmt.Errorf("encode %s %s: %w", method, c.path(path), err)
 		}
 		body = bytes.NewReader(b)
 	}
-	url := c.BaseURL + "/orgs/" + c.Org + "/actions" + path
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+c.path(path), body)
 	if err != nil {
-		return 0, fmt.Errorf("build %s %s: %w", method, path, err)
+		return 0, fmt.Errorf("build %s %s: %w", method, c.path(path), err)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", apiVersion)
+	req.Header.Set("Authorization", "token "+c.Token)
+	req.Header.Set("Accept", "application/json")
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("%s %s: %w", method, path, err)
+		return 0, fmt.Errorf("%s %s: %w", method, c.path(path), err)
 	}
 	defer resp.Body.Close()
 	if out == nil || resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -173,7 +169,7 @@ func (c *Client) do(ctx context.Context, method, path string, in any, out any) (
 	}
 	err = json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(out)
 	if err != nil {
-		return 0, fmt.Errorf("decode %s %s: %w", method, path, err)
+		return 0, fmt.Errorf("decode %s %s: %w", method, c.path(path), err)
 	}
 	return resp.StatusCode, nil
 }

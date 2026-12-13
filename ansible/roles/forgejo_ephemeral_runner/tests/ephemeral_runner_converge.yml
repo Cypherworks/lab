@@ -1,0 +1,14 @@
+---
+# The converge that ephemeral_runner.yml runs against its test host. Not run
+# by hand: it needs the systemd container that playbook boots.
+- name: Converge a runner that waits for a single-job registration
+  hosts: all
+  vars:
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3
+    forgejo_ephemeral_runner_groups: [adm]
+    forgejo_ephemeral_runner_sudo: true
+  tasks:
+    - name: Apply the forgejo_ephemeral_runner role
+      ansible.builtin.include_role:
+        name: forgejo_ephemeral_runner

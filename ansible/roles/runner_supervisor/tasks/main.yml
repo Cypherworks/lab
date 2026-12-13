@@ -1,5 +1,5 @@
 ---
-- name: Require the GitHub token (supplied from SOPS)
+- name: Require the Forgejo token (supplied from SOPS)
   ansible.builtin.assert:
     that: runner_supervisor_token | length > 0
     fail_msg: "runner_supervisor_token is not set: supply it from SOPS."
@@ -16,10 +16,11 @@
       runner_supervisor_server_cert is not set: give the cluster's PEM
       certificate, so the remote is pinned rather than trusted on first use.
 
-- name: Require the org, Incus endpoint and certificate destination
+- name: Require the org, Forgejo URL, Incus endpoint and certificate destination
   vars:
     _missing: >-
       {{ {'runner_supervisor_org': runner_supervisor_org,
+          'runner_supervisor_forgejo_url': runner_supervisor_forgejo_url,
           'runner_supervisor_remote_address': runner_supervisor_remote_address,
           'runner_supervisor_project': runner_supervisor_project,
           'runner_supervisor_cert_dest': runner_supervisor_cert_dest}
@@ -175,7 +176,7 @@
     group: root
     mode: "0600"
 
-- name: Install the GitHub token
+- name: Install the Forgejo token
   become: true
   ansible.builtin.copy:
     content: "{{ runner_supervisor_token }}\n"

@@ -37,6 +37,8 @@
     _no_metrics: "{{ _good | combine({'forgejo_metrics_token': ''}) }}"
     # A restored copy that must not push mirrors or reach outside hosts.
     _quarantined: "{{ _good | combine({'forgejo_mirror_enabled': false, 'forgejo_webhook_allowed_hosts': 'loopback'}) }}"
+    # Bare action references (owner/repo@ref) cloned from GitHub.
+    _github_actions: "{{ _good | combine({'forgejo_actions_default_url': 'github'}) }}"
     _secrets:
       - "{{ _secret_key }}"
       - "{{ _internal_token }}"
@@ -74,6 +76,12 @@
         message: forgejo_webhook_allowed_hosts is required
       - vars: {forgejo_webhook_allowed_hosts: "external;private"}
         message: "forgejo_webhook_allowed_hosts can't hold ; or #: external;private"
+      - vars: {forgejo_actions_default_url: ""}
+        message: forgejo_actions_default_url is required
+      - vars: {forgejo_actions_default_url: "github;x"}
+        message: "forgejo_actions_default_url is github, self or an http(s) URL: github;x"
+      - vars: {forgejo_actions_default_url: "GitHub"}
+        message: "forgejo_actions_default_url is github, self or an http(s) URL: GitHub"
       - vars: {forgejo_oidc_name: "has space"}
         message: "forgejo_oidc_name holds only A-Z a-z 0-9 _ -: has space"
       - vars: {forgejo_oidc_name: sso}
@@ -140,6 +148,7 @@
         _ini: "{{ lookup('ansible.builtin.template', '../templates/app.ini.j2', template_vars=_good) }}"
         _ini_no_metrics: "{{ lookup('ansible.builtin.template', '../templates/app.ini.j2', template_vars=_no_metrics) }}"
         _ini_quarantined: "{{ lookup('ansible.builtin.template', '../templates/app.ini.j2', template_vars=_quarantined) }}"
+        _ini_github_actions: "{{ lookup('ansible.builtin.template', '../templates/app.ini.j2', template_vars=_github_actions) }}"
         _compose: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) | from_yaml }}"
         _compose_text: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_good) }}"
         _source: "{{ lookup('ansible.builtin.template', '../templates/oidc-source.json.j2', template_vars=_good) | from_json }}"
@@ -211,6 +220,13 @@
           - "_ini_quarantined is search('(?m)^\\[mirror\\]\\nENABLED = false$')"
           - "_ini_quarantined is search('(?m)^\\[webhook\\]\\nALLOWED_HOST_LIST = loopback$')"
         fail_msg: "lines={{ _ini_quarantined.splitlines() | select('match', '(\\[|ENABLED|ALLOWED)') | list }}"
+
+    - name: Assert actions come from Forgejo's mirror unless set otherwise
+      ansible.builtin.assert:
+        that:
+          - "_ini is search('(?m)^\\[actions\\]\\nDEFAULT_ACTIONS_URL = https://data.forgejo.org$')"
+          - "_ini_github_actions is search('(?m)^\\[actions\\]\\nDEFAULT_ACTIONS_URL = github$')"
+        fail_msg: "lines={{ _ini_github_actions.splitlines() | select('match', '(\\[|DEFAULT_ACTIONS)') | list }}"
 
     - name: Assert the compose runs the pinned image with app.ini read-only
       vars:

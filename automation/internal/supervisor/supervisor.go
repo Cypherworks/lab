@@ -1,6 +1,6 @@
 // Package supervisor runs one Docker runner VM: it restores the VM to its
-// golden snapshot, registers it with a single-job JIT config, waits for the
-// job to end by watching GitHub and Incus, and starts again. The signal that
+// golden snapshot, registers it as a single-job Forgejo runner, waits for the
+// job to end by watching Forgejo and Incus, and starts again. The signal that
 // a job ended never comes from the VM, since the job controls the VM. Once a
 // week, between jobs, it patches the golden snapshot.
 package supervisor
@@ -20,8 +20,8 @@ import (
 	"github.com/Cypherworks/lab/automation/internal/runners"
 )
 
-// startJITRunner is the golden image's hand-off script; it reads the config.
-const startJITRunner = "/usr/local/sbin/start-jit-runner"
+// startRunner is the golden image's hand-off script; it reads the runner file.
+const startRunner = "/usr/local/sbin/start-forgejo-runner"
 
 // nameTime stamps runner and golden snapshot names in UTC.
 const nameTime = "20060102T150405Z"
@@ -39,9 +39,9 @@ const keepGoldens = 2
 var upgrade = []string{"sh", "-c", "export DEBIAN_FRONTEND=noninteractive; apt-get update -q &&" +
 	" apt-get full-upgrade -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"}
 
-// GitHub is the part of the runners client the loop uses.
-type GitHub interface {
-	MintJIT(ctx context.Context, name string, groupID int64, labels []string) (runners.Runner, string, error)
+// Forge is the part of the runners client the loop uses.
+type Forge interface {
+	Register(ctx context.Context, name string, labels []string) (runners.Runner, string, error)
 	Get(ctx context.Context, id int64) (runners.Runner, error)
 	Delete(ctx context.Context, id int64) error
 	List(ctx context.Context) ([]runners.Runner, error)
@@ -151,9 +151,8 @@ func DefaultTiming() Timing {
 // VM supervises one Docker runner VM. Use it from one goroutine.
 type VM struct {
 	Name       string
-	GroupID    int64
 	Labels     []string
-	GitHub     GitHub
+	Forge      Forge
 	Incus      Incus
 	Clock      Clock
 	Timing     Timing
@@ -193,13 +192,13 @@ func (v *VM) Cycle(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	runner, config, err := v.mint(ctx)
+	runner, file, err := v.mint(ctx)
 	if err != nil {
 		v.stop(ctx)
 		return ErrDrained
 	}
 	v.setState(Registering)
-	err = v.exec(ctx, strings.NewReader(config), startJITRunner)
+	err = v.exec(ctx, strings.NewReader(file), startRunner)
 	if err != nil {
 		v.log().Warn("hand-off failed", "runner", runner.ID, "err", err)
 		v.finish(ctx, runner.ID)
@@ -213,7 +212,7 @@ func (v *VM) Cycle(ctx context.Context) (err error) {
 
 // Cleanup deletes every runner this VM's loop minted and may have left.
 func (v *VM) Cleanup(ctx context.Context) error {
-	all, err := v.GitHub.List(ctx)
+	all, err := v.Forge.List(ctx)
 	if err != nil {
 		return err
 	}
@@ -222,7 +221,7 @@ func (v *VM) Cleanup(ctx context.Context) error {
 	for _, r := range all {
 		if mine.MatchString(r.Name) {
 			v.log().Info("deleting a runner left by an earlier run", "runner", r.ID, "name", r.Name)
-			errs = append(errs, v.GitHub.Delete(ctx, r.ID))
+			errs = append(errs, v.Forge.Delete(ctx, r.ID))
 		}
 	}
 	return errors.Join(errs...)
@@ -234,7 +233,7 @@ func (v *VM) State() State { return v.state }
 // Jobs counts the jobs the VM has run.
 func (v *VM) Jobs() int { return v.jobs }
 
-// MintFailures counts failed JIT mints.
+// MintFailures counts failed runner registrations.
 func (v *VM) MintFailures() int { return v.mintFailures }
 
 // reset restores the newest golden snapshot and boots it, with backoff.
@@ -404,14 +403,14 @@ func (v *VM) waitReady(ctx context.Context) error {
 	}
 }
 
-// mint registers a JIT runner, retrying with backoff until ctx ends.
+// mint registers a single-job runner, retrying with backoff until ctx ends.
 func (v *VM) mint(ctx context.Context) (runners.Runner, string, error) {
 	backoff := v.Timing.MintBackoffStart
 	for {
 		name := v.Name + "-" + v.Clock.Now().UTC().Format(nameTime)
-		r, config, err := v.GitHub.MintJIT(ctx, name, v.GroupID, v.Labels)
+		r, file, err := v.Forge.Register(ctx, name, v.Labels)
 		if err == nil {
-			return r, config, nil
+			return r, file, nil
 		}
 		if ctx.Err() != nil {
 			return runners.Runner{}, "", ctx.Err()
@@ -426,7 +425,7 @@ func (v *VM) mint(ctx context.Context) (runners.Runner, string, error) {
 	}
 }
 
-// watch polls GitHub and Incus until the runner's job has ended.
+// watch polls Forgejo and Incus until the job ends: Forgejo deletes the runner then.
 func (v *VM) watch(ctx context.Context, id int64, started time.Time) error {
 	handedOff := v.Clock.Now()
 	online, busy, ran, draining := false, false, false, false
@@ -459,7 +458,7 @@ func (v *VM) watch(ctx context.Context, id int64, started time.Time) error {
 			v.log().Info("VM is not running", "runner", id)
 			break
 		}
-		r, err := v.GitHub.Get(ctx, id)
+		r, err := v.Forge.Get(ctx, id)
 		if errors.Is(err, runners.ErrNotFound) {
 			ran = true
 			break
@@ -468,15 +467,12 @@ func (v *VM) watch(ctx context.Context, id int64, started time.Time) error {
 			v.log().Warn("runner lookup failed", "runner", id, "err", err)
 			continue
 		}
-		if r.Busy {
+		if r.Busy() {
 			online, busy, ran = true, true, true
 			v.setState(Busy)
 			continue
 		}
-		if busy {
-			break
-		}
-		if r.Status != "online" {
+		if !r.Online() {
 			if online {
 				break
 			}
@@ -506,7 +502,7 @@ func (v *VM) exec(ctx context.Context, stdin io.Reader, command ...string) error
 func (v *VM) finish(ctx context.Context, id int64) {
 	ctx = context.WithoutCancel(ctx)
 	v.setState(Resetting)
-	if err := v.GitHub.Delete(ctx, id); err != nil {
+	if err := v.Forge.Delete(ctx, id); err != nil {
 		v.log().Warn("delete failed, retrying next cycle", "runner", id, "err", err)
 		v.undeleted = append(v.undeleted, id)
 	}
@@ -516,7 +512,7 @@ func (v *VM) finish(ctx context.Context, id int64) {
 func (v *VM) retryDeletes(ctx context.Context) {
 	var left []int64
 	for _, id := range v.undeleted {
-		if err := v.GitHub.Delete(ctx, id); err != nil {
+		if err := v.Forge.Delete(ctx, id); err != nil {
 			v.log().Warn("delete failed again", "runner", id, "err", err)
 			left = append(left, id)
 		}

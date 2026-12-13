@@ -12,8 +12,8 @@
     runner_supervisor_remote_address: 192.0.2.10
     runner_supervisor_project: docker-runners
     runner_supervisor_token: test-dummy-token
-    # Nothing listens here, so the supervisor retries and never reaches GitHub.
-    runner_supervisor_github_url: http://127.0.0.1:9
+    # Nothing listens here, so the supervisor retries and never reaches Forgejo.
+    runner_supervisor_forgejo_url: http://127.0.0.1:9
     runner_supervisor_metrics_dir: /var/lib/prometheus/node-exporter
   tasks:
     - name: Apply the runner_supervisor role

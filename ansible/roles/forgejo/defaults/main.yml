@@ -48,5 +48,8 @@ forgejo_oidc_skip_local_2fa: true
 forgejo_mirror_enabled: true
 forgejo_webhook_allowed_hosts: external
 
+# Where bare `uses: owner/repo@ref` actions clone from: github, self or a URL.
+forgejo_actions_default_url: https://data.forgejo.org
+
 # A dump on the host, restored only into a volume with no database yet.
 forgejo_restore_archive: ""

@@ -1,0 +1,156 @@
+---
+- name: Require well-formed checksums
+  ansible.builtin.assert:
+    that:
+      - forgejo_ephemeral_runner_sha256 is match('^[0-9a-f]{64}$')
+      - forgejo_ephemeral_runner_node_sha256 is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      forgejo_ephemeral_runner_sha256 must be the binary's SHA-256 and
+      forgejo_ephemeral_runner_node_sha256 the node tarball's, each as 64
+      lowercase hex digits, from their releases' checksum files.
+
+- name: Install what jobs expect beside the runner
+  become: true
+  ansible.builtin.apt:
+    name: "{{ forgejo_ephemeral_runner_packages + (['sudo'] if forgejo_ephemeral_runner_sudo else []) }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the job user
+  become: true
+  ansible.builtin.user:
+    name: "{{ forgejo_ephemeral_runner_user }}"
+    groups: "{{ forgejo_ephemeral_runner_groups }}"
+    append: true
+    shell: /bin/bash
+    create_home: true
+    comment: Forgejo Actions jobs
+
+- name: Set the job user's passwordless sudo
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/forgejo-runner
+    content: "{{ forgejo_ephemeral_runner_user }} ALL=(ALL) NOPASSWD: ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+  when: forgejo_ephemeral_runner_sudo
+
+- name: Remove the job user's sudo when it is off
+  become: true
+  ansible.builtin.file:
+    path: /etc/sudoers.d/forgejo-runner
+    state: absent
+  when: not forgejo_ephemeral_runner_sudo
+
+- name: Install the checksum-verified forgejo-runner v{{ forgejo_ephemeral_runner_version }}
+  become: true
+  ansible.builtin.get_url:
+    url: "{{ forgejo_ephemeral_runner_url }}"
+    dest: "{{ forgejo_ephemeral_runner_bin }}"
+    checksum: "sha256:{{ forgejo_ephemeral_runner_sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Look for node v{{ forgejo_ephemeral_runner_node_version }}
+  ansible.builtin.stat:
+    path: "{{ forgejo_ephemeral_runner_node_dir }}/bin/node"
+  register: _forgejo_ephemeral_runner_node
+
+- name: Install node v{{ forgejo_ephemeral_runner_node_version }}
+  when: not _forgejo_ephemeral_runner_node.stat.exists
+  block:
+    - name: Download the node tarball, checksum-verified
+      become: true
+      ansible.builtin.get_url:
+        url: "{{ forgejo_ephemeral_runner_node_release_base }}/v{{ forgejo_ephemeral_runner_node_version }}/{{ forgejo_ephemeral_runner_node_name }}.tar.xz"
+        dest: "/tmp/{{ forgejo_ephemeral_runner_node_name }}.tar.xz"
+        checksum: "sha256:{{ forgejo_ephemeral_runner_node_sha256 }}"
+        mode: "0644"
+
+    - name: Create the node directory
+      become: true
+      ansible.builtin.file:
+        path: "{{ forgejo_ephemeral_runner_node_root }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Unpack node as root's
+      become: true
+      ansible.builtin.unarchive:
+        src: "/tmp/{{ forgejo_ephemeral_runner_node_name }}.tar.xz"
+        dest: "{{ forgejo_ephemeral_runner_node_root }}"
+        remote_src: true
+        owner: root
+        group: root
+
+    - name: Remove the downloaded tarball
+      become: true
+      ansible.builtin.file:
+        path: "/tmp/{{ forgejo_ephemeral_runner_node_name }}.tar.xz"
+        state: absent
+
+- name: Put node on PATH
+  become: true
+  ansible.builtin.file:
+    src: "{{ forgejo_ephemeral_runner_node_dir }}/bin/node"
+    dest: /usr/local/bin/node
+    state: link
+
+- name: Find the node versions on disk
+  ansible.builtin.find:
+    paths: "{{ forgejo_ephemeral_runner_node_root }}"
+    file_type: directory
+  register: _forgejo_ephemeral_runner_nodes
+
+- name: Remove the other node versions
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ _forgejo_ephemeral_runner_nodes.files | rejectattr('path', 'equalto', forgejo_ephemeral_runner_node_dir) | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the runner's config directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ forgejo_ephemeral_runner_config | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the runner's config
+  become: true
+  ansible.builtin.template:
+    src: config.yml.j2
+    dest: "{{ forgejo_ephemeral_runner_config }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the runner unit
+  become: true
+  ansible.builtin.template:
+    src: forgejo-runner.service.j2
+    dest: /etc/systemd/system/{{ forgejo_ephemeral_runner_unit }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install start-forgejo-runner and check-golden
+  become: true
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /usr/local/sbin/{{ item }}
+    owner: root
+    group: root
+    mode: "0700"
+  loop: [start-forgejo-runner, check-golden]
