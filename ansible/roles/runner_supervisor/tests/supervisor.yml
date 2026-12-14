@@ -9,9 +9,10 @@
 # the control node's temp directory. Both supervisor instances are enabled
 # and running before node_exporter is installed, so the role makes its
 # textfile directory itself, and each has read the token and is retrying
-# GitHub, which here is a closed local port. A second run changes nothing,
-# nor does one after node_exporter's package ships the same directory, and
-# a missing token, VM list, server certificate or org fails the run. Needs
+# the org's runner list on Forgejo, which here is a closed local port. A
+# second run changes nothing, nor does one after node_exporter's package
+# ships the same directory, and a missing token, VM list, server certificate,
+# org or Forgejo URL fails the run. Needs
 # Docker, Go on the control node, community.crypto, and internet for the
 # image, apt and Zabbly. From ansible/:
 #
@@ -119,12 +120,12 @@
       register: _run_first
       changed_when: true
 
-    - name: Wait for both supervisors to give up on GitHub at least once
+    - name: Wait for both supervisors to give up on Forgejo at least once
       ansible.builtin.command: >-
         {{ _in_target }} journalctl --no-pager -o cat
         -u runner-supervisor@docker-runner-1 -u runner-supervisor@docker-runner-2
       register: _journal
-      until: _journal.stdout is search('runner group lookup failed')
+      until: _journal.stdout is search('cleanup of earlier runners failed.*/api/v1/orgs/example/actions/runners')
       retries: 30
       delay: 2
       changed_when: false
@@ -234,6 +235,14 @@
       changed_when: false
       failed_when: false
 
+    - name: Converge without a Forgejo URL
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"runner_supervisor_forgejo_url": ""}'
+      environment: "{{ _converge_env }}"
+      register: _no_url
+      changed_when: false
+      failed_when: false
+
     - name: Assert a second run changes nothing and missing input fails
       ansible.builtin.assert:
         that:
@@ -250,6 +259,8 @@
           - _no_cert.stdout is search('runner_supervisor_server_cert is not set')
           - _no_org.rc != 0
           - _no_org.stdout is search('Not set: runner_supervisor_org\\.')
+          - _no_url.rc != 0
+          - _no_url.stdout is search('Not set: runner_supervisor_forgejo_url\\.')
         fail_msg: >-
           again={{ _run_again.stdout[-600:] }}
           after_exporter={{ _run_after_exporter.stdout[-600:] }} metrics={{ _metrics_after.stdout }}
@@ -258,6 +269,7 @@
           no_vms={{ _no_vms.stdout[-400:] }}
           no_cert={{ _no_cert.stdout[-400:] }}
           no_org={{ _no_org.stdout[-400:] }}
+          no_url={{ _no_url.stdout[-400:] }}
 
     - name: Remove the test host
       ansible.builtin.command: docker rm -f {{ _target }}

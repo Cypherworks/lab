@@ -31,6 +31,7 @@
     caddy_stream_close_delay: >-
       {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../defaults/main.yml')
       | from_yaml).caddy_stream_close_delay }}
+    caddy_bound_hosts: []
     caddy_routes:
       - name: camera
         host: camera.stall.test

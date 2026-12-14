@@ -8,6 +8,9 @@
 keepalived_vip: ""
 keepalived_auth_pass: ""
 
+# More addresses that float with the VIP, in the same VRRP instance.
+keepalived_extra_vips: []
+
 # Per-host role. One member is MASTER at a higher priority; the rest are BACKUP
 # lower. The health-check weight must exceed the MASTER/BACKUP gap so a failed
 # MASTER drops below a healthy BACKUP.

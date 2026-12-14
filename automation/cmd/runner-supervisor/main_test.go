@@ -18,37 +18,30 @@ import (
 	"github.com/Cypherworks/lab/automation/internal/supervisor"
 )
 
-// fakeGitHub serves the org endpoints startup needs and records deletes.
-type fakeGitHub struct {
-	mu         sync.Mutex
-	deleted    []string
-	groupFails int
-	onGroups   func()
+// fakeForgejo serves the org's runner list startup reads and records deletes.
+type fakeForgejo struct {
+	mu      sync.Mutex
+	deleted []string
 }
 
-func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (g *fakeForgejo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer github_pat_example" {
+	if r.Header.Get("Authorization") != "token forgejo-token-example" {
 		http.Error(w, "bad credentials", http.StatusUnauthorized)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/orgs/example/actions/runners":
-		_ = json.NewEncoder(w).Encode(map[string]any{"runners": []map[string]any{
-			{"id": 7, "name": "docker-runner-1-20261122T140000Z", "status": "offline"},
-			{"id": 8, "name": "ci-runner-1", "status": "online"},
-		}})
-	case r.Method == http.MethodGet && r.URL.Path == "/orgs/example/actions/runner-groups":
-		if g.groupFails > 0 {
-			g.groupFails--
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/orgs/example/actions/runners":
+		page := []map[string]any{}
+		if r.URL.Query().Get("page") == "1" {
+			page = []map[string]any{
+				{"id": 7, "name": "docker-runner-1-20261122T140000Z", "status": "offline"},
+				{"id": 8, "name": "docker-runner-2-20261122T140000Z", "status": "idle"},
+			}
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"runner_groups": []map[string]any{
-			{"id": 1, "default": true},
-		}})
+		_ = json.NewEncoder(w).Encode(page)
 	case r.Method == http.MethodDelete:
 		g.deleted = append(g.deleted, r.URL.Path)
 		w.WriteHeader(http.StatusNoContent)
@@ -81,13 +74,13 @@ func args(srv *httptest.Server, incus, token string, extra ...string) []string {
 	return append([]string{
 		"-vm", "docker-runner-1", "-org", "example", "-remote", "lab",
 		"-project", "docker-runners", "-incus", incus, "-token-file", token,
-		"-github-url", srv.URL,
+		"-forgejo-url", srv.URL,
 	}, extra...)
 }
 
 func TestMissingRequiredFlagsAreAUsageError(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := run(context.Background(), []string{"-org", "example"}, &stderr); code != 2 {
+	if code := run(context.Background(), []string{"-org", "example", "-forgejo-url", "https://git.example"}, &stderr); code != 2 {
 		t.Fatalf("exit = %d, want 2", code)
 	}
 	if !strings.Contains(stderr.String(), "-vm") {
@@ -103,7 +96,7 @@ func TestUnknownFlagsAreAUsageError(t *testing.T) {
 }
 
 func TestAnUnreadableOrEmptyTokenFileIsAUsageError(t *testing.T) {
-	srv := httptest.NewServer(&fakeGitHub{})
+	srv := httptest.NewServer(&fakeForgejo{})
 	defer srv.Close()
 	for name, path := range map[string]string{
 		"missing": filepath.Join(t.TempDir(), "absent"),
@@ -131,21 +124,19 @@ func instantTiming(t *testing.T) {
 }
 
 func TestAVMWhoseResetKeepsFailingExitsWithTheFailedCode(t *testing.T) {
-	g := &fakeGitHub{groupFails: 1}
+	g := &fakeForgejo{}
 	srv := httptest.NewServer(g)
 	defer srv.Close()
 	instantTiming(t)
 	var stderr bytes.Buffer
-	a := args(srv, fakeIncus(t, "1"), tokenFile(t, "github_pat_example\n"))
+	a := args(srv, fakeIncus(t, "1"), tokenFile(t, "forgejo-token-example\n"))
 	if code := run(context.Background(), a, &stderr); code != exitFailed {
 		t.Fatalf("exit = %d, want %d; stderr:\n%s", code, exitFailed, stderr.String())
 	}
-	for _, want := range []string{"runner group lookup failed", "reset kept failing"} {
-		if !strings.Contains(stderr.String(), want) {
-			t.Fatalf("stderr lacks %q:\n%s", want, stderr.String())
-		}
+	if !strings.Contains(stderr.String(), "reset kept failing") {
+		t.Fatalf("stderr lacks the failed reset:\n%s", stderr.String())
 	}
-	if len(g.deleted) != 1 || g.deleted[0] != "/orgs/example/actions/runners/7" {
+	if len(g.deleted) != 1 || g.deleted[0] != "/api/v1/orgs/example/actions/runners/7" {
 		t.Fatalf("deleted = %v, want only the VM's leftover runner", g.deleted)
 	}
 }
@@ -167,13 +158,25 @@ func TestTheLoopsEndMapsToItsExitCode(t *testing.T) {
 	}
 }
 
-func TestADrainBeforeTheGroupIsKnownExitsCleanly(t *testing.T) {
-	srv := httptest.NewServer(&fakeGitHub{groupFails: 1 << 30})
+func TestAMissingForgejoURLIsAUsageError(t *testing.T) {
+	var stderr bytes.Buffer
+	a := []string{"-vm", "docker-runner-1", "-org", "example", "-remote", "lab",
+		"-project", "docker-runners", "-token-file", tokenFile(t, "forgejo-token-example")}
+	if code := run(context.Background(), a, &stderr); code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "-forgejo-url") {
+		t.Fatalf("stderr = %q, want the missing flag named", stderr.String())
+	}
+}
+
+func TestADrainAtStartupExitsCleanly(t *testing.T) {
+	srv := httptest.NewServer(&fakeForgejo{})
 	defer srv.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var stderr bytes.Buffer
-	a := args(srv, fakeIncus(t, "0"), tokenFile(t, "github_pat_example"))
+	a := args(srv, fakeIncus(t, "0"), tokenFile(t, "forgejo-token-example"))
 	if code := run(ctx, a, &stderr); code != 0 {
 		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr.String())
 	}

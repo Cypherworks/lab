@@ -1,4 +1,5 @@
-{# Managed by the caddy role. One wildcard site; routes by Host header. #}
+{# Managed by the caddy role. One wildcard site; routes by Host header. A
+   bound host also gets a site of its own on its own addresses. #}
 {
 	email {{ caddy_acme_email }}
 	{# Answer 421 when Host != the TLS SNI. The site is one wildcard routed by
@@ -26,13 +27,8 @@
 {% endif %}
 }
 
-*.{{ caddy_domain }} {
-	log {
-		output stdout
-	}
-	tls {
-		dns route53
-	}
+{# Every site imports the same routes; a bound host's site sees only its own. #}
+(routes) {
 {% if caddy_allowed_sources %}
 {% set open_hosts = caddy_routes | selectattr('any_source', 'defined') | selectattr('any_source') | map(attribute='host') | unique | list %}
 	{# First handle in the site, so it covers gated routes and the fallback, and
@@ -120,3 +116,28 @@
 		respond "lab ingress" 200
 	}
 }
+
+*.{{ caddy_domain }} {
+	log {
+		output stdout
+	}
+	tls {
+		dns route53
+	}
+	import routes
+}
+{% for bound in caddy_bound_hosts %}
+
+{# Virtual hosts aren't shared across listeners, so these addresses serve
+   this host alone. #}
+{{ bound.host }} {
+	bind {{ bound.addresses | join(' ') }}
+	log {
+		output stdout
+	}
+	tls {
+		dns route53
+	}
+	import routes
+}
+{% endfor %}

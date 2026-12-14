@@ -21,6 +21,9 @@ vrrp_instance {{ keepalived_instance }} {
     }
     virtual_ipaddress {
         {{ keepalived_vip }}
+{% for vip in keepalived_extra_vips %}
+        {{ vip }}
+{% endfor %}
     }
 {% if keepalived_check_command %}
     track_script {

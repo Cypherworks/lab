@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Managed by Ansible (forgejo_ephemeral_runner role). Checks this host is fit
+# to be snapshotted as the golden image every job boots from: the pinned
+# runner and node alone are installed, nothing is registered and the runner
+# isn't running. Runs every check, prints one line each with file names
+# only, never contents, and exits 1 if any failed.
+set -uo pipefail
+
+bin={{ forgejo_ephemeral_runner_bin | quote }}
+sha={{ forgejo_ephemeral_runner_sha256 | quote }}
+version={{ forgejo_ephemeral_runner_version | quote }}
+node_root={{ forgejo_ephemeral_runner_node_root | quote }}
+node_name={{ forgejo_ephemeral_runner_node_name | quote }}
+node_version={{ forgejo_ephemeral_runner_node_version | quote }}
+home=$(getent passwd {{ forgejo_ephemeral_runner_user | quote }} | cut -d: -f6)
+failed=0
+
+pass() { printf 'ok: %s\n' "$1"; }
+fail() { printf 'FAIL: %s\n' "$1"; failed=1; }
+
+if [[ $(sha256sum "$bin" 2>/dev/null | cut -d' ' -f1) == "$sha" ]]; then
+  pass "forgejo-runner $version installed"
+else
+  fail "forgejo-runner $version installed (checksum differs)"
+fi
+
+nodes=$(find "$node_root" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort | paste -sd ' ' -)
+if [[ $nodes == "$node_name" && $(node --version 2>/dev/null) == "v$node_version" ]]; then
+  pass "node $node_version installed"
+else
+  fail "node $node_version installed (found: ${nodes:-nothing})"
+fi
+
+registered=$(find {{ forgejo_ephemeral_runner_file | dirname | quote }} "$home" -name .runner -print 2>/dev/null | paste -sd ' ' -)
+if [[ -z $registered ]]; then pass "not registered"; else fail "not registered: $registered"; fi
+
+if [[ -x /usr/local/sbin/start-forgejo-runner ]]; then
+  pass "hand-off script"
+else
+  fail "hand-off script"
+fi
+
+if systemctl is-active --quiet {{ forgejo_ephemeral_runner_unit }}; then
+  fail "runner idle"
+else
+  pass "runner idle"
+fi
+
+exit "$failed"

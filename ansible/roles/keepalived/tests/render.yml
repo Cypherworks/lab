@@ -1,0 +1,31 @@
+---
+# Renders the role's keepalived.conf and checks every address the pair
+# floats sits in the one VRRP instance, so they move together. No Docker.
+# From ansible/:
+#
+#   ansible-playbook -i localhost, roles/keepalived/tests/render.yml
+- name: Verify the rendered keepalived config
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _block: '(?m)^    virtual_ipaddress \{\n((?:        \S+\n)+)    \}$'
+  # Play vars, below the task vars that set the VIPs (vars_files would win).
+  vars_files:
+    - ../defaults/main.yml
+  tasks:
+    - name: Assert one VIP by default, and extra ones join its instance
+      vars:
+        keepalived_vip: 10.0.30.10
+        keepalived_auth_pass: test-only-pass
+        _one: "{{ lookup('ansible.builtin.template', '../templates/keepalived.conf.j2') }}"
+        _two: >-
+          {{ lookup('ansible.builtin.template', '../templates/keepalived.conf.j2',
+             template_vars={'keepalived_extra_vips': ['10.0.30.13']}) }}
+      ansible.builtin.assert:
+        that:
+          - (_one | regex_search(_block, '\\1') | first).split() == ['10.0.30.10']
+          - (_two | regex_search(_block, '\\1') | first).split() == ['10.0.30.10', '10.0.30.13']
+          - _two | regex_findall('(?m)^vrrp_instance ') | length == 1
+        fail_msg: "{{ _two }}"

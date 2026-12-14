@@ -1,0 +1,34 @@
+---
+# A Forgejo Actions runner that takes one job per boot on the host itself
+# (the host backend). Nothing registers at deploy time and the role holds no
+# token: start-forgejo-runner takes a single-job runner file on stdin and
+# runs `forgejo-runner one-job` with it. Built for hosts reset to a clean
+# snapshot after every job. Generic mechanism; the deploy supplies the pins.
+
+forgejo_ephemeral_runner_version: "13.3.0"
+# SHA-256 of the linux-amd64 binary, from its release's .sha256 asset.
+forgejo_ephemeral_runner_sha256: 29c95bf65db9444abdd08851c46c26fd81fc6849033d2b055cadcedb1014c5de
+forgejo_ephemeral_runner_release_base: https://code.forgejo.org/forgejo/runner/releases/download
+forgejo_ephemeral_runner_url: >-
+  {{ forgejo_ephemeral_runner_release_base }}/v{{ forgejo_ephemeral_runner_version
+  }}/forgejo-runner-{{ forgejo_ephemeral_runner_version }}-linux-amd64
+
+# Node for JavaScript actions: the host backend runs `node` from PATH.
+forgejo_ephemeral_runner_node_version: "24.24.0"
+# SHA-256 of the linux-x64 .tar.xz, from the release's SHASUMS256.txt.
+forgejo_ephemeral_runner_node_sha256: e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+forgejo_ephemeral_runner_node_release_base: https://nodejs.org/dist
+
+# The user jobs run as, and its extra groups (e.g. [docker]).
+forgejo_ephemeral_runner_user: runner
+forgejo_ephemeral_runner_groups: []
+
+# Passwordless sudo for the job user, as on GitHub-hosted runners (README).
+forgejo_ephemeral_runner_sudo: false
+
+# Beside the runner: git for checkout, xz and libatomic1 for node.
+forgejo_ephemeral_runner_packages:
+  - git
+  - xz-utils
+  - libatomic1
+  - ca-certificates

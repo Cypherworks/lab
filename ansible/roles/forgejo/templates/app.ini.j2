@@ -74,6 +74,9 @@ ENABLED = {{ forgejo_mirror_enabled | ternary('true', 'false') }}
 [webhook]
 ALLOWED_HOST_LIST = {{ forgejo_webhook_allowed_hosts }}
 
+[actions]
+DEFAULT_ACTIONS_URL = {{ forgejo_actions_default_url }}
+
 [metrics]
 {% if forgejo_metrics_token | length > 0 %}
 ENABLED = true

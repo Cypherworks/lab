@@ -1,0 +1,14 @@
+# Managed by Ansible (forgejo_ephemeral_runner role). Takes one job as the
+# runner file start-forgejo-runner left; no [Install] section, so a boot
+# never starts it.
+[Unit]
+Description=Forgejo Actions runner (one job)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ forgejo_ephemeral_runner_user }}
+WorkingDirectory=~
+ExecStart={{ forgejo_ephemeral_runner_bin }} one-job --wait --config {{ forgejo_ephemeral_runner_config }}
+Restart=no

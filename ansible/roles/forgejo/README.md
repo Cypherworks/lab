@@ -38,6 +38,7 @@ Runs [Forgejo](https://forgejo.org/), a git forge, on one host via docker compos
 | `forgejo_oidc_skip_local_2fa` | `true` | Skip Forgejo's own second factor for this source, as the provider already asks for one. |
 | `forgejo_mirror_enabled` | `true` | `[mirror] ENABLED`. `false` stops every mirror updating, push mirrors included. |
 | `forgejo_webhook_allowed_hosts` | `external` | `[webhook] ALLOWED_HOST_LIST`, the hosts webhooks may call (`loopback`, `private`, `external`, `*`, CIDRs or wildcard names, comma separated). |
+| `forgejo_actions_default_url` | `https://data.forgejo.org` | `[actions] DEFAULT_ACTIONS_URL`, where a workflow's bare `uses: owner/repo@ref` is cloned from: `github` (https://github.com), `self` (this instance) or a URL. A `uses:` that starts with `https://` ignores it. |
 | `forgejo_restore_archive` | `""` | Path on the host to a `forgejo dump` tar.gz to restore before Forgejo first starts. Only restored into a data volume with no database; see What it does. |
 
 ## Dependencies

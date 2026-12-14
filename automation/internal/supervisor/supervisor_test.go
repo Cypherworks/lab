@@ -66,11 +66,10 @@ type poll struct {
 	err    error
 }
 
-// fakeGitHub mints runners and answers lookups from a script.
-type fakeGitHub struct {
+// fakeForge registers runners and answers lookups from a script.
+type fakeForge struct {
 	minted    []string
 	labels    [][]string
-	groups    []int64
 	mintFails int
 	polls     []poll
 	deleted   []int64
@@ -80,19 +79,18 @@ type fakeGitHub struct {
 	nextID    int64
 }
 
-func (g *fakeGitHub) MintJIT(_ context.Context, name string, group int64, labels []string) (runners.Runner, string, error) {
+func (g *fakeForge) Register(_ context.Context, name string, labels []string) (runners.Runner, string, error) {
 	g.minted = append(g.minted, name)
 	if g.mintFails > 0 {
 		g.mintFails--
-		return runners.Runner{}, "", errors.New("POST /runners/generate-jitconfig: HTTP 503")
+		return runners.Runner{}, "", errors.New("POST /api/v1/orgs/example/actions/runners: HTTP 503")
 	}
 	g.nextID++
 	g.labels = append(g.labels, labels)
-	g.groups = append(g.groups, group)
 	return runners.Runner{ID: g.nextID, Name: name, Status: "offline"}, "config-" + name, nil
 }
 
-func (g *fakeGitHub) Get(_ context.Context, id int64) (runners.Runner, error) {
+func (g *fakeForge) Get(_ context.Context, id int64) (runners.Runner, error) {
 	if len(g.polls) == 0 {
 		return runners.Runner{}, runners.ErrNotFound
 	}
@@ -104,7 +102,7 @@ func (g *fakeGitHub) Get(_ context.Context, id int64) (runners.Runner, error) {
 	return p.runner, p.err
 }
 
-func (g *fakeGitHub) Delete(_ context.Context, id int64) error {
+func (g *fakeForge) Delete(_ context.Context, id int64) error {
 	if g.delFails > 0 {
 		g.delFails--
 		return errors.New("DELETE: HTTP 502")
@@ -113,7 +111,7 @@ func (g *fakeGitHub) Delete(_ context.Context, id int64) error {
 	return nil
 }
 
-func (g *fakeGitHub) List(context.Context) ([]runners.Runner, error) {
+func (g *fakeForge) List(context.Context) ([]runners.Runner, error) {
 	return g.listed, g.listErr
 }
 
@@ -235,30 +233,32 @@ func (f *fakeIncus) Exec(ctx context.Context, vm string, stdin io.Reader, comman
 	return f.fail(command[0])
 }
 
-func newVM(t *testing.T) (*VM, *fakeGitHub, *fakeIncus, *fakeClock) {
+func newVM(t *testing.T) (*VM, *fakeForge, *fakeIncus, *fakeClock) {
 	t.Helper()
-	gh := &fakeGitHub{nextID: 100}
+	forge := &fakeForge{nextID: 100}
 	inc := &fakeIncus{fails: map[string]int{}, running: true, golden: "golden-20261122T020000Z"}
 	clk := &fakeClock{now: start}
 	v := &VM{
-		Name:    "docker-runner-1",
-		GroupID: 1,
-		Labels:  []string{"self-hosted", "docker"},
-		GitHub:  gh,
-		Incus:   inc,
-		Clock:   clk,
-		Timing:  DefaultTiming(),
+		Name:   "docker-runner-1",
+		Labels: []string{"docker:host"},
+		Forge:  forge,
+		Incus:  inc,
+		Clock:  clk,
+		Timing: DefaultTiming(),
 	}
-	return v, gh, inc, clk
+	return v, forge, inc, clk
 }
 
 func online(busy bool) poll {
-	return poll{runner: runners.Runner{Status: "online", Busy: busy}}
+	if busy {
+		return poll{runner: runners.Runner{Status: "active"}}
+	}
+	return poll{runner: runners.Runner{Status: "idle"}}
 }
 
 func TestACycleResetsMintsHandsOffAndWaitsForTheJob(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
-	gh.polls = []poll{online(false), online(true), {err: runners.ErrNotFound}}
+	v, forge, inc, _ := newVM(t)
+	forge.polls = []poll{online(false), online(true), {err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -267,43 +267,46 @@ func TestACycleResetsMintsHandsOffAndWaitsForTheJob(t *testing.T) {
 		"restore docker-runner-1 golden-20261122T020000Z",
 		"start docker-runner-1",
 		"exec docker info",
-		"exec /usr/local/sbin/start-jit-runner",
+		"exec /usr/local/sbin/start-forgejo-runner",
 		"stop docker-runner-1",
 	}
 	if !reflect.DeepEqual(inc.ops, wantOps) {
 		t.Fatalf("incus ops = %q, want %q", inc.ops, wantOps)
 	}
-	if !reflect.DeepEqual(gh.minted, []string{"docker-runner-1-20261122T150000Z"}) {
-		t.Fatalf("minted = %q", gh.minted)
+	if !reflect.DeepEqual(forge.minted, []string{"docker-runner-1-20261122T150000Z"}) {
+		t.Fatalf("minted = %q", forge.minted)
 	}
-	if !reflect.DeepEqual(gh.labels[0], []string{"self-hosted", "docker"}) || gh.groups[0] != 1 {
-		t.Fatalf("labels %q group %d", gh.labels[0], gh.groups[0])
+	if !reflect.DeepEqual(forge.labels[0], []string{"docker:host"}) {
+		t.Fatalf("labels %q", forge.labels[0])
 	}
 	if !reflect.DeepEqual(inc.stdin, []string{"config-docker-runner-1-20261122T150000Z"}) {
 		t.Fatalf("config handed in = %q", inc.stdin)
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{101}) {
-		t.Fatalf("deleted = %v, want the job's runner removed", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v, want the job's runner removed", forge.deleted)
 	}
 	if v.Jobs() != 1 {
 		t.Fatalf("jobs = %d", v.Jobs())
 	}
 }
 
-func TestAJobEndsWhenBusyDrops(t *testing.T) {
-	v, gh, _, clk := newVM(t)
-	gh.polls = []poll{online(true), online(true), online(false), online(false)}
+func TestABusyRunnerGoingIdleKeepsItsJobUntilForgejoRemovesIt(t *testing.T) {
+	v, forge, _, clk := newVM(t)
+	forge.polls = []poll{online(true), online(false), online(true), {err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := countSleeps(clk, v.Timing.Poll); got != 3 {
-		t.Fatalf("%d polls, want 3", got)
+	if v.Jobs() != 1 {
+		t.Fatalf("jobs = %d, want 1", v.Jobs())
+	}
+	if got := countSleeps(clk, v.Timing.Poll); got != 4 {
+		t.Fatalf("%d polls, want 4", got)
 	}
 }
 
 func TestAJobEndsWhenTheRunnerGoesOffline(t *testing.T) {
-	v, gh, _, clk := newVM(t)
-	gh.polls = []poll{online(false), {runner: runners.Runner{Status: "offline"}}}
+	v, forge, _, clk := newVM(t)
+	forge.polls = []poll{online(false), {runner: runners.Runner{Status: "offline"}}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -313,8 +316,8 @@ func TestAJobEndsWhenTheRunnerGoesOffline(t *testing.T) {
 }
 
 func TestAJobEndsWhenTheVMStops(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
-	gh.polls = []poll{online(true)}
+	v, forge, inc, clk := newVM(t)
+	forge.polls = []poll{online(true)}
 	clk.onTick = func() {
 		if countSleeps(clk, v.Timing.Poll) == 2 {
 			inc.running = false
@@ -329,13 +332,13 @@ func TestAJobEndsWhenTheVMStops(t *testing.T) {
 }
 
 func TestARunnerThatNeverComesOnlineIsDeletedAfterTheDeadline(t *testing.T) {
-	v, gh, _, clk := newVM(t)
-	gh.polls = []poll{{runner: runners.Runner{Status: "offline"}}}
+	v, forge, _, clk := newVM(t)
+	forge.polls = []poll{{runner: runners.Runner{Status: "offline"}}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{101}) {
-		t.Fatalf("deleted = %v", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v", forge.deleted)
 	}
 	if waited := clk.now.Sub(start); waited < v.Timing.Online {
 		t.Fatalf("gave up after %v, want at least %v", waited, v.Timing.Online)
@@ -346,16 +349,16 @@ func TestARunnerThatNeverComesOnlineIsDeletedAfterTheDeadline(t *testing.T) {
 }
 
 func TestAJobPastTheLifetimeCapIsKilled(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
-	gh.polls = []poll{online(true)}
+	v, forge, inc, clk := newVM(t)
+	forge.polls = []poll{online(true)}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if up := clk.now.Sub(start); up < v.Timing.Lifetime || up > v.Timing.Lifetime+v.Timing.Poll {
 		t.Fatalf("killed after %v, want the %v cap", up, v.Timing.Lifetime)
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{101}) {
-		t.Fatalf("deleted = %v", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v", forge.deleted)
 	}
 	if last := inc.ops[len(inc.ops)-1]; last != "stop docker-runner-1" {
 		t.Fatalf("last op = %q, want the VM stopped at the cap", last)
@@ -363,9 +366,9 @@ func TestAJobPastTheLifetimeCapIsKilled(t *testing.T) {
 }
 
 func TestLookupErrorsKeepPolling(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
+	v, forge, inc, _ := newVM(t)
 	inc.fails["running"] = 1
-	gh.polls = []poll{online(true), {err: errors.New("GET: HTTP 502")}, online(false)}
+	forge.polls = []poll{online(true), {err: errors.New("GET: HTTP 502")}, online(false)}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -375,10 +378,10 @@ func TestLookupErrorsKeepPolling(t *testing.T) {
 }
 
 func TestAFailedResetIsRetriedWithBackoff(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
+	v, forge, inc, clk := newVM(t)
 	inc.fails["restore"] = 2
 	at := opTimes(inc, clk, "restore")
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -386,13 +389,13 @@ func TestAFailedResetIsRetriedWithBackoff(t *testing.T) {
 	if got := gaps(*at); !reflect.DeepEqual(got, want) {
 		t.Fatalf("restores %v apart, want %v", got, want)
 	}
-	if len(gh.minted) != 1 {
-		t.Fatalf("minted %d, want 1 after the reset recovered", len(gh.minted))
+	if len(forge.minted) != 1 {
+		t.Fatalf("minted %d, want 1 after the reset recovered", len(forge.minted))
 	}
 }
 
 func TestAResetThatKeepsFailingLeavesTheVMStoppedAndFailed(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
+	v, forge, inc, clk := newVM(t)
 	inc.fails["start"] = 4
 	at := opTimes(inc, clk, "start")
 	err := v.Cycle(context.Background())
@@ -406,7 +409,7 @@ func TestAResetThatKeepsFailingLeavesTheVMStoppedAndFailed(t *testing.T) {
 	if got, total := clk.now.Sub(start), 12*time.Minute+30*time.Second; got != total {
 		t.Fatalf("slept %v in all, want only the backoff, %v", got, total)
 	}
-	if len(gh.minted) != 0 {
+	if len(forge.minted) != 0 {
 		t.Fatal("minted a runner for a VM whose reset failed")
 	}
 	if last := inc.ops[len(inc.ops)-1]; last != "stop docker-runner-1" {
@@ -418,7 +421,7 @@ func TestAResetThatKeepsFailingLeavesTheVMStoppedAndFailed(t *testing.T) {
 }
 
 func TestNoGoldenSnapshotIsAResetFailure(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
+	v, forge, inc, _ := newVM(t)
 	inc.fails["golden"] = 4
 	if err := v.Cycle(context.Background()); !errors.Is(err, ErrFailed) {
 		t.Fatalf("err = %v, want ErrFailed", err)
@@ -428,7 +431,7 @@ func TestNoGoldenSnapshotIsAResetFailure(t *testing.T) {
 			t.Fatalf("started a VM with no golden snapshot: %q", inc.ops)
 		}
 	}
-	if len(gh.minted) != 0 {
+	if len(forge.minted) != 0 {
 		t.Fatal("minted without a golden snapshot")
 	}
 }
@@ -442,9 +445,9 @@ func TestDockerNotReadyInTimeIsAResetFailure(t *testing.T) {
 }
 
 func TestDockerReadyAfterAFewTriesProceeds(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
+	v, forge, inc, _ := newVM(t)
 	inc.notReady = 3
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -454,24 +457,24 @@ func TestDockerReadyAfterAFewTriesProceeds(t *testing.T) {
 }
 
 func TestMintFailuresRetryWithAFreshNameAndCappedBackoff(t *testing.T) {
-	v, gh, _, _ := newVM(t)
-	gh.mintFails = 6
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	v, forge, _, _ := newVM(t)
+	forge.mintFails = 6
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(gh.minted) != 7 {
-		t.Fatalf("mint attempts = %d, want 7", len(gh.minted))
+	if len(forge.minted) != 7 {
+		t.Fatalf("mint attempts = %d, want 7", len(forge.minted))
 	}
 	seen := map[string]bool{}
-	for _, n := range gh.minted {
+	for _, n := range forge.minted {
 		if seen[n] {
 			t.Fatalf("name %q reused", n)
 		}
 		seen[n] = true
 	}
 	var at []time.Time
-	for _, n := range gh.minted {
+	for _, n := range forge.minted {
 		ts, err := time.Parse(nameTime, strings.TrimPrefix(n, v.Name+"-"))
 		if err != nil {
 			t.Fatal(err)
@@ -489,13 +492,13 @@ func TestMintFailuresRetryWithAFreshNameAndCappedBackoff(t *testing.T) {
 }
 
 func TestAFailedHandOffDeletesTheRunnerAndEndsTheCycle(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
-	inc.fails["/usr/local/sbin/start-jit-runner"] = 1
+	v, forge, inc, clk := newVM(t)
+	inc.fails["/usr/local/sbin/start-forgejo-runner"] = 1
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{101}) {
-		t.Fatalf("deleted = %v", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v", forge.deleted)
 	}
 	if countSleeps(clk, v.Timing.Poll) != 0 {
 		t.Fatal("watched a runner whose hand-off failed")
@@ -503,26 +506,26 @@ func TestAFailedHandOffDeletesTheRunnerAndEndsTheCycle(t *testing.T) {
 }
 
 func TestAFailedDeleteIsRetriedOnTheNextCycle(t *testing.T) {
-	v, gh, _, _ := newVM(t)
-	gh.delFails = 1
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	v, forge, _, _ := newVM(t)
+	forge.delFails = 1
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(gh.deleted) != 0 {
-		t.Fatalf("deleted = %v", gh.deleted)
+	if len(forge.deleted) != 0 {
+		t.Fatalf("deleted = %v", forge.deleted)
 	}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{101, 102}) {
-		t.Fatalf("deleted = %v, want the earlier runner retried", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{101, 102}) {
+		t.Fatalf("deleted = %v, want the earlier runner retried", forge.deleted)
 	}
 }
 
 func TestDrainWhileIdleDeletesTheRunnerAndStopsTheVM(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
-	gh.polls = []poll{online(false)}
+	v, forge, inc, clk := newVM(t)
+	forge.polls = []poll{online(false)}
 	ctx, cancel := context.WithCancel(context.Background())
 	clk.onTick = func() {
 		if countSleeps(clk, v.Timing.Poll) == 2 {
@@ -532,8 +535,8 @@ func TestDrainWhileIdleDeletesTheRunnerAndStopsTheVM(t *testing.T) {
 	if err := v.Cycle(ctx); !errors.Is(err, ErrDrained) {
 		t.Fatalf("err = %v, want ErrDrained", err)
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{101}) {
-		t.Fatalf("deleted = %v", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v", forge.deleted)
 	}
 	if last := inc.ops[len(inc.ops)-1]; last != "stop docker-runner-1" {
 		t.Fatalf("last op = %q, want the VM stopped", last)
@@ -541,8 +544,8 @@ func TestDrainWhileIdleDeletesTheRunnerAndStopsTheVM(t *testing.T) {
 }
 
 func TestDrainWhileBusyWaitsForTheJobThenStops(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
-	gh.polls = []poll{online(true), online(true), online(true), online(true), online(false)}
+	v, forge, inc, clk := newVM(t)
+	forge.polls = []poll{online(true), online(true), online(true), online(true), online(false)}
 	ctx, cancel := context.WithCancel(context.Background())
 	clk.onTick = func() {
 		if countSleeps(clk, v.Timing.Poll) == 2 {
@@ -561,14 +564,14 @@ func TestDrainWhileBusyWaitsForTheJobThenStops(t *testing.T) {
 }
 
 func TestDrainDuringAResetStopsTheVMWithoutMinting(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
+	v, forge, inc, clk := newVM(t)
 	inc.fails["restore"] = 1
 	ctx, cancel := context.WithCancel(context.Background())
 	clk.onTick = cancel
 	if err := v.Cycle(ctx); !errors.Is(err, ErrDrained) {
 		t.Fatalf("err = %v, want ErrDrained", err)
 	}
-	if len(gh.minted) != 0 {
+	if len(forge.minted) != 0 {
 		t.Fatal("minted while draining")
 	}
 	if last := inc.ops[len(inc.ops)-1]; last != "stop docker-runner-1" {
@@ -577,8 +580,8 @@ func TestDrainDuringAResetStopsTheVMWithoutMinting(t *testing.T) {
 }
 
 func TestCleanupDeletesOnlyThisVMsRunners(t *testing.T) {
-	v, gh, _, _ := newVM(t)
-	gh.listed = []runners.Runner{
+	v, forge, _, _ := newVM(t)
+	forge.listed = []runners.Runner{
 		{ID: 1, Name: "docker-runner-1-20261122T140000Z"},
 		{ID: 2, Name: "docker-runner-10-20261122T140000Z"},
 		{ID: 3, Name: "docker-runner-2-20261122T140000Z"},
@@ -589,14 +592,14 @@ func TestCleanupDeletesOnlyThisVMsRunners(t *testing.T) {
 	if err := v.Cleanup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{1, 6}) {
-		t.Fatalf("deleted = %v, want only docker-runner-1's minted runners", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{1, 6}) {
+		t.Fatalf("deleted = %v, want only docker-runner-1's minted runners", forge.deleted)
 	}
 }
 
 func TestStateFollowsTheCycle(t *testing.T) {
-	v, gh, _, clk := newVM(t)
-	gh.polls = []poll{online(false), online(true), {err: runners.ErrNotFound}}
+	v, forge, _, clk := newVM(t)
+	forge.polls = []poll{online(false), online(true), {err: runners.ErrNotFound}}
 	var seen []State
 	clk.onTick = func() {
 		if s := v.State(); len(seen) == 0 || seen[len(seen)-1] != s {
@@ -613,9 +616,9 @@ func TestStateFollowsTheCycle(t *testing.T) {
 }
 
 func TestMetricsFileDescribesTheVM(t *testing.T) {
-	v, gh, _, _ := newVM(t)
+	v, forge, _, _ := newVM(t)
 	v.MetricsDir = t.TempDir()
-	gh.polls = []poll{online(true), {err: runners.ErrNotFound}}
+	forge.polls = []poll{online(true), {err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -643,17 +646,17 @@ func TestMetricsFileDescribesTheVM(t *testing.T) {
 
 // The heartbeat means the process is alive, so no wait may outlast a poll.
 func TestTheHeartbeatStaysFreshThroughEveryWait(t *testing.T) {
-	cases := map[string]func(*fakeGitHub, *fakeIncus){
-		"reset backoff":    func(_ *fakeGitHub, inc *fakeIncus) { inc.fails["start"] = 4 },
-		"mint backoff":     func(gh *fakeGitHub, _ *fakeIncus) { gh.mintFails = 6 },
-		"docker not ready": func(_ *fakeGitHub, inc *fakeIncus) { inc.notReady = 120 },
+	cases := map[string]func(*fakeForge, *fakeIncus){
+		"reset backoff":    func(_ *fakeForge, inc *fakeIncus) { inc.fails["start"] = 4 },
+		"mint backoff":     func(forge *fakeForge, _ *fakeIncus) { forge.mintFails = 6 },
+		"docker not ready": func(_ *fakeForge, inc *fakeIncus) { inc.notReady = 120 },
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
-			v, gh, inc, clk := newVM(t)
+			v, forge, inc, clk := newVM(t)
 			v.MetricsDir = t.TempDir()
-			gh.polls = []poll{{err: runners.ErrNotFound}}
-			setup(gh, inc)
+			forge.polls = []poll{{err: runners.ErrNotFound}}
+			setup(forge, inc)
 			var stalest time.Duration
 			clk.onTick = func() {
 				if age := clk.now.Sub(heartbeat(t, v)); age > stalest {
@@ -684,26 +687,26 @@ func heartbeat(t *testing.T, v *VM) time.Time {
 
 // A drain is maintenance, so the metrics must tell it from a dead process.
 func TestADrainedVMSaysSoInItsMetrics(t *testing.T) {
-	cases := map[string]func(*VM, *fakeGitHub, *fakeIncus, *fakeClock, context.CancelFunc){
-		"while idle": func(v *VM, gh *fakeGitHub, _ *fakeIncus, clk *fakeClock, cancel context.CancelFunc) {
-			gh.polls = []poll{online(false)}
+	cases := map[string]func(*VM, *fakeForge, *fakeIncus, *fakeClock, context.CancelFunc){
+		"while idle": func(v *VM, forge *fakeForge, _ *fakeIncus, clk *fakeClock, cancel context.CancelFunc) {
+			forge.polls = []poll{online(false)}
 			clk.onTick = func() {
 				if countSleeps(clk, v.Timing.Poll) == 2 {
 					cancel()
 				}
 			}
 		},
-		"during a reset's backoff": func(_ *VM, _ *fakeGitHub, inc *fakeIncus, clk *fakeClock, cancel context.CancelFunc) {
+		"during a reset's backoff": func(_ *VM, _ *fakeForge, inc *fakeIncus, clk *fakeClock, cancel context.CancelFunc) {
 			inc.fails["start"] = 1
 			clk.onTick = cancel
 		},
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
-			v, gh, inc, clk := newVM(t)
+			v, forge, inc, clk := newVM(t)
 			v.MetricsDir = t.TempDir()
 			ctx, cancel := context.WithCancel(context.Background())
-			setup(v, gh, inc, clk, cancel)
+			setup(v, forge, inc, clk, cancel)
 			if err := v.Cycle(ctx); !errors.Is(err, ErrDrained) {
 				t.Fatalf("err = %v, want ErrDrained", err)
 			}
@@ -768,8 +771,8 @@ func countOps(f *fakeIncus, op string) int {
 }
 
 func TestDrainDuringMintBackoffStopsTheVM(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
-	gh.mintFails = 1
+	v, forge, inc, clk := newVM(t)
+	forge.mintFails = 1
 	ctx, cancel := context.WithCancel(context.Background())
 	clk.onTick = cancel
 	if err := v.Cycle(ctx); !errors.Is(err, ErrDrained) {
@@ -781,8 +784,8 @@ func TestDrainDuringMintBackoffStopsTheVM(t *testing.T) {
 }
 
 func TestDrainDuringAMintCallStopsTheVM(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
-	gh.mintFails = 1
+	v, forge, inc, _ := newVM(t)
+	forge.mintFails = 1
 	ctx, cancel := context.WithCancel(context.Background())
 	inc.before = func(op string) {
 		if op == "docker" {
@@ -798,19 +801,19 @@ func TestDrainDuringAMintCallStopsTheVM(t *testing.T) {
 }
 
 func TestDrainDuringAFailedHandOffDeletesAndStops(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
-	inc.fails[startJITRunner] = 1
+	v, forge, inc, _ := newVM(t)
+	inc.fails[startRunner] = 1
 	ctx, cancel := context.WithCancel(context.Background())
 	inc.before = func(op string) {
-		if op == startJITRunner {
+		if op == startRunner {
 			cancel()
 		}
 	}
 	if err := v.Cycle(ctx); !errors.Is(err, ErrDrained) {
 		t.Fatalf("err = %v, want ErrDrained", err)
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{101}) {
-		t.Fatalf("deleted = %v", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v", forge.deleted)
 	}
 }
 
@@ -835,35 +838,35 @@ func TestDrainDuringAFailingResetStepStopsTheVM(t *testing.T) {
 }
 
 func TestDrainWhileWaitingForDockerStopsTheVM(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
+	v, forge, inc, clk := newVM(t)
 	inc.notReady = 1 << 30
 	ctx, cancel := context.WithCancel(context.Background())
 	clk.onTick = cancel
 	if err := v.Cycle(ctx); !errors.Is(err, ErrDrained) {
 		t.Fatalf("err = %v, want ErrDrained", err)
 	}
-	if len(gh.minted) != 0 {
+	if len(forge.minted) != 0 {
 		t.Fatal("minted while draining")
 	}
 }
 
 func TestAFailedStopIsRetriedAsPartOfTheReset(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
+	v, forge, inc, _ := newVM(t)
 	inc.fails["stop"] = 1
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(gh.minted) != 1 {
-		t.Fatalf("minted %d, want 1 after the stop recovered", len(gh.minted))
+	if len(forge.minted) != 1 {
+		t.Fatalf("minted %d, want 1 after the stop recovered", len(forge.minted))
 	}
 }
 
 func TestAStopThatFailsAtTheEndIsLogged(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
+	v, forge, inc, _ := newVM(t)
 	var logs bytes.Buffer
 	v.Log = slog.New(slog.NewTextHandler(&logs, nil))
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	inc.before = func(op string) {
 		if op == "stop" && countOps(inc, "stop docker-runner-1") == 2 {
 			inc.fails["stop"] = 1
@@ -878,9 +881,9 @@ func TestAStopThatFailsAtTheEndIsLogged(t *testing.T) {
 }
 
 func TestADeleteThatFailsTwiceIsKeptForTheCycleAfter(t *testing.T) {
-	v, gh, _, _ := newVM(t)
-	gh.delFails = 2
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	v, forge, _, _ := newVM(t)
+	forge.delFails = 2
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -890,29 +893,29 @@ func TestADeleteThatFailsTwiceIsKeptForTheCycleAfter(t *testing.T) {
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{102, 101, 103}) {
-		t.Fatalf("deleted = %v, want 101 retried until it went", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{102, 101, 103}) {
+		t.Fatalf("deleted = %v, want 101 retried until it went", forge.deleted)
 	}
 }
 
 func TestCleanupFailsWhenTheListFails(t *testing.T) {
-	v, gh, _, _ := newVM(t)
-	gh.listErr = errors.New("GET /runners: HTTP 503")
+	v, forge, _, _ := newVM(t)
+	forge.listErr = errors.New("GET /runners: HTTP 503")
 	if err := v.Cleanup(context.Background()); err == nil {
 		t.Fatal("cleanup succeeded without the list")
 	}
 }
 
-func TestLogsNeverCarryTheJITConfig(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
+func TestLogsNeverCarryTheRunnerFile(t *testing.T) {
+	v, forge, inc, _ := newVM(t)
 	var logs bytes.Buffer
 	v.Log = slog.New(slog.NewTextHandler(&logs, nil))
-	inc.fails[startJITRunner] = 1
-	gh.delFails = 1
+	inc.fails[startRunner] = 1
+	forge.delFails = 1
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	gh.polls = []poll{online(true), {err: errors.New("GET: HTTP 502")}, online(false)}
+	forge.polls = []poll{online(true), {err: errors.New("GET: HTTP 502")}, online(false)}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -920,16 +923,16 @@ func TestLogsNeverCarryTheJITConfig(t *testing.T) {
 		t.Fatalf("logs lack the VM:\n%s", logs.String())
 	}
 	if strings.Contains(logs.String(), "config-") {
-		t.Fatalf("logs carry a JIT config:\n%s", logs.String())
+		t.Fatalf("logs carry a runner file:\n%s", logs.String())
 	}
 }
 
 func TestMetricsWriteFailuresAreLogged(t *testing.T) {
-	v, gh, _, _ := newVM(t)
+	v, forge, _, _ := newVM(t)
 	var logs bytes.Buffer
 	v.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	v.MetricsDir = filepath.Join(t.TempDir(), "missing")
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -1001,9 +1004,9 @@ func TestDrainDuringTheLastResetAttemptIsNotAFailure(t *testing.T) {
 }
 
 func TestAHungHandOffTimesOutAndIsTreatedAsFailed(t *testing.T) {
-	v, gh, inc, clk := newVM(t)
+	v, forge, inc, clk := newVM(t)
 	v.Timing.Exec = 20 * time.Millisecond
-	inc.hang = map[string]bool{startJITRunner: true}
+	inc.hang = map[string]bool{startRunner: true}
 	done := make(chan error, 1)
 	go func() { done <- v.Cycle(context.Background()) }()
 	select {
@@ -1014,8 +1017,8 @@ func TestAHungHandOffTimesOutAndIsTreatedAsFailed(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("a hung hand-off blocked the loop")
 	}
-	if !reflect.DeepEqual(gh.deleted, []int64{101}) {
-		t.Fatalf("deleted = %v, want the runner removed", gh.deleted)
+	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v, want the runner removed", forge.deleted)
 	}
 	if countSleeps(clk, v.Timing.Poll) != 0 {
 		t.Fatal("watched a runner whose hand-off hung")
@@ -1041,16 +1044,16 @@ func TestAHungDockerCheckTimesOutAndCountsAsNotReady(t *testing.T) {
 
 // weekOld is a VM whose golden turns a week old during its first cycle,
 // which has run, so its next cycle refreshes the golden.
-func weekOld(t *testing.T) (*VM, *fakeGitHub, *fakeIncus, *fakeClock) {
+func weekOld(t *testing.T) (*VM, *fakeForge, *fakeIncus, *fakeClock) {
 	t.Helper()
-	v, gh, inc, clk := newVM(t)
+	v, forge, inc, clk := newVM(t)
 	inc.golden = "golden-20261115T150000Z"
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	inc.ops = nil
-	return v, gh, inc, clk
+	return v, forge, inc, clk
 }
 
 var goldenName = regexp.MustCompile(`^golden-\d{8}T\d{6}Z$`)
@@ -1067,7 +1070,7 @@ func snapshots(f *fakeIncus) []string {
 }
 
 func TestAWeekOldGoldenIsRefreshedBeforeTheNextReset(t *testing.T) {
-	v, gh, inc, _ := weekOld(t)
+	v, forge, inc, _ := weekOld(t)
 	if err := v.Cycle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -1091,21 +1094,21 @@ func TestAWeekOldGoldenIsRefreshedBeforeTheNextReset(t *testing.T) {
 		"restore docker-runner-1 " + taken[0],
 		"start docker-runner-1",
 		"exec docker info",
-		"exec /usr/local/sbin/start-jit-runner",
+		"exec /usr/local/sbin/start-forgejo-runner",
 		"stop docker-runner-1",
 	}
 	if !reflect.DeepEqual(inc.ops, wantOps) {
 		t.Fatalf("incus ops = %q\nwant %q", inc.ops, wantOps)
 	}
-	if len(gh.minted) != 2 {
-		t.Fatalf("minted = %q, want the refresh to mint nothing", gh.minted)
+	if len(forge.minted) != 2 {
+		t.Fatalf("minted = %q, want the refresh to mint nothing", forge.minted)
 	}
 }
 
 func TestAGoldenUnderAWeekOldIsNotRefreshed(t *testing.T) {
-	v, gh, inc, _ := newVM(t)
+	v, forge, inc, _ := newVM(t)
 	inc.golden = "golden-20261115T150100Z"
-	gh.polls = []poll{{err: runners.ErrNotFound}}
+	forge.polls = []poll{{err: runners.ErrNotFound}}
 	for range 2 {
 		if err := v.Cycle(context.Background()); err != nil {
 			t.Fatal(err)
@@ -1181,7 +1184,7 @@ func TestAFailedRefreshKeepsTheOldGoldenAndRetriesADayLater(t *testing.T) {
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
-			v, gh, inc, clk := weekOld(t)
+			v, forge, inc, clk := weekOld(t)
 			var logs bytes.Buffer
 			v.Log = slog.New(slog.NewTextHandler(&logs, nil))
 			setup(v, inc)
@@ -1194,8 +1197,8 @@ func TestAFailedRefreshKeepsTheOldGoldenAndRetriesADayLater(t *testing.T) {
 			if inc.golden != "golden-20261115T150000Z" {
 				t.Fatalf("golden = %q, want the old one kept", inc.golden)
 			}
-			if len(gh.minted) < 2 {
-				t.Fatalf("minted = %q, want the cycle to carry on after the failure", gh.minted)
+			if len(forge.minted) < 2 {
+				t.Fatalf("minted = %q, want the cycle to carry on after the failure", forge.minted)
 			}
 			failedAt := clk.now
 			inc.ops = nil
@@ -1281,7 +1284,7 @@ func TestTheHeartbeatStaysFreshThroughARefresh(t *testing.T) {
 }
 
 func TestDrainDuringARefreshStopsTheVMWithoutASnapshot(t *testing.T) {
-	v, gh, inc, clk := weekOld(t)
+	v, forge, inc, clk := weekOld(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	inc.hang = map[string]bool{"sh": true}
 	clk.ticking = true
@@ -1295,7 +1298,7 @@ func TestDrainDuringARefreshStopsTheVMWithoutASnapshot(t *testing.T) {
 	if inc.running || inc.ops[len(inc.ops)-1] != "stop docker-runner-1" {
 		t.Fatalf("ops = %q, want the VM stopped", inc.ops)
 	}
-	if len(gh.minted) != 1 || v.State() != Drained {
-		t.Fatalf("minted %q, state %v; want no mint and drained", gh.minted, v.State())
+	if len(forge.minted) != 1 || v.State() != Drained {
+		t.Fatalf("minted %q, state %v; want no mint and drained", forge.minted, v.State())
 	}
 }

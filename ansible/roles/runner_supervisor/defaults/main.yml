@@ -1,13 +1,15 @@
 ---
 # Runs lab's automation/cmd/runner-supervisor, one systemd instance per VM:
-# each keeps an Incus VM taking one GitHub Actions job per boot. The binary
+# each keeps an Incus VM taking one Forgejo Actions job per boot. The binary
 # is built from this repo with Go on the control node. Generic mechanism;
-# the deploy supplies the VMs, org, Incus endpoint, certificate and token.
+# the deploy supplies the VMs, org, Forgejo URL, Incus endpoint, certificate
+# and token.
 
 # The Incus VMs to supervise, one runner-supervisor@<vm> each.
 runner_supervisor_vms: []
 runner_supervisor_org: ""
-runner_supervisor_labels: [self-hosted, docker]
+# forgejo-runner labels (name:backend); runs-on picks them by name.
+runner_supervisor_labels: ["docker:host"]
 
 # The Incus API (port 8443), its server certificate (PEM, pinned) and project.
 runner_supervisor_remote_name: lab
@@ -15,9 +17,9 @@ runner_supervisor_remote_address: ""
 runner_supervisor_server_cert: ""
 runner_supervisor_project: ""
 
-# The GitHub token that mints, polls and deletes runners, from SOPS.
+# Forgejo root URL; token (org owner, write:organization) from SOPS.
+runner_supervisor_forgejo_url: ""
 runner_supervisor_token: ""
-runner_supervisor_github_url: https://api.github.com
 
 # node_exporter's textfile directory; empty writes no metrics.
 runner_supervisor_metrics_dir: ""

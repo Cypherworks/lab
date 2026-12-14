@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Managed by Ansible (forgejo_ephemeral_runner role). Takes a single-job
+# runner file on stdin, leaves it on tmpfs readable by the job user alone,
+# and starts the runner unit with it. One file per boot: a second hand-off
+# is refused, as the host is reset before it registers again. The file
+# never appears in argv here.
+set -euo pipefail
+
+file={{ forgejo_ephemeral_runner_file | quote }}
+user={{ forgejo_ephemeral_runner_user | quote }}
+
+if [[ -e $file ]]; then
+  echo "start-forgejo-runner: a runner file was already handed in this boot" >&2
+  exit 1
+fi
+# Root owns the directory, so a job can't replace or remove the file.
+install -d -m 0755 "$(dirname "$file")"
+umask 077
+cat >"$file"
+if [[ ! -s $file ]]; then
+  rm -f "$file"
+  echo "start-forgejo-runner: no runner file on stdin" >&2
+  exit 1
+fi
+chown "$user:" "$file"
+chmod 0400 "$file"
+systemctl start {{ forgejo_ephemeral_runner_unit }}

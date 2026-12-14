@@ -14,93 +14,86 @@ import (
 	"testing"
 )
 
-const token = "github_pat_example"
+const token = "forgejo-token-example"
 
-// fakeGitHub holds an org's runners and enforces GitHub's REST headers.
-type fakeGitHub struct {
+// maxLimit caps every list page, as a server's MAX_RESPONSE_ITEMS would.
+const maxLimit = 30
+
+// fakeForgejo holds an org's runners and answers Forgejo's runner API.
+type fakeForgejo struct {
 	t       *testing.T
 	mu      sync.Mutex
+	srvURL  string
 	runners map[int64]map[string]any
 	nextID  int64
-	groups  []map[string]any
 	status  int
-	minted  map[string]any
+	created map[string]any
 	pages   []int
-	config  string
+	uuid    string
+	secret  string
 }
 
-func newFake(t *testing.T) (*fakeGitHub, *Client) {
+func newFake(t *testing.T) (*fakeForgejo, *Client) {
 	t.Helper()
-	g := &fakeGitHub{t: t, runners: map[int64]map[string]any{}, nextID: 4193,
-		config: "ZW5jb2RlZA=="}
-	srv := httptest.NewServer(g)
+	f := &fakeForgejo{t: t, runners: map[int64]map[string]any{}, nextID: 4193,
+		uuid: "6a1f5c2e-9d3b-4c8e-a1f0-2b7d9e4c6a10", secret: "runner-secret-example"}
+	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	return g, &Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: token, Org: "example"}
+	f.srvURL = srv.URL
+	return f, &Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: token, Org: "example"}
 }
 
-func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer "+token {
+func (f *fakeForgejo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Header.Get("Authorization") != "token "+token {
 		http.Error(w, "bad credentials", http.StatusUnauthorized)
 		return
 	}
-	if r.Header.Get("X-GitHub-Api-Version") != "2022-11-28" ||
-		r.Header.Get("Accept") != "application/vnd.github+json" {
-		http.Error(w, "missing REST headers", http.StatusBadRequest)
+	if f.status != 0 {
+		w.WriteHeader(f.status)
+		fmt.Fprint(w, `{"message":"runner-secret-looking body"}`)
 		return
 	}
-	if g.status != 0 {
-		w.WriteHeader(g.status)
-		fmt.Fprint(w, `{"message":"jit config secret-looking body"}`)
+	const base = "/api/v1/orgs/example/actions/runners"
+	if !strings.HasPrefix(r.URL.Path, base) {
+		http.NotFound(w, r)
 		return
 	}
-	const base = "/orgs/example/actions"
 	path := strings.TrimPrefix(r.URL.Path, base)
 	switch {
-	case r.Method == http.MethodGet && path == "/runner-groups":
-		writeJSON(w, http.StatusOK, map[string]any{
-			"total_count": len(g.groups), "runner_groups": g.groups,
-		})
-	case r.Method == http.MethodPost && path == "/runners/generate-jitconfig":
+	case r.Method == http.MethodPost && path == "":
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		g.minted = body
-		id := g.nextID
-		g.nextID++
-		labels := []map[string]any{}
-		for _, l := range body["labels"].([]any) {
-			labels = append(labels, map[string]any{"name": l})
+		f.created = body
+		id := f.nextID
+		f.nextID++
+		f.runners[id] = map[string]any{
+			"id": id, "uuid": f.uuid, "name": body["name"], "status": "offline",
+			"ephemeral": body["ephemeral"], "labels": []string{},
 		}
-		runner := map[string]any{
-			"id": id, "name": body["name"], "status": "offline",
-			"busy": false, "ephemeral": nil, "labels": labels,
-		}
-		g.runners[id] = runner
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"runner": runner, "encoded_jit_config": g.config,
-		})
-	case r.Method == http.MethodGet && path == "/runners":
-		g.list(w, r)
-	case strings.HasPrefix(path, "/runners/"):
-		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/runners/"), 10, 64)
+		writeJSON(w, http.StatusCreated, map[string]any{"id": id, "uuid": f.uuid, "token": f.secret})
+	case r.Method == http.MethodGet && path == "":
+		f.list(w, r)
+	case strings.HasPrefix(path, "/"):
+		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/"), 10, 64)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		runner, ok := g.runners[id]
+		runner, ok := f.runners[id]
 		if !ok {
-			writeJSON(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+			writeJSON(w, http.StatusNotFound, map[string]any{"message": "runner not found"})
 			return
 		}
 		switch r.Method {
 		case http.MethodGet:
 			writeJSON(w, http.StatusOK, runner)
 		case http.MethodDelete:
-			delete(g.runners, id)
+			delete(f.runners, id)
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -110,17 +103,18 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// list serves runners in id order, per_page at a time, as GitHub pages them.
-func (g *fakeGitHub) list(w http.ResponseWriter, r *http.Request) {
-	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+// list serves runners in id order as a bare array, at most maxLimit a page.
+func (f *fakeForgejo) list(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if perPage < 1 || page < 1 {
-		http.Error(w, "want per_page and page", http.StatusBadRequest)
+	if limit < 1 || page < 1 {
+		http.Error(w, "want limit and page", http.StatusBadRequest)
 		return
 	}
-	g.pages = append(g.pages, page)
+	limit = min(limit, maxLimit)
+	f.pages = append(f.pages, page)
 	ids := []int64{}
-	for id := range g.runners {
+	for id := range f.runners {
 		ids = append(ids, id)
 	}
 	for i := range ids {
@@ -131,10 +125,10 @@ func (g *fakeGitHub) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := []map[string]any{}
-	for i := (page - 1) * perPage; i < len(ids) && i < page*perPage; i++ {
-		out = append(out, g.runners[ids[i]])
+	for i := (page - 1) * limit; i < len(ids) && i < page*limit; i++ {
+		out = append(out, f.runners[ids[i]])
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"total_count": len(ids), "runners": out})
+	writeJSON(w, http.StatusOK, out)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -143,57 +137,68 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func TestMintJITSendsNameGroupAndLabelsAndReturnsTheConfig(t *testing.T) {
-	g, c := newFake(t)
-	r, config, err := c.MintJIT(context.Background(), "docker-runner-1-20261122T150006", 1,
-		[]string{"self-hosted", "docker"})
+func TestRegisterCreatesAnEphemeralRunnerAndReturnsItsRunnerFile(t *testing.T) {
+	f, c := newFake(t)
+	r, file, err := c.Register(context.Background(), "docker-runner-1-20261212T150006Z",
+		[]string{"docker:host"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{
-		"name":            "docker-runner-1-20261122T150006",
-		"runner_group_id": float64(1),
-		"labels":          []any{"self-hosted", "docker"},
+	want := map[string]any{"name": "docker-runner-1-20261212T150006Z", "ephemeral": true}
+	if !reflect.DeepEqual(f.created, want) {
+		t.Fatalf("request body = %v, want %v", f.created, want)
 	}
-	if !reflect.DeepEqual(g.minted, want) {
-		t.Fatalf("request body = %v, want %v", g.minted, want)
-	}
-	if r.ID != 4193 || r.Name != "docker-runner-1-20261122T150006" || r.Status != "offline" {
+	if r != (Runner{ID: 4193, Name: "docker-runner-1-20261212T150006Z", Status: "offline"}) {
 		t.Fatalf("runner = %+v", r)
 	}
-	if config != "ZW5jb2RlZA==" {
-		t.Fatalf("config = %q", config)
+	var got map[string]any
+	if err := json.Unmarshal([]byte(file), &got); err != nil {
+		t.Fatalf("runner file isn't JSON: %v", err)
+	}
+	wantFile := map[string]any{
+		"id": float64(4193), "uuid": f.uuid, "name": "docker-runner-1-20261212T150006Z",
+		"token": f.secret, "address": f.srvURL, "labels": []any{"docker:host"},
+	}
+	if !reflect.DeepEqual(got, wantFile) {
+		t.Fatalf("runner file = %v, want %v", got, wantFile)
 	}
 }
 
-func TestMintJITFailureNamesTheStatusButNotTheBody(t *testing.T) {
-	g, c := newFake(t)
-	g.status = http.StatusUnprocessableEntity
-	_, config, err := c.MintJIT(context.Background(), "docker-runner-1-x", 1, []string{"docker"})
+func TestRegisterFailureNamesTheStatusButNotTheBody(t *testing.T) {
+	f, c := newFake(t)
+	f.status = http.StatusForbidden
+	_, file, err := c.Register(context.Background(), "docker-runner-1-x", []string{"docker:host"})
 	if err == nil {
-		t.Fatal("mint succeeded on a 422")
+		t.Fatal("register succeeded on a 403")
 	}
-	if config != "" {
-		t.Fatalf("config = %q on failure", config)
+	if file != "" {
+		t.Fatalf("runner file = %q on failure", file)
 	}
-	if !strings.Contains(err.Error(), "422") || strings.Contains(err.Error(), "secret-looking") {
+	if !strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "secret-looking") {
 		t.Fatalf("error = %q, want the status and no response body", err)
 	}
 }
 
-func TestMintJITWithoutAConfigIsAnError(t *testing.T) {
-	g, c := newFake(t)
-	g.config = ""
-	if _, _, err := c.MintJIT(context.Background(), "x", 1, []string{"docker"}); err == nil {
-		t.Fatal("mint succeeded without an encoded_jit_config")
+func TestRegisterWithoutACredentialIsAnError(t *testing.T) {
+	for _, tc := range []struct{ name, uuid, secret string }{
+		{"no uuid", "", "runner-secret-example"},
+		{"no token", "runner-uuid-example", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFake(t)
+			f.uuid, f.secret = tc.uuid, tc.secret
+			if _, _, err := c.Register(context.Background(), "x", []string{"docker:host"}); err == nil {
+				t.Fatal("register succeeded without a uuid and token")
+			}
+		})
 	}
 }
 
 func TestNoErrorCarriesTheToken(t *testing.T) {
 	_, c := newFake(t)
-	c.Token = "github_pat_wrong"
-	_, _, err := c.MintJIT(context.Background(), "x", 1, []string{"docker"})
-	if err == nil || strings.Contains(err.Error(), "github_pat") {
+	c.Token = "forgejo-token-wrong"
+	_, _, err := c.Register(context.Background(), "x", []string{"docker:host"})
+	if err == nil || strings.Contains(err.Error(), "forgejo-token") {
 		t.Fatalf("error = %v, want a refusal without the token", err)
 	}
 	if !strings.Contains(err.Error(), "401") {
@@ -201,15 +206,31 @@ func TestNoErrorCarriesTheToken(t *testing.T) {
 	}
 }
 
-func TestGetReportsStatusAndBusy(t *testing.T) {
-	g, c := newFake(t)
-	g.runners[7] = map[string]any{"id": 7, "name": "docker-runner-2-x", "status": "online", "busy": true}
+func TestGetReportsTheStatus(t *testing.T) {
+	f, c := newFake(t)
+	f.runners[7] = map[string]any{"id": 7, "name": "docker-runner-2-x", "status": "active"}
 	r, err := c.Get(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r != (Runner{ID: 7, Name: "docker-runner-2-x", Status: "online", Busy: true}) {
+	if r != (Runner{ID: 7, Name: "docker-runner-2-x", Status: "active"}) {
 		t.Fatalf("runner = %+v", r)
+	}
+}
+
+func TestRunnerIsBusyOnlyWhileActive(t *testing.T) {
+	for status, busy := range map[string]bool{"active": true, "idle": false, "offline": false} {
+		if got := (Runner{Status: status}).Busy(); got != busy {
+			t.Errorf("Busy() for %q = %v, want %v", status, got, busy)
+		}
+	}
+}
+
+func TestRunnerIsOnlineUnlessOffline(t *testing.T) {
+	for status, online := range map[string]bool{"active": true, "idle": true, "offline": false} {
+		if got := (Runner{Status: status}).Online(); got != online {
+			t.Errorf("Online() for %q = %v, want %v", status, got, online)
+		}
 	}
 }
 
@@ -222,8 +243,8 @@ func TestGetOfAGoneRunnerIsErrNotFound(t *testing.T) {
 }
 
 func TestGetOtherFailuresAreNotErrNotFound(t *testing.T) {
-	g, c := newFake(t)
-	g.status = http.StatusBadGateway
+	f, c := newFake(t)
+	f.status = http.StatusBadGateway
 	_, err := c.Get(context.Background(), 7)
 	if err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want a non-NotFound error", err)
@@ -231,12 +252,12 @@ func TestGetOtherFailuresAreNotErrNotFound(t *testing.T) {
 }
 
 func TestDeleteRemovesTheRunnerAndToleratesOneAlreadyGone(t *testing.T) {
-	g, c := newFake(t)
-	g.runners[7] = map[string]any{"id": 7, "name": "docker-runner-1-x", "status": "offline"}
+	f, c := newFake(t)
+	f.runners[7] = map[string]any{"id": 7, "name": "docker-runner-1-x", "status": "offline"}
 	if err := c.Delete(context.Background(), 7); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := g.runners[7]; ok {
+	if _, ok := f.runners[7]; ok {
 		t.Fatal("runner still registered")
 	}
 	if err := c.Delete(context.Background(), 7); err != nil {
@@ -245,56 +266,33 @@ func TestDeleteRemovesTheRunnerAndToleratesOneAlreadyGone(t *testing.T) {
 }
 
 func TestDeleteFailureIsAnError(t *testing.T) {
-	g, c := newFake(t)
-	g.status = http.StatusInternalServerError
+	f, c := newFake(t)
+	f.status = http.StatusInternalServerError
 	if err := c.Delete(context.Background(), 7); err == nil {
 		t.Fatal("delete succeeded on a 500")
 	}
 }
 
-func TestDefaultGroupIDIsTheGroupMarkedDefault(t *testing.T) {
-	g, c := newFake(t)
-	g.groups = []map[string]any{
-		{"id": 5, "name": "crackingday", "default": false},
-		{"id": 1, "name": "Default", "default": true},
-	}
-	id, err := c.DefaultGroupID(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if id != 1 {
-		t.Fatalf("id = %d, want 1", id)
-	}
-}
-
-func TestDefaultGroupIDWithoutADefaultGroupIsAnError(t *testing.T) {
-	g, c := newFake(t)
-	g.groups = []map[string]any{{"id": 5, "name": "other", "default": false}}
-	if _, err := c.DefaultGroupID(context.Background()); err == nil {
-		t.Fatal("no error without a default group")
-	}
-}
-
-func TestListReadsEveryPage(t *testing.T) {
-	g, c := newFake(t)
-	for id := int64(1); id <= 150; id++ {
-		g.runners[id] = map[string]any{"id": id, "name": fmt.Sprintf("r-%d", id), "status": "offline"}
+func TestListReadsEveryPageEvenWhenTheServerCapsThePageSize(t *testing.T) {
+	f, c := newFake(t)
+	for id := int64(1); id <= 75; id++ {
+		f.runners[id] = map[string]any{"id": id, "name": fmt.Sprintf("r-%d", id), "status": "offline"}
 	}
 	got, err := c.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 150 || got[0].ID != 1 || got[149].ID != 150 {
-		t.Fatalf("got %d runners, want ids 1 to 150", len(got))
+	if len(got) != 75 || got[0].ID != 1 || got[74].ID != 75 {
+		t.Fatalf("got %d runners, want ids 1 to 75", len(got))
 	}
-	if !reflect.DeepEqual(g.pages, []int{1, 2}) {
-		t.Fatalf("pages fetched = %v, want [1 2]", g.pages)
+	if !reflect.DeepEqual(f.pages, []int{1, 2, 3, 4}) {
+		t.Fatalf("pages fetched = %v, want [1 2 3 4]", f.pages)
 	}
 }
 
 func TestListFailureIsAnError(t *testing.T) {
-	g, c := newFake(t)
-	g.status = http.StatusServiceUnavailable
+	f, c := newFake(t)
+	f.status = http.StatusServiceUnavailable
 	if _, err := c.List(context.Background()); err == nil {
 		t.Fatal("list succeeded on a 503")
 	}

@@ -1,0 +1,8 @@
+# Managed by Ansible (forgejo_ephemeral_runner role). One job, then exit.
+# The cache server is off: the host is reset after every job, so nothing it
+# stored would survive to the next.
+runner:
+  file: {{ forgejo_ephemeral_runner_file }}
+  capacity: 1
+cache:
+  enabled: false

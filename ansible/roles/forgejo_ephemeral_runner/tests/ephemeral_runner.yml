@@ -1,0 +1,315 @@
+---
+# Boots systemd in a privileged Ubuntu 24.04 container and converges the role
+# as a runner whose user has passwordless sudo. Checks the packages, that
+# forgejo-runner and node are the pinned builds, root-owned, with node on the
+# job user's PATH, that the user is in its extra groups and can sudo, and
+# that the unit exists but isn't enabled, so a boot never starts it. node
+# isn't run: the linux-x64 build won't run on an arm64 host, so a stub that
+# reports its version stands in, and check-golden passes on the converged
+# host and fails, naming files only, on
+# a stale node version, a registration file and an altered runner binary. A
+# stale node directory is removed by the next run, and a run after that
+# changes nothing. Then forgejo-runner is swapped for a stub that records how
+# it was called (the real one would dial Forgejo) and the hand-off is driven
+# as the supervisor drives it: empty stdin is refused and leaves nothing
+# behind, a runner file on stdin starts the unit, which runs `one-job --wait`
+# as the runner user with the file readable by that user alone in a directory
+# it can't change, and a second hand-off in the same boot is refused. A run
+# with sudo off removes the sudoers file, and a malformed checksum fails the
+# run. Needs Docker and internet for the image, apt, the runner and node.
+# From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/forgejo_ephemeral_runner/tests/ephemeral_runner.yml
+- name: Verify a runner started by a single-job registration
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _image: ubuntu:24.04
+    _target: forgejo-ephemeral-runner-test
+    _bin: /usr/local/bin/forgejo-runner
+    _node_root: /opt/node
+    _node_dir: "{{ _node_root }}/node-v24.24.0-linux-x64"
+    _file: /run/forgejo-runner/.runner
+    _config: /etc/forgejo-runner/config.yml
+    _out: /tmp/runner-stub.out
+    # Drop the image's policy-rc.d: a host has none.
+    _boot: >-
+      rm -f /usr/sbin/policy-rc.d
+      && apt-get update -qq
+      && apt-get install -y -qq systemd systemd-sysv python3
+      && exec /lib/systemd/systemd
+    _converge: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/ephemeral_runner_converge.yml
+    # The inner run resolves a relative roles path against its own playbook.
+    _converge_env:
+      ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+    _in_target: docker exec {{ _target }}
+    _stub: |
+      #!/bin/sh
+      echo "$(id -un) $* $(cat {{ _file }})" > {{ _out }}
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Boot systemd on {{ _image }}
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --privileged
+          - --cgroupns=host
+          - --volume=/sys/fs/cgroup:/sys/fs/cgroup:rw
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          - "{{ _image }}"
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: "{{ _in_target }} systemctl is-system-running"
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge the runner
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_first
+      changed_when: true
+
+    - name: Read the runner's packages, user, binaries, config and unit
+      ansible.builtin.shell: |
+        set -e
+        t="{{ _in_target }}"
+        echo "packages: $($t dpkg-query -W -f '${Package}=${Status}\n' git xz-utils libatomic1 ca-certificates sudo | grep -c 'install ok installed')"
+        echo "groups: $($t id -nG runner)"
+        echo "home: $($t sh -c 'getent passwd runner | cut -d: -f6')"
+        echo "sudo: $($t su - runner -c 'sudo -n id -u')"
+        echo "runner: $($t stat -c '%U %a' {{ _bin }}) $($t sha256sum {{ _bin }} | cut -d' ' -f1)"
+        node_exec=$($t su - runner -c 'test -x {{ _node_dir }}/bin/node && echo exec' || true)
+        echo "node: $($t su - runner -c 'command -v node') $($t readlink -f /usr/local/bin/node) $node_exec $($t stat -c %U {{ _node_dir }}/bin/node)"
+        echo "nodes: $($t ls {{ _node_root }} | xargs)"
+        echo "config: $($t stat -c '%U %a' {{ _config }})"
+        echo "cache: $($t grep -c '^  enabled: false$' {{ _config }})"
+        echo "file: $($t grep -c '^  file: {{ _file }}$' {{ _config }})"
+        echo "enabled: $($t systemctl is-enabled forgejo-runner.service || true)"
+        echo "active: $($t systemctl is-active forgejo-runner.service || true)"
+        echo "start: $($t stat -c '%U %a' /usr/local/sbin/start-forgejo-runner)"
+        echo "check: $($t stat -c '%U %a' /usr/local/sbin/check-golden)"
+      register: _installed
+      changed_when: false
+
+    - name: Assert the runner is installed and waits for a registration
+      ansible.builtin.assert:
+        that:
+          - "_installed.stdout is search('(?m)^packages: 5$')"
+          - "_installed.stdout is search('(?m)^groups: runner adm$')"
+          - "_installed.stdout is search('(?m)^home: /home/runner$')"
+          - "_installed.stdout is search('(?m)^sudo: 0$')"
+          - "_installed.stdout is search('(?m)^runner: root 755 29c95bf65db9444abdd08851c46c26fd81fc6849033d2b055cadcedb1014c5de$')"
+          - "_installed.stdout is search('(?m)^node: /usr/local/bin/node ' ~ _node_dir ~ '/bin/node exec root$')"
+          - "_installed.stdout is search('(?m)^nodes: node-v24.24.0-linux-x64$')"
+          - "_installed.stdout is search('(?m)^config: root 644$')"
+          - "_installed.stdout is search('(?m)^cache: 1$')"
+          - "_installed.stdout is search('(?m)^file: 1$')"
+          - "_installed.stdout is search('(?m)^enabled: static$')"
+          - "_installed.stdout is search('(?m)^active: inactive$')"
+          - "_installed.stdout is search('(?m)^start: root 700$')"
+          - "_installed.stdout is search('(?m)^check: root 700$')"
+        fail_msg: "{{ _installed.stdout }} converge={{ _run_first.stdout[-600:] }}"
+
+    # The first real job on a runner VM runs node (docs/forgejo-runners.md).
+    - name: Stand in for node with one that reports the pinned version
+      ansible.builtin.command: >-
+        {{ _in_target }} sh -c 'printf "#!/bin/sh\necho v24.24.0\n" > {{ _node_dir }}/bin/node'
+      changed_when: true
+
+    - name: Check the converged host is fit for a golden snapshot
+      ansible.builtin.command: "{{ _in_target }} /usr/local/sbin/check-golden"
+      register: _fit
+      changed_when: false
+      failed_when: false
+
+    - name: Leave an older node, a registration and an altered runner behind
+      ansible.builtin.shell: |
+        set -e
+        {{ _in_target }} mkdir -p {{ _node_root }}/node-v22.0.0-linux-x64/bin
+        {{ _in_target }} mkdir -p /home/runner/old
+        {{ _in_target }} touch /home/runner/old/.runner
+        {{ _in_target }} cp {{ _bin }} /tmp/forgejo-runner.saved
+        {{ _in_target }} sh -c 'echo extra >> {{ _bin }}'
+      changed_when: true
+
+    - name: Check the host with all three left behind
+      ansible.builtin.command: "{{ _in_target }} /usr/local/sbin/check-golden"
+      register: _unfit
+      changed_when: false
+      failed_when: false
+
+    - name: Clear the registration and restore the runner
+      ansible.builtin.shell: |
+        set -e
+        {{ _in_target }} rm -r /home/runner/old
+        {{ _in_target }} cp /tmp/forgejo-runner.saved {{ _bin }}
+      changed_when: true
+
+    - name: Assert check-golden passes a clean host and names each fault
+      vars:
+        _fit_lines:
+          - "ok: forgejo-runner 13.3.0 installed"
+          - "ok: node 24.24.0 installed"
+          - "ok: not registered"
+          - "ok: hand-off script"
+          - "ok: runner idle"
+        _unfit_lines:
+          - "FAIL: forgejo-runner 13.3.0 installed (checksum differs)"
+          - "FAIL: node 24.24.0 installed (found: node-v22.0.0-linux-x64 node-v24.24.0-linux-x64)"
+          - "FAIL: not registered: /home/runner/old/.runner"
+          - "ok: hand-off script"
+          - "ok: runner idle"
+      ansible.builtin.assert:
+        that:
+          - _fit.rc == 0
+          - _fit.stdout_lines == _fit_lines
+          - _unfit.rc == 1
+          - _unfit.stdout_lines == _unfit_lines
+        fail_msg: "fit={{ _fit.rc }} {{ _fit.stdout_lines }} unfit={{ _unfit.rc }} {{ _unfit.stdout_lines }}"
+
+    - name: Converge again to clear the older node
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_prune
+      changed_when: true
+
+    - name: Converge a third time with nothing changed
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_again
+      changed_when: false
+
+    - name: List the node versions left
+      ansible.builtin.command: "{{ _in_target }} ls {{ _node_root }}"
+      register: _nodes
+      changed_when: false
+
+    - name: Assert the older node went and a third run changes nothing
+      ansible.builtin.assert:
+        that:
+          - _nodes.stdout_lines == ['node-v24.24.0-linux-x64']
+          - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _run_first.stderr == '' and _run_prune.stderr == '' and _run_again.stderr == ''
+        fail_msg: >-
+          nodes={{ _nodes.stdout_lines }}
+          again={{ _run_again.stdout[-600:] }}
+          stderr={{ _run_first.stderr }}{{ _run_prune.stderr }}{{ _run_again.stderr }}
+
+    - name: Swap forgejo-runner for a stub that records how it was started
+      ansible.builtin.command:
+        argv: [docker, exec, -i, "{{ _target }}", sh, -c, "cat > {{ _bin }}"]
+        stdin: "{{ _stub }}"
+      changed_when: true
+
+    - name: Hand off an empty runner file
+      ansible.builtin.command:
+        argv: [docker, exec, -i, "{{ _target }}", /usr/local/sbin/start-forgejo-runner]
+        stdin: ""
+      register: _empty
+      changed_when: false
+      failed_when: false
+
+    - name: Look for a runner file the empty hand-off left
+      ansible.builtin.command: "{{ _in_target }} test -e {{ _file }}"
+      register: _empty_left
+      changed_when: false
+      failed_when: false
+
+    - name: Hand off a runner file
+      ansible.builtin.command:
+        argv: [docker, exec, -i, "{{ _target }}", /usr/local/sbin/start-forgejo-runner]
+        stdin: '{"uuid":"test-runner-file"}'
+      register: _handoff
+      changed_when: true
+
+    - name: Wait for the stub to record its start
+      ansible.builtin.command: "{{ _in_target }} cat {{ _out }}"
+      register: _started
+      until: _started.rc == 0
+      retries: 20
+      delay: 1
+      changed_when: false
+
+    - name: Read the runner file's owner and mode
+      ansible.builtin.command: "{{ _in_target }} stat -c '%U %a' {{ _file }} {{ _file | dirname }}"
+      register: _file_stat
+      changed_when: false
+
+    - name: Hand off a second runner file in the same boot
+      ansible.builtin.command:
+        argv: [docker, exec, -i, "{{ _target }}", /usr/local/sbin/start-forgejo-runner]
+        stdin: '{"uuid":"second-runner-file"}'
+      register: _second
+      changed_when: false
+      failed_when: false
+
+    - name: Assert one non-empty runner file per boot starts one job as its user
+      ansible.builtin.assert:
+        that:
+          - _empty.rc != 0
+          - _empty.stderr is search('no runner file on stdin')
+          - _empty_left.rc != 0
+          - _started.stdout == 'runner one-job --wait --config ' ~ _config ~ ' {"uuid":"test-runner-file"}'
+          - _file_stat.stdout_lines == ['runner 400', 'root 755']
+          - _second.rc != 0
+          - _second.stderr is search('a runner file was already handed in this boot')
+        fail_msg: >-
+          empty={{ _empty.rc }} {{ _empty.stderr }} left={{ _empty_left.rc }}
+          started={{ _started.stdout }} file={{ _file_stat.stdout_lines }}
+          second={{ _second.rc }} {{ _second.stderr }}
+
+    - name: Converge with sudo off
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_ephemeral_runner_sudo": false}'
+      environment: "{{ _converge_env }}"
+      changed_when: true
+
+    - name: Ask the runner user for sudo again
+      ansible.builtin.command: "{{ _in_target }} su - runner -c 'sudo -n id -u'"
+      register: _no_sudo
+      changed_when: false
+      failed_when: false
+
+    - name: Converge with a malformed checksum
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_ephemeral_runner_sha256": "not-a-checksum"}'
+      environment: "{{ _converge_env }}"
+      register: _bad_sha
+      changed_when: false
+      failed_when: false
+
+    - name: Assert sudo off takes sudo away and a bad checksum fails the run
+      ansible.builtin.assert:
+        that:
+          - _no_sudo.rc != 0
+          - _bad_sha.rc != 0
+          - _bad_sha.stdout is search('forgejo_ephemeral_runner_sha256 must be')
+        fail_msg: >-
+          no_sudo={{ _no_sudo.rc }} {{ _no_sudo.stdout }}
+          bad_sha={{ _bad_sha.stdout[-600:] }}
+
+    - name: Remove the test host
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: true

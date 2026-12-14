@@ -81,6 +81,19 @@
     fail_msg: "forgejo_webhook_allowed_hosts can't hold ; or #: {{ forgejo_webhook_allowed_hosts }}"
     quiet: true
 
+- name: Check the actions URL is set
+  ansible.builtin.assert:
+    that: forgejo_actions_default_url | length > 0
+    fail_msg: forgejo_actions_default_url is required
+    quiet: true
+
+# Forgejo takes github and self as words and anything else as a URL as is.
+- name: Check the actions URL is one Forgejo understands
+  ansible.builtin.assert:
+    that: forgejo_actions_default_url is match('^(github|self|https?://[^\\s;#]+)$')
+    fail_msg: "forgejo_actions_default_url is github, self or an http(s) URL: {{ forgejo_actions_default_url }}"
+    quiet: true
+
 # The name is found in `forgejo admin auth list`, which splits on spaces.
 - name: Check the sign-in source name is plain
   ansible.builtin.assert:
