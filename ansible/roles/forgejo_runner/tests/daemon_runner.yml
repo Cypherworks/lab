@@ -1,0 +1,405 @@
+---
+# Boots systemd in a privileged Ubuntu 24.04 container with its own dockerd
+# and converges the role, with its docker dependency, against a stub of
+# Forgejo's org runner API (forgejo_api_stub.py) on this host. Checks that
+# the first run registers the runner once, non-ephemeral, with the API token,
+# and leaves only the runner's own credential on the host: a .runner file
+# readable by the runner user alone. Checks forgejo-runner is the pinned
+# build, the daemon unit is enabled, the runner user can drive Docker, the
+# config offers one label whose jobs run in the built job image with no
+# Docker socket, no privilege and no cache server, and the job image holds
+# what jobs expect, with node from the pinned tarball. node isn't run: the
+# linux-x64 build won't run on an arm64 host, so it is checked by path. A
+# second run registers nothing and changes nothing.
+#
+# Then forgejo-runner is swapped for a stub that stays up (the real one would
+# dial Forgejo), and containers named as the runner names job containers
+# stand in for jobs: forgejo-runner-idle and the state and job count written
+# for node_exporter follow them, counting each job once however often it is
+# seen, and the state reads offline once the daemon stops. A run with an
+# extra job package builds a new image, moves the label to it and removes the
+# old one. With the .runner file gone, a refused token fails the run with
+# Forgejo's status and writes nothing, and a missing token fails before any
+# request. A malformed checksum and a base image without a digest fail the
+# run. Needs Docker and internet for the images, Docker's apt repo, the
+# runner and node. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/forgejo_runner/tests/daemon_runner.yml
+- name: Verify a long-lived runner that runs each job in a fresh container
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _image: ubuntu:24.04
+    _target: forgejo-runner-test
+    _bin: /usr/local/bin/forgejo-runner
+    _config: /etc/forgejo-runner/config.yml
+    _file: /var/lib/forgejo-runner/.runner
+    _textfile: /var/lib/prometheus/node-exporter
+    _port: 18080
+    _token: test-api-token
+    _api_log: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/forgejo-runner-test-api.log"
+    # Drop the image's policy-rc.d: a host has none, and apt starts dockerd.
+    _boot: >-
+      rm -f /usr/sbin/policy-rc.d
+      && apt-get update -qq
+      && apt-get install -y -qq systemd systemd-sysv python3
+      && exec /lib/systemd/systemd
+    _converge: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/daemon_runner_converge.yml
+      -e forgejo_runner_instance_url=http://127.0.0.1:{{ _port }}
+    # The inner run resolves a relative roles path against its own playbook.
+    _converge_env:
+      ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+    _in_target: docker exec {{ _target }}
+    _tags: docker exec {{ _target }} docker image ls forgejo-runner-job --format {% raw %}'{{.Tag}}'{% endraw %}
+    _metric: >-
+      {{ _in_target }} sh -c 'systemctl start forgejo-runner-metric.service
+      && grep -h "^forgejo_runner_" {{ _textfile }}/forgejo_runner_state.prom {{ _textfile }}/forgejo_runner_jobs.prom'
+    _stub: |
+      #!/bin/sh
+      exec sleep infinity
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: |
+        docker rm -f {{ _target }}
+        [ -f {{ _api_log }}.pid ] && kill "$(cat {{ _api_log }}.pid)"
+        rm -f {{ _api_log }} {{ _api_log }}.pid
+      changed_when: false
+      failed_when: false
+
+    - name: Start the Forgejo API stub
+      ansible.builtin.command: >-
+        {{ ansible_playbook_python }} {{ playbook_dir }}/forgejo_api_stub.py
+        {{ _port }} {{ _token }} {{ _api_log }}
+      async: 3600
+      poll: 0
+      changed_when: true
+
+    - name: Boot systemd on {{ _image }}
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --privileged
+          - --cgroupns=host
+          - --volume=/sys/fs/cgroup:/sys/fs/cgroup:rw
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          # Inner overlays can't sit on the outer one (Docker 29: containerd).
+          - --tmpfs=/var/lib/docker
+          - --tmpfs=/var/lib/containerd
+          - "{{ _image }}"
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: "{{ _in_target }} systemctl is-system-running"
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge the runner
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_first
+      changed_when: true
+
+    - name: Read the job image's tag
+      ansible.builtin.command: "{{ _tags }}"
+      register: _tag_first
+      changed_when: false
+
+    - name: Read the runner's user, binary, registration, config, unit and job image
+      vars:
+        _job_image: forgejo-runner-job:{{ _tag_first.stdout }}
+      ansible.builtin.shell: |
+        set -e
+        t="{{ _in_target }}"
+        echo "groups: $($t id -nG forgejo-runner)"
+        echo "docker: $($t su -s /bin/sh forgejo-runner -c 'docker info --format ok')"
+        echo "runner: $($t stat -c '%U %a' {{ _bin }}) $($t sha256sum {{ _bin }} | cut -d' ' -f1)"
+        echo "file: $($t stat -c '%U %a' {{ _file }}) $($t stat -c '%U %a' {{ _file | dirname }})"
+        echo "registration: $($t python3 -c 'import json; d = json.load(open("{{ _file }}")); print(d["id"], d["uuid"], d["token"], d["name"], d["address"], *d["labels"])')"
+        echo "config: $($t stat -c '%U %a' {{ _config }})"
+        $t grep -E '^ +(file|capacity|enabled|network|privileged|docker_host|force_pull|valid_volumes):|^ +- ' {{ _config }} | sed 's/^ */config: /'
+        echo "enabled: $($t systemctl is-enabled forgejo-runner.service || true)"
+        echo "idle: $($t stat -c '%U %a' /usr/local/sbin/forgejo-runner-idle)"
+        echo "metric: $($t systemctl is-enabled forgejo-runner-metric.timer || true)"
+        $t docker run --rm --entrypoint sh {{ _job_image }} -c '
+          for c in git curl unzip python3 xz tar sh; do command -v $c >/dev/null || echo "missing: $c"; done
+          echo "node: $(readlink -f /usr/local/bin/node) $(stat -c %U /usr/local/bin/node)"
+          echo "user: $(id -u)"'
+      register: _installed
+      changed_when: false
+
+    - name: Read what the API stub was sent
+      ansible.builtin.command: cat {{ _api_log }}
+      register: _api_first
+      changed_when: false
+
+    - name: Assert the runner registered once and is installed
+      vars:
+        _label: lab:docker://forgejo-runner-job:{{ _tag_first.stdout }}
+        _sent: "{{ _api_first.stdout_lines | map('from_json') | list }}"
+      ansible.builtin.assert:
+        that:
+          - _tag_first.stdout is match('^[0-9a-f]{16}$')
+          - >-
+            _sent == [{'method': 'POST', 'path': '/api/v1/orgs/example/actions/runners', 'authorization': 'token ' ~ _token, 'body': {'name': _target, 'ephemeral': false}}]
+          - "_installed.stdout is search('(?m)^groups: forgejo-runner docker$')"
+          - "_installed.stdout is search('(?m)^docker: ok$')"
+          - "_installed.stdout is search('(?m)^runner: root 755 29c95bf65db9444abdd08851c46c26fd81fc6849033d2b055cadcedb1014c5de$')"
+          - "_installed.stdout is search('(?m)^file: forgejo-runner 600 forgejo-runner 700$')"
+          - "_installed.stdout is search('(?m)^registration: 7 uuid-from-stub runner-token-from-stub ' ~ _target ~ ' http://127.0.0.1:' ~ _port ~ ' ' ~ _label ~ '$')"
+          - "_installed.stdout is search('(?m)^config: root 644$')"
+          - "_installed.stdout is search('(?m)^config: file: ' ~ _file ~ '$')"
+          - "_installed.stdout is search('(?m)^config: capacity: 1$')"
+          - "_installed.stdout is search('(?m)^config: - \"' ~ _label ~ '\"$')"
+          - "_installed.stdout is search('(?m)^config: enabled: false$')"
+          - "_installed.stdout is search('(?m)^config: network: \"\"$')"
+          - "_installed.stdout is search('(?m)^config: privileged: false$')"
+          - "_installed.stdout is search('(?m)^config: docker_host: \"-\"$')"
+          - "_installed.stdout is search('(?m)^config: force_pull: false$')"
+          - "_installed.stdout is search('(?m)^config: valid_volumes: \\[\\]$')"
+          - "_installed.stdout is search('(?m)^enabled: enabled$')"
+          - "_installed.stdout is search('(?m)^idle: root 755$')"
+          - "_installed.stdout is search('(?m)^metric: enabled$')"
+          - "_installed.stdout is not search('(?m)^missing: ')"
+          - "_installed.stdout is search('(?m)^node: /opt/node-v24.24.0-linux-x64/bin/node root$')"
+          - "_installed.stdout is search('(?m)^user: 0$')"
+        fail_msg: "tag={{ _tag_first.stdout }} sent={{ _api_first.stdout }} {{ _installed.stdout }} converge={{ _run_first.stdout[-600:] }}"
+
+    - name: Converge again
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_again
+      changed_when: false
+
+    - name: Read what the API stub was sent by then
+      ansible.builtin.command: cat {{ _api_log }}
+      register: _api_again
+      changed_when: false
+
+    - name: Assert a second run registers nothing and changes nothing
+      ansible.builtin.assert:
+        that:
+          - _api_again.stdout_lines | length == 1
+          - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _run_first.stderr == '' and _run_again.stderr == ''
+        fail_msg: >-
+          sent={{ _api_again.stdout }} again={{ _run_again.stdout[-600:] }}
+          stderr={{ _run_first.stderr }}{{ _run_again.stderr }}
+
+    - name: Swap forgejo-runner for a stub that stays up
+      ansible.builtin.command:
+        argv: [docker, exec, -i, "{{ _target }}", sh, -c, "cat > {{ _bin }} && systemctl restart forgejo-runner.service"]
+        stdin: "{{ _stub }}"
+      changed_when: true
+
+    - name: Read the runner's state with no job running
+      ansible.builtin.command: "{{ _metric }}"
+      register: _metric_idle
+      changed_when: false
+
+    - name: Check forgejo-runner-idle with no job running
+      ansible.builtin.command: "{{ _in_target }} forgejo-runner-idle"
+      register: _idle_none
+      changed_when: false
+      failed_when: false
+
+    - name: Start a container named as a job container
+      ansible.builtin.command: >-
+        {{ _in_target }} docker run -d --name FORGEJO-ACTIONS-TASK-41_WORKFLOW-abc_JOB-test
+        --entrypoint tail forgejo-runner-job:{{ _tag_first.stdout }} -f /dev/null
+      changed_when: true
+
+    - name: Read the runner's state with one job running
+      ansible.builtin.command: "{{ _metric }}"
+      register: _metric_busy
+      changed_when: false
+
+    - name: Read it again while the same job runs
+      ansible.builtin.command: "{{ _metric }}"
+      register: _metric_same
+      changed_when: false
+
+    - name: Check forgejo-runner-idle with a job running
+      ansible.builtin.command: "{{ _in_target }} forgejo-runner-idle"
+      register: _idle_busy
+      changed_when: false
+      failed_when: false
+
+    - name: Start a second job and end the first
+      ansible.builtin.shell: |
+        set -e
+        {{ _in_target }} docker run -d --name FORGEJO-ACTIONS-TASK-42_WORKFLOW-def_JOB-test --entrypoint tail forgejo-runner-job:{{ _tag_first.stdout }} -f /dev/null
+        {{ _in_target }} docker rm -f FORGEJO-ACTIONS-TASK-41_WORKFLOW-abc_JOB-test
+      changed_when: true
+
+    - name: Read the runner's state with the second job running
+      ansible.builtin.command: "{{ _metric }}"
+      register: _metric_second
+      changed_when: false
+
+    - name: End the second job
+      ansible.builtin.command: "{{ _in_target }} docker rm -f FORGEJO-ACTIONS-TASK-42_WORKFLOW-def_JOB-test"
+      changed_when: true
+
+    - name: Read the runner's state with both jobs done
+      ansible.builtin.command: "{{ _metric }}"
+      register: _metric_done
+      changed_when: false
+
+    - name: Stop the runner
+      ansible.builtin.command: "{{ _in_target }} systemctl stop forgejo-runner.service"
+      changed_when: true
+
+    - name: Read the runner's state with the runner stopped
+      ansible.builtin.command: "{{ _metric }}"
+      register: _metric_stopped
+      changed_when: false
+
+    - name: Assert the state follows the jobs and each job counts once
+      vars:
+        _state: 'forgejo_runner_state{runner="{{ _target }}",state="%s"} %d'
+        _jobs: 'forgejo_runner_jobs_total{runner="{{ _target }}"} %d'
+      ansible.builtin.assert:
+        that:
+          - _metric_idle.stdout_lines == [_state | format('offline', 0), _state | format('idle', 1), _state | format('busy', 0), _jobs | format(0)]
+          - _metric_busy.stdout_lines == [_state | format('offline', 0), _state | format('idle', 0), _state | format('busy', 1), _jobs | format(1)]
+          - _metric_same.stdout_lines == _metric_busy.stdout_lines
+          - _metric_second.stdout_lines == [_state | format('offline', 0), _state | format('idle', 0), _state | format('busy', 1), _jobs | format(2)]
+          - _metric_done.stdout_lines == [_state | format('offline', 0), _state | format('idle', 1), _state | format('busy', 0), _jobs | format(2)]
+          - _metric_stopped.stdout_lines == [_state | format('offline', 1), _state | format('idle', 0), _state | format('busy', 0), _jobs | format(2)]
+          - _idle_none.rc == 0
+          - _idle_busy.rc == 1
+        fail_msg: >-
+          idle={{ _metric_idle.stdout_lines }} busy={{ _metric_busy.stdout_lines }}
+          same={{ _metric_same.stdout_lines }} second={{ _metric_second.stdout_lines }}
+          done={{ _metric_done.stdout_lines }} stopped={{ _metric_stopped.stdout_lines }}
+          idle_rc={{ _idle_none.rc }}/{{ _idle_busy.rc }}
+
+    - name: Converge with an extra job package
+      vars:
+        _packages_with_jq: [ca-certificates, curl, git, libatomic1, python3, unzip, xz-utils, jq]
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_runner_job_packages": {{ _packages_with_jq | to_json }}}'
+      environment: "{{ _converge_env }}"
+      register: _run_jq
+      changed_when: true
+
+    - name: Read the job image's tags and the label after the change
+      ansible.builtin.shell: |
+        set -e
+        {{ _tags }}
+        {{ _in_target }} grep -c 'lab:docker://forgejo-runner-job:' {{ _config }}
+        {{ _in_target }} grep -o 'lab:docker://forgejo-runner-job:[0-9a-f]*' {{ _config }}
+      register: _tag_jq
+      changed_when: false
+
+    - name: Read jq's path in the new job image
+      ansible.builtin.command: >-
+        {{ _in_target }} docker run --rm --entrypoint sh
+        forgejo-runner-job:{{ _tag_jq.stdout_lines[0] }} -c 'command -v jq'
+      register: _jq
+      changed_when: false
+      failed_when: false
+
+    - name: Assert a changed job image replaces the old one under the label
+      ansible.builtin.assert:
+        that:
+          - _tag_jq.stdout_lines | length == 3
+          - _tag_jq.stdout_lines[0] != _tag_first.stdout
+          - _tag_jq.stdout_lines[1] == '1'
+          - _tag_jq.stdout_lines[2] == 'lab:docker://forgejo-runner-job:' ~ _tag_jq.stdout_lines[0]
+          - _jq.stdout == '/usr/bin/jq'
+        fail_msg: "first={{ _tag_first.stdout }} now={{ _tag_jq.stdout_lines }} jq={{ _jq.stdout }} {{ _run_jq.stdout[-600:] }}"
+
+    - name: Remove the runner file
+      ansible.builtin.command: "{{ _in_target }} rm {{ _file }}"
+      changed_when: true
+
+    - name: Converge with a token Forgejo refuses
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_runner_api_token": "refused-token"}'
+      environment: "{{ _converge_env }}"
+      register: _refused
+      changed_when: false
+      failed_when: false
+
+    - name: Look for a runner file the refused run left
+      ansible.builtin.command: "{{ _in_target }} test -e {{ _file }}"
+      register: _refused_left
+      changed_when: false
+      failed_when: false
+
+    - name: Converge with no token
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_runner_api_token": ""}'
+      environment: "{{ _converge_env }}"
+      register: _no_token
+      changed_when: false
+      failed_when: false
+
+    - name: Read what the API stub was sent in all
+      ansible.builtin.command: cat {{ _api_log }}
+      register: _api_all
+      changed_when: false
+
+    - name: Assert a refused or missing token fails the run and writes nothing
+      ansible.builtin.assert:
+        that:
+          - _refused.rc != 0
+          - _refused.stdout is search('Registering ' ~ _target ~ ' with http://127.0.0.1:' ~ _port ~ ' failed: HTTP 403')
+          - _refused.stdout is not search('refused-token')
+          - _refused_left.rc != 0
+          - _no_token.rc != 0
+          - _no_token.stdout is search('forgejo_runner_api_token is not set')
+          - _api_all.stdout_lines | length == 2
+        fail_msg: >-
+          refused={{ _refused.stdout[-600:] }} left={{ _refused_left.rc }}
+          no_token={{ _no_token.stdout[-600:] }} sent={{ _api_all.stdout }}
+
+    - name: Converge with a malformed checksum
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_runner_sha256": "not-a-checksum"}'
+      environment: "{{ _converge_env }}"
+      register: _bad_sha
+      changed_when: false
+      failed_when: false
+
+    - name: Converge with a base image pinned by tag alone
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_runner_job_base_image": "ubuntu:24.04"}'
+      environment: "{{ _converge_env }}"
+      register: _bad_base
+      changed_when: false
+      failed_when: false
+
+    - name: Assert a bad checksum or an unpinned base image fails the run
+      ansible.builtin.assert:
+        that:
+          - _bad_sha.rc != 0
+          - _bad_sha.stdout is search('forgejo_runner_sha256 must be')
+          - _bad_base.rc != 0
+          - _bad_base.stdout is search('forgejo_runner_job_base_image must be')
+        fail_msg: "bad_sha={{ _bad_sha.stdout[-600:] }} bad_base={{ _bad_base.stdout[-600:] }}"
+
+    - name: Remove the test host and stop the API stub
+      ansible.builtin.shell: |
+        docker rm -f {{ _target }}
+        kill "$(cat {{ _api_log }}.pid)"
+        rm -f {{ _api_log }} {{ _api_log }}.pid
+      changed_when: true

@@ -1,0 +1,19 @@
+# Managed by Ansible (forgejo_runner role). One job at a time, each in a
+# fresh container from the job image, with no Docker socket, no privilege and
+# no volumes. The cache server is off: the daemon is long-lived, so it would
+# carry one repository's cache into another's jobs.
+runner:
+  file: {{ forgejo_runner_file }}
+  capacity: 1
+  labels:
+{% for label in forgejo_runner_labels %}
+    - "{{ label }}"
+{% endfor %}
+cache:
+  enabled: false
+container:
+  network: ""
+  privileged: false
+  docker_host: "-"
+  force_pull: false
+  valid_volumes: []

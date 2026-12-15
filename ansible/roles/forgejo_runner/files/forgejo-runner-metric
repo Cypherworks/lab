@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Managed by Ansible (forgejo_runner role). Writes what the runner is doing
+# (offline, idle or busy) and how many jobs it has run, for node_exporter.
+# Offline means the daemon's unit isn't active; busy means a job container
+# runs. forgejo-runner names each job's container FORGEJO-ACTIONS-TASK-<task
+# id>_..., so a task id seen for the first time is a new job. The count lives
+# in SEEN_FILE, root's alone, as the count on its first line and the task ids
+# seen on the last write on its second. A job that starts and ends between
+# two writes isn't counted. The role's timer runs it.
+#
+#   forgejo-runner-metric UNIT RUNNER_NAME OUT_DIR SEEN_FILE
+set -euo pipefail
+
+if [[ $# -ne 4 ]]; then
+  echo "usage: forgejo-runner-metric UNIT RUNNER_NAME OUT_DIR SEEN_FILE" >&2
+  exit 2
+fi
+unit=$1
+runner=$2
+out_dir=$3
+seen_file=$4
+
+if [[ ! $runner =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "runner name '$runner' isn't a plain name; nothing written" >&2
+  exit 2
+fi
+
+if ! names=$(docker ps --format '{{.Names}}'); then
+  echo "Docker didn't answer; kept the last metrics" >&2
+  exit 1
+fi
+mapfile -t tasks < <(sed -nE 's/^FORGEJO-ACTIONS-TASK-([0-9]+)_.*/\1/p' <<<"$names" | sort -un)
+
+count=0
+seen=()
+if [[ -f $seen_file ]]; then
+  { read -r count || true; read -r -a seen || true; } < "$seen_file"
+fi
+if [[ ! $count =~ ^[0-9]{1,12}$ ]]; then
+  echo "$seen_file holds no count; starting again from 0" >&2
+  count=0
+  seen=()
+fi
+for task in "${tasks[@]}"; do
+  if [[ " ${seen[*]} " != *" $task "* ]]; then
+    count=$((10#$count + 1))
+  fi
+done
+
+state=offline
+if systemctl is-active --quiet "$unit"; then
+  state=idle
+  if [[ ${#tasks[@]} -gt 0 ]]; then
+    state=busy
+  fi
+fi
+
+tmp=
+trap '[[ -z $tmp ]] || rm -f -- "$tmp"' EXIT
+# Writes stdin to $1 whole, so a reader never sees half a file.
+publish() {
+  tmp=$(mktemp "$1.XXXXXX")
+  cat > "$tmp"
+  chmod "$2" "$tmp"
+  mv -- "$tmp" "$1"
+  tmp=
+}
+
+printf '%s\n%s\n' "$((10#$count))" "${tasks[*]}" | publish "$seen_file" 0600
+{
+  echo "# HELP forgejo_runner_state What the runner is doing: offline, idle or busy."
+  echo "# TYPE forgejo_runner_state gauge"
+  for s in offline idle busy; do
+    echo "forgejo_runner_state{runner=\"$runner\",state=\"$s\"} $([[ $s == "$state" ]] && echo 1 || echo 0)"
+  done
+} | publish "$out_dir/forgejo_runner_state.prom" 0644
+{
+  echo "# HELP forgejo_runner_jobs_total Jobs this runner has run."
+  echo "# TYPE forgejo_runner_jobs_total counter"
+  echo "forgejo_runner_jobs_total{runner=\"$runner\"} $((10#$count))"
+} | publish "$out_dir/forgejo_runner_jobs.prom" 0644

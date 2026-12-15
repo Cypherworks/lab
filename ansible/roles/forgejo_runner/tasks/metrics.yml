@@ -1,0 +1,36 @@
+---
+- name: Create the node_exporter textfile directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_textfile_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Install forgejo-runner-idle and the state and job count writer
+  become: true
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /usr/local/sbin/{{ item }}
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [forgejo-runner-idle, forgejo-runner-metric]
+
+- name: Install the writer's units
+  become: true
+  ansible.builtin.template:
+    src: "forgejo-runner-metric.{{ item }}.j2"
+    dest: "/etc/systemd/system/forgejo-runner-metric.{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [service, timer]
+  register: _forgejo_runner_metric_units
+
+- name: Run the writer on its timer
+  become: true
+  ansible.builtin.systemd_service:
+    name: forgejo-runner-metric.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ _forgejo_runner_metric_units is changed }}"

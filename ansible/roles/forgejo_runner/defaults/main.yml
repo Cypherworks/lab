@@ -1,0 +1,46 @@
+---
+# A long-lived Forgejo Actions runner (`forgejo-runner daemon`) that runs
+# each job in a fresh container from a job image built on the host, with no
+# Docker socket in the job. Registered once, from the control node, with an
+# API token that never reaches the host. Generic mechanism; the deploy
+# supplies the instance, org, token and pins.
+
+forgejo_runner_version: "13.3.0"
+# SHA-256 of the linux-amd64 binary, from its release's .sha256 asset.
+forgejo_runner_sha256: 29c95bf65db9444abdd08851c46c26fd81fc6849033d2b055cadcedb1014c5de
+forgejo_runner_release_base: https://code.forgejo.org/forgejo/runner/releases/download
+forgejo_runner_url: >-
+  {{ forgejo_runner_release_base }}/v{{ forgejo_runner_version
+  }}/forgejo-runner-{{ forgejo_runner_version }}-linux-amd64
+
+# The Forgejo instance (https://git.example.com) and the org the runner serves.
+forgejo_runner_instance_url: ""
+forgejo_runner_org: ""
+# API token with write:organization, used only on the control node (README).
+forgejo_runner_api_token: ""
+forgejo_runner_name: "{{ inventory_hostname }}"
+
+# Workflows target the runner with runs-on: <label>.
+forgejo_runner_label: lab
+
+# The job image's base, pinned by digest: name@sha256:<64 hex>.
+forgejo_runner_job_base_image: ""
+# What jobs expect in the job image (README).
+forgejo_runner_job_packages:
+  - ca-certificates
+  - curl
+  - git
+  - libatomic1
+  - python3
+  - unzip
+  - xz-utils
+
+# Node for JavaScript actions, which run inside the job container.
+forgejo_runner_node_version: "24.24.0"
+# SHA-256 of the linux-x64 .tar.xz, from the release's SHASUMS256.txt.
+forgejo_runner_node_sha256: e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+forgejo_runner_node_release_base: https://nodejs.org/dist
+
+# How often the host writes the runner's state and job count for node_exporter.
+forgejo_runner_metrics_interval: 15s
+forgejo_runner_textfile_dir: /var/lib/prometheus/node-exporter

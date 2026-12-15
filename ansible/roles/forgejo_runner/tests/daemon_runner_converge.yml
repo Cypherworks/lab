@@ -1,0 +1,16 @@
+---
+# The converge that daemon_runner.yml runs against its test host, with
+# forgejo_runner_instance_url pointing at its API stub. Not run by hand: it
+# needs the systemd container that playbook boots.
+- name: Converge a long-lived runner that runs jobs in containers
+  hosts: all
+  vars:
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3
+    forgejo_runner_org: example
+    forgejo_runner_api_token: test-api-token
+    forgejo_runner_job_base_image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+  tasks:
+    - name: Apply the forgejo_runner role
+      ansible.builtin.include_role:
+        name: forgejo_runner

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Managed by Ansible (forgejo_runner role). Exits 0 when Docker answers and
+# no job container runs, 1 while a job runs, 2 when Docker can't be asked.
+# For maintenance gates: anything but 0 means wait.
+#
+#   forgejo-runner-idle
+set -euo pipefail
+
+if ! names=$(docker ps --format '{{.Names}}'); then
+  echo "Docker didn't answer, so whether a job runs is unknown" >&2
+  exit 2
+fi
+if grep -q '^FORGEJO-ACTIONS-TASK-' <<<"$names"; then
+  echo "A job is running"
+  exit 1
+fi
+exit 0
