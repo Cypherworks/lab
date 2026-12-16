@@ -5,6 +5,7 @@
 # traffic, so there is nothing for a health check to probe.
 # checkov:skip=CKV_DOCKER_2:A CI job container serves nothing to health-check.
 # checkov:skip=CKV_DOCKER_3:Jobs run as root inside an unprivileged, socketless container.
+# checkov:skip=CKV_DOCKER_7:The base is name@sha256 digest; tasks assert it.
 FROM {{ forgejo_runner_job_base_image }}
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends {{ forgejo_runner_job_packages | join(' ') }} \
