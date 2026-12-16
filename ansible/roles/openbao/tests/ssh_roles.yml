@@ -8,6 +8,8 @@
 # refused; a TTL past the max is refused or cut to the max, never granted;
 # and a request naming no principals never yields a cert without principals,
 # which sshd would accept for any user it doesn't hold to a principals file.
+# A second converge runs as the provisioner AppRole, so its policy must still
+# write the roles, and that AppRole is then refused when it tries to sign.
 # Needs Docker, the community.docker collection, and internet for images,
 # debs and pip. From ansible/:
 #
@@ -139,6 +141,11 @@
       ansible.builtin.include_role:
         name: openbao
 
+    # Root ran the first converge; the provisioner runs this one.
+    - name: Converge again
+      ansible.builtin.include_role:
+        name: openbao
+
     - name: Read the broker AppRole's creds
       environment: "{{ openbao_aws_cli_env }}"
       ansible.builtin.command: >-
@@ -218,6 +225,42 @@
           rc={{ _rc }} spans={{ _span }}
           errors={{ _signs.results | map(attribute='stderr') | list }}
           listings={{ _listing }}
+
+    - name: Read the provisioner AppRole's creds
+      environment: "{{ openbao_aws_cli_env }}"
+      ansible.builtin.command: >-
+        aws ssm get-parameter --name /openbao/provisioner-creds --with-decryption
+        --query Parameter.Value --output text
+      register: _provisioner_stored
+      changed_when: false
+      no_log: true
+
+    - name: Log in as the provisioner AppRole
+      environment: "{{ _env }}"
+      vars:
+        _creds: "{{ _provisioner_stored.stdout | from_json }}"
+      ansible.builtin.command:
+        argv: [bao, write, -field=token, auth/approle/login, "role_id={{ _creds.role_id }}",
+               "secret_id={{ _creds.secret_id }}"]
+      register: _provisioner_login
+      changed_when: false
+      no_log: true
+
+    - name: Sign with the broker role as the provisioner
+      environment: "{{ _env | combine({'BAO_TOKEN': _provisioner_login.stdout}) }}"
+      ansible.builtin.command:
+        argv: "{{ _sign + ['valid_principals=host-a', 'ttl=10m'] }}"
+      register: _provisioner_sign
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert the provisioner writes SSH roles but can't sign with them
+      ansible.builtin.assert:
+        that:
+          - _provisioner_sign.rc != 0
+          - _provisioner_sign.stderr is search('permission denied')
+        fail_msg: "rc={{ _provisioner_sign.rc }} stderr={{ _provisioner_sign.stderr }}"
 
 - name: Remove the containers
   hosts: localhost
