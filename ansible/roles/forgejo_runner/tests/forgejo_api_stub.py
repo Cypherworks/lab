@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Stands in for Forgejo's org runner API in daemon_runner.yml.
+"""Stands in for Forgejo's runner API in daemon_runner.yml.
 
-Answers POST /api/v1/orgs/<org>/actions/runners as Forgejo does (201 with
+Answers POST /api/v1/orgs/<org>/actions/runners, and the instance's
+/api/v1/admin/actions/runners, as Forgejo does (201 with
 id, uuid and token) when the request carries the expected token, 403 when it
 carries another, and 404 for anything else. Every request is appended to the
 log as one JSON line (method, path, authorization header, body) so the test
@@ -25,7 +26,8 @@ class Handler(BaseHTTPRequestHandler):
             fh.write(json.dumps({"method": "POST", "path": self.path,
                                  "authorization": self.headers.get("Authorization"),
                                  "body": json.loads(body) if body else None}) + "\n")
-        if not (self.path.startswith("/api/v1/orgs/") and self.path.endswith("/actions/runners")):
+        org = self.path.startswith("/api/v1/orgs/") and self.path.endswith("/actions/runners")
+        if not (org or self.path == "/api/v1/admin/actions/runners"):
             self.answer(404, {"message": "not found"})
         elif self.headers.get("Authorization") != f"token {TOKEN}":
             self.answer(403, {"message": "token is required"})

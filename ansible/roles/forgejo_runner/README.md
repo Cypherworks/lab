@@ -28,8 +28,8 @@ to register.
 | `forgejo_runner_release_base` | `https://code.forgejo.org/forgejo/runner/releases/download` | Release download base. |
 | `forgejo_runner_url` | built from the above | Binary URL. |
 | `forgejo_runner_instance_url` | `""` | The Forgejo instance, e.g. `https://git.example.com`. Required to register. |
-| `forgejo_runner_org` | `""` | The org whose repositories the runner serves. Required to register. |
-| `forgejo_runner_api_token` | `""` | A Forgejo API token with `write:organization` on that org, from the vault. Used only on the control node, only when the host has no registration. |
+| `forgejo_runner_org` | `""` | The org whose repositories the runner serves. Empty registers it as the instance's, for every org's repositories. |
+| `forgejo_runner_api_token` | `""` | A Forgejo API token from the vault: `write:organization` on that org, or with no org a site admin's with `write:admin`. Used only on the control node, only when the host has no registration. |
 | `forgejo_runner_name` | `inventory_hostname` | The runner's name in Forgejo, and the `runner` label on its metrics. |
 | `forgejo_runner_label` | `lab` | Workflows target the runner with `runs-on: <label>`. |
 | `forgejo_runner_job_base_image` | `""` | The job image's base as `name@sha256:<digest>`. Required. |
@@ -59,7 +59,8 @@ to register.
    image is `forgejo-runner-job:<first 16 hex digits of the Dockerfile's
    SHA-256>`, built only when that tag is missing; other tags are removed.
 5. When `/var/lib/forgejo-runner/.runner` is missing, registers the runner
-   with `POST /api/v1/orgs/<org>/actions/runners` (not ephemeral) from the
+   with `POST /api/v1/orgs/<org>/actions/runners`, or with no org
+   `POST /api/v1/admin/actions/runners`, (not ephemeral) from the
    control node, and writes the returned id, uuid and token there, owned by
    the runner user, `0600`. A refused registration fails the run with
    Forgejo's status and writes nothing.

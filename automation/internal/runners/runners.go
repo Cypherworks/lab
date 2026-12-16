@@ -1,6 +1,6 @@
-// Package runners manages an org's Actions runners over Forgejo's REST API:
-// it registers single-job (ephemeral) runners, reads a runner's state, lists
-// the org's runners and deletes one. Errors carry the method, path and HTTP
+// Package runners manages an org's or the instance's Actions runners over
+// Forgejo's REST API: it registers single-job (ephemeral) runners, reads a
+// runner's state, lists the runners and deletes one. Errors carry the method, path and HTTP
 // status, never a response body, since a registration's body is a credential.
 package runners
 
@@ -23,7 +23,8 @@ const pageSize = 50
 // ErrNotFound means Forgejo has no runner with that id.
 var ErrNotFound = errors.New("runner not found")
 
-// Client talks to the runner endpoints of one org with an access token.
+// Client talks to the runner endpoints of one org with an access token, or
+// to the instance's with an empty Org, which takes a site admin's token.
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
@@ -107,7 +108,8 @@ func (c *Client) Delete(ctx context.Context, id int64) error {
 	return nil
 }
 
-// List reads every runner registered in the org, until an empty page.
+// List reads every runner registered in the org, or the instance's own,
+// until an empty page.
 func (c *Client) List(ctx context.Context) ([]Runner, error) {
 	var all []Runner
 	for page := 1; ; page++ {
@@ -123,8 +125,12 @@ func (c *Client) List(ctx context.Context) ([]Runner, error) {
 	}
 }
 
-// path is the API path of the org's runners with suffix appended.
+// path is the API path of the org's or the instance's runners, with suffix
+// appended.
 func (c *Client) path(suffix string) string {
+	if c.Org == "" {
+		return "/api/v1/admin/actions/runners" + suffix
+	}
 	return "/api/v1/orgs/" + c.Org + "/actions/runners" + suffix
 }
 

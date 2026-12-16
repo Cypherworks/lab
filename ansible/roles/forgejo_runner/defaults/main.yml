@@ -13,10 +13,12 @@ forgejo_runner_url: >-
   {{ forgejo_runner_release_base }}/v{{ forgejo_runner_version
   }}/forgejo-runner-{{ forgejo_runner_version }}-linux-amd64
 
-# The Forgejo instance (https://git.example.com) and the org the runner serves.
+# The Forgejo instance (https://git.example.com) and the org the runner
+# serves; an empty org makes it the instance's, for every org.
 forgejo_runner_instance_url: ""
 forgejo_runner_org: ""
-# API token with write:organization, used only on the control node (README).
+# API token, write:organization for an org or a site admin's write:admin for
+# the instance; used only on the control node (README).
 forgejo_runner_api_token: ""
 forgejo_runner_name: "{{ inventory_hostname }}"
 

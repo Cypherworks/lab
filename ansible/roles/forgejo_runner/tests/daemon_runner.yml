@@ -19,8 +19,8 @@
 # seen, and the state reads offline once the daemon stops. A run with an
 # extra job package builds a new image, moves the label to it and removes the
 # old one. With the .runner file gone, a refused token fails the run with
-# Forgejo's status and writes nothing, and a missing token fails before any
-# request. A malformed checksum and a base image without a digest fail the
+# Forgejo's status and writes nothing, a missing token fails before any
+# request, and with no org the runner registers as the instance's. A malformed checksum and a base image without a digest fail the
 # run. Needs Docker and internet for the images, Docker's apt repo, the
 # runner and node. From ansible/:
 #
@@ -371,6 +371,34 @@
         fail_msg: >-
           refused={{ _refused.stdout[-600:] }} left={{ _refused_left.rc }}
           no_token={{ _no_token.stdout[-600:] }} sent={{ _api_all.stdout }}
+
+    - name: Converge with no org, for a runner every org can use
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_runner_org": ""}'
+      environment: "{{ _converge_env }}"
+      register: _instance
+      changed_when: false
+      failed_when: false
+
+    - name: Read the registration the instance-wide run sent
+      ansible.builtin.command: tail -n 1 {{ _api_log }}
+      register: _instance_sent
+      changed_when: false
+
+    - name: Look for the runner file the instance-wide run wrote
+      ansible.builtin.command: "{{ _in_target }} test -s {{ _file }}"
+      register: _instance_file
+      changed_when: false
+      failed_when: false
+
+    - name: Assert no org registers the runner as the instance's
+      ansible.builtin.assert:
+        that:
+          - _instance.rc == 0
+          - (_instance_sent.stdout | from_json).path == '/api/v1/admin/actions/runners'
+          - "(_instance_sent.stdout | from_json).body == {'name': _target, 'ephemeral': false}"
+          - _instance_file.rc == 0
+        fail_msg: "instance={{ _instance.stdout[-600:] }} sent={{ _instance_sent.stdout }}"
 
     - name: Converge with a malformed checksum
       ansible.builtin.command: >-

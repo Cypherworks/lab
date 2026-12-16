@@ -31,16 +31,23 @@ type fakeForgejo struct {
 	pages   []int
 	uuid    string
 	secret  string
+	base    string
 }
 
 func newFake(t *testing.T) (*fakeForgejo, *Client) {
 	t.Helper()
+	return newFakeFor(t, "example", "/api/v1/orgs/example/actions/runners")
+}
+
+// newFakeFor answers the runner API at base for a client of org.
+func newFakeFor(t *testing.T, org, base string) (*fakeForgejo, *Client) {
+	t.Helper()
 	f := &fakeForgejo{t: t, runners: map[int64]map[string]any{}, nextID: 4193,
-		uuid: "6a1f5c2e-9d3b-4c8e-a1f0-2b7d9e4c6a10", secret: "runner-secret-example"}
+		uuid: "6a1f5c2e-9d3b-4c8e-a1f0-2b7d9e4c6a10", secret: "runner-secret-example", base: base}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	f.srvURL = srv.URL
-	return f, &Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: token, Org: "example"}
+	return f, &Client{BaseURL: srv.URL, HTTP: srv.Client(), Token: token, Org: org}
 }
 
 func (f *fakeForgejo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +62,7 @@ func (f *fakeForgejo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"message":"runner-secret-looking body"}`)
 		return
 	}
-	const base = "/api/v1/orgs/example/actions/runners"
+	base := f.base
 	if !strings.HasPrefix(r.URL.Path, base) {
 		http.NotFound(w, r)
 		return
@@ -161,6 +168,27 @@ func TestRegisterCreatesAnEphemeralRunnerAndReturnsItsRunnerFile(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, wantFile) {
 		t.Fatalf("runner file = %v, want %v", got, wantFile)
+	}
+}
+
+func TestWithNoOrgRunnersAreTheInstances(t *testing.T) {
+	f, c := newFakeFor(t, "", "/api/v1/admin/actions/runners")
+	r, _, err := c.Register(context.Background(), "docker-runner-1-20261216T120000Z", []string{"docker:host"})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if _, err := c.Get(context.Background(), r.ID); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	all, err := c.List(context.Background())
+	if err != nil || len(all) != 1 {
+		t.Fatalf("List = %v, %v; want the one instance runner", all, err)
+	}
+	if err := c.Delete(context.Background(), r.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if len(f.runners) != 0 {
+		t.Fatalf("runners left: %v", f.runners)
 	}
 }
 

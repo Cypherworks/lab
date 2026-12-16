@@ -3,7 +3,7 @@
 Runs lab's `automation/cmd/runner-supervisor` as one systemd instance per
 Incus VM (`runner-supervisor@<vm>`). Each instance restores its VM to the
 newest `golden-*` snapshot, registers an ephemeral (single-job) Forgejo
-runner with the org token, hands its `.runner` file in with
+runner with the Forgejo token, hands its `.runner` file in with
 `start-forgejo-runner` (the `forgejo_ephemeral_runner` role), and resets
 the VM once the job ends. The VM never sees the token. The design is
 lab-deploy's `docs/docker-runner-reset.md`, moved to Forgejo by
@@ -31,14 +31,14 @@ it. `community.crypto` for the client certificate. Internet access to
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `runner_supervisor_vms` | `[]` | The Incus VMs to supervise, one instance each. Required. |
-| `runner_supervisor_org` | `""` | The Forgejo org the runners join. Required. |
+| `runner_supervisor_org` | `""` | The Forgejo org the runners join. Empty registers them as the instance's, so every org's repositories can use them. |
 | `runner_supervisor_labels` | `["docker:host"]` | forgejo-runner labels, `name:backend`. Workflows pick a runner by the names (`runs-on: docker`). |
 | `runner_supervisor_remote_name` | `lab` | Name of the incus remote the supervisor uses. |
 | `runner_supervisor_remote_address` | `""` | Host or IP of the Incus API (port 8443). Required. |
 | `runner_supervisor_server_cert` | `""` | The cluster's server certificate (PEM), pinned so the remote isn't trusted on first use. Required. |
 | `runner_supervisor_project` | `""` | The Incus project holding the VMs. Required. |
 | `runner_supervisor_forgejo_url` | `""` | The Forgejo instance's root URL, such as `https://git.example.com`. The runner gets it too. Required. |
-| `runner_supervisor_token` | `""` | Forgejo access token that registers, polls and deletes runners, from SOPS. It needs the `write:organization` scope and an org owner's account. Required. |
+| `runner_supervisor_token` | `""` | Forgejo access token that registers, polls and deletes runners, from SOPS. For an org's runners it needs the `write:organization` scope and an org owner's account; for the instance's, `write:admin` and a site admin's account. Required. |
 | `runner_supervisor_metrics_dir` | `""` | node_exporter's textfile directory, created root 0755 if missing so the units start before node_exporter is installed. Empty writes no metrics. |
 | `runner_supervisor_cert_dest` | `""` | Path on the control node the client certificate is fetched to, for the deploy to trust (Terraform `incus_certificate`, restricted to the project). Required. |
 | `runner_supervisor_cert_name` | `runner-supervisor` | The client certificate's common name. |
@@ -54,7 +54,7 @@ than Debian's older `incus-client`.
 
 ## What it does
 
-1. Asserts the token, the VM list, the server certificate, the org, the
+1. Asserts the token, the VM list, the server certificate, the
    Forgejo URL, the Incus endpoint, the project and the certificate
    destination are set.
 2. Installs `python3-debian`, adds the Zabbly repository and pin, and

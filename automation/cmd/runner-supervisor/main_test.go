@@ -18,7 +18,8 @@ import (
 	"github.com/Cypherworks/lab/automation/internal/supervisor"
 )
 
-// fakeForgejo serves the org's runner list startup reads and records deletes.
+// fakeForgejo serves the runner list startup reads, the org's or the
+// instance's, and records deletes.
 type fakeForgejo struct {
 	mu      sync.Mutex
 	deleted []string
@@ -33,7 +34,8 @@ func (g *fakeForgejo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/orgs/example/actions/runners":
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/orgs/example/actions/runners" ||
+		r.URL.Path == "/api/v1/admin/actions/runners"):
 		page := []map[string]any{}
 		if r.URL.Query().Get("page") == "1" {
 			page = []map[string]any{
@@ -138,6 +140,23 @@ func TestAVMWhoseResetKeepsFailingExitsWithTheFailedCode(t *testing.T) {
 	}
 	if len(g.deleted) != 1 || g.deleted[0] != "/api/v1/orgs/example/actions/runners/7" {
 		t.Fatalf("deleted = %v, want only the VM's leftover runner", g.deleted)
+	}
+}
+
+func TestWithoutAnOrgItSupervisesInstanceRunners(t *testing.T) {
+	g := &fakeForgejo{}
+	srv := httptest.NewServer(g)
+	defer srv.Close()
+	instantTiming(t)
+	var stderr bytes.Buffer
+	a := []string{"-vm", "docker-runner-1", "-remote", "lab", "-project", "docker-runners",
+		"-incus", fakeIncus(t, "1"), "-token-file", tokenFile(t, "forgejo-token-example\n"),
+		"-forgejo-url", srv.URL}
+	if code := run(context.Background(), a, &stderr); code != exitFailed {
+		t.Fatalf("exit = %d, want %d; stderr:\n%s", code, exitFailed, stderr.String())
+	}
+	if len(g.deleted) != 1 || g.deleted[0] != "/api/v1/admin/actions/runners/7" {
+		t.Fatalf("deleted = %v, want the VM's leftover instance runner", g.deleted)
 	}
 }
 
