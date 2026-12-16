@@ -100,7 +100,8 @@ openbao_provisioner_policy_rules: |
   path "sys/audit/*"                     { capabilities = ["create", "read", "update", "sudo"] }
   path "sys/policies/acl/*"              { capabilities = ["create", "read", "update", "list"] }
   path "{{ openbao_pki_mount }}/*"       { capabilities = ["create", "read", "update", "list"] }
-  path "{{ openbao_ssh_mount }}/*"       { capabilities = ["create", "read", "update", "list"] }
+  path "{{ openbao_ssh_mount }}/config/ca" { capabilities = ["create", "read", "update"] }
+  path "{{ openbao_ssh_mount }}/roles/*" { capabilities = ["create", "update"] }
   path "auth/oidc/*"                     { capabilities = ["create", "read", "update", "list"] }
   path "auth/approle/*"                  { capabilities = ["create", "read", "update", "list"] }
   path "identity/*"                      { capabilities = ["create", "read", "update", "list"] }

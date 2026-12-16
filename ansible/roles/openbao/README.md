@@ -72,7 +72,7 @@ The reconcile (PKI, listener cert, OIDC, SSH CA, snapshots) authenticates with a
 | `openbao_provisioner_policy_name` | `provisioner` | ACL policy name. |
 | `openbao_provisioner_token_ttl` | `15m` | TTL of the short-lived reconcile token. |
 | `openbao_provisioner_token_max_ttl` | `30m` | Max TTL of the reconcile token. |
-| `openbao_provisioner_policy_rules` | *path-scoped HCL* | The provisioner policy: create/read/update on the mount/auth/audit/policy/pki/ssh/oidc/approle/identity paths the reconcile writes. `sudo` only on `sys/mounts`, `sys/auth`, and `sys/audit` (OpenBao requires it there); no delete, no seal/raw/token-root. |
+| `openbao_provisioner_policy_rules` | *path-scoped HCL* | The provisioner policy: create/read/update on the mount/auth/audit/policy/pki/ssh/oidc/approle/identity paths the reconcile writes. On the SSH mount only `config/ca` and `roles/*`, so it can't sign certs. `sudo` only on `sys/mounts`, `sys/auth`, and `sys/audit` (OpenBao requires it there); no delete, no seal/raw/token-root. |
 | `openbao_aws_cli_env` | *derived from the seal creds* | Internal env map (access key/secret/region) the auto-init steps pass to the `aws` CLI for SSM I/O; do not set directly. (The snapshot job reads its own uploader creds from `aws.env`.) |
 | `openbao_mgmt_token` | `""` | Computed at run time (the AppRole login token, else the root token); do not set. |
 
