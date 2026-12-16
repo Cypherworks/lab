@@ -9,9 +9,6 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: read
-
 jobs:
   pre-commit:
     # gitleaks, SOPS-encrypted guard, YAML validity, whitespace/EOF — the same

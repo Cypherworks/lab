@@ -1,0 +1,10 @@
+# Forgejo ignores a workflow's permissions: key and gives every job a token
+# that can write to this repository; no workflow setting narrows it. So
+# excessive-permissions can't be fixed in these files and is ignored for
+# them alone. A new workflow still gets the finding until listed here.
+rules:
+  excessive-permissions:
+    ignore:
+      - caddy-release.yml
+      - pr.yml
+      - security.yml

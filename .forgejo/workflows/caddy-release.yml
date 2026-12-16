@@ -11,9 +11,6 @@ on:
   push:
     tags: ["caddy-v*"]
 
-permissions:
-  contents: read
-
 env:
   GH_REPO: Cypherworks/lab
 

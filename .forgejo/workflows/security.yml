@@ -12,9 +12,6 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: read
-
 jobs:
   actionlint:
     # Validates the workflow files themselves (syntax, shell, deprecated patterns).
