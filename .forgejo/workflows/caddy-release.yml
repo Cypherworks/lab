@@ -1,0 +1,70 @@
+# Builds Caddy with scripts/build-caddy.sh on a caddy-v* tag and attaches the
+# binary and its sha256 to a release of that tag on the GitHub mirror, for
+# cloud-init to fetch and check. The release stays on GitHub because Forgejo
+# is served through Caddy: a rebuilt Caddy can't fetch itself through Caddy.
+# The tag must be the script's --release-tag, so a release's name says
+# exactly which Caddy and plugin versions are inside. GH_RELEASE_TOKEN is a
+# fine-grained token for Cypherworks/lab with Contents read and write only.
+name: Caddy release
+
+on:
+  push:
+    tags: ["caddy-v*"]
+
+permissions:
+  contents: read
+
+env:
+  GH_REPO: Cypherworks/lab
+
+jobs:
+  release:
+    name: Build and publish Caddy
+    # build-caddy.sh builds in a container, so it needs the VMs' Docker.
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Check the tag matches the pins
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          want="$(scripts/build-caddy.sh --release-tag)"
+          if [ "$TAG" != "$want" ]; then
+            echo "::error::tag $TAG doesn't match the pins: $want"
+            exit 1
+          fi
+      - name: Build
+        run: scripts/build-caddy.sh --out dist
+      - name: Wait for the push mirror to bring the tag to GitHub
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          for _ in $(seq 60); do
+            if git ls-remote --exit-code --tags "https://github.com/$GH_REPO.git" "refs/tags/$TAG" >/dev/null; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::tag $TAG didn't reach github.com/$GH_REPO in 10 minutes"
+          exit 1
+      - name: Publish the release on GitHub
+        env:
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The token reaches curl on a file descriptor, not its arguments.
+          github_api() {
+            curl --fail-with-body -sS \
+              -H @<(printf 'Authorization: Bearer %s\n' "$GH_RELEASE_TOKEN") \
+              -H 'Accept: application/vnd.github+json' "$@"
+          }
+          body=$(python3 -c 'import json, os, sys; print(json.dumps({"tag_name": os.environ["TAG"], "name": os.environ["TAG"], "body": "Built by scripts/build-caddy.sh at " + os.environ["GITHUB_SHA"] + "."}))')
+          id=$(github_api -X POST "https://api.github.com/repos/$GH_REPO/releases" -d "$body" \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+          for asset in caddy caddy.sha256; do
+            github_api -X POST -H 'Content-Type: application/octet-stream' \
+              --data-binary "@dist/$asset" \
+              "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=$asset" >/dev/null
+          done

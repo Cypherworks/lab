@@ -47,7 +47,7 @@ specific to lab.
 
 ## Validate before committing
 
-Run what CI runs (`.github/workflows/pr.yml`, GitHub-hosted runners):
+Run what CI runs (`.forgejo/workflows/pr.yml`, on Forgejo's ci-runners):
 
 ```bash
 pre-commit run --all-files
@@ -72,8 +72,11 @@ pair, and land lab first.
 
 ## PRs
 
-Public repo CI stays on GitHub-hosted runners: never add `self-hosted`
-jobs here (a fork PR could run code on the lab). Issues are tracked in
+PRs and CI are on Forgejo, where lab is private and only Authentik
+users can open a pull request, so jobs run on the lab's own runners:
+`runs-on: lab`, or `docker` for a job that needs a Docker daemon. The
+public GitHub copy is a push mirror with Actions off: never turn Actions
+back on there, as a fork PR could then run code. Issues are tracked in
 `Cypherworks/lab-deploy`; a lab PR closes them with
 `Closes Cypherworks/lab-deploy#N`. Labels mirror lab-deploy's, except
 `area:network` doesn't exist here (use `area:devsecops`). Commit and hand
