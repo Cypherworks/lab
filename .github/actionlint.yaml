@@ -1,0 +1,5 @@
+# Forgejo's runners: lab for the ci-runners, docker for the Docker runner VMs.
+self-hosted-runner:
+  labels:
+    - lab
+    - docker
