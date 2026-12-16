@@ -1,0 +1,4 @@
+---
+# Docker Engine from Docker's repo (shared, so it lives in one place).
+dependencies:
+  - role: docker

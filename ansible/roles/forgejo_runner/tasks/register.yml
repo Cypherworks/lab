@@ -1,0 +1,64 @@
+---
+# Registers once, when the host has no .runner file. The API token is used
+# here on the control node only; the host gets the runner's own token.
+- name: Look for the runner's registration
+  become: true
+  ansible.builtin.stat:
+    path: "{{ forgejo_runner_file }}"
+  register: _forgejo_runner_registered
+
+- name: Require what registering needs
+  ansible.builtin.assert:
+    that:
+      - forgejo_runner_instance_url | length > 0
+      - forgejo_runner_org | length > 0
+      - forgejo_runner_api_token | length > 0
+    fail_msg: >-
+      forgejo_runner_api_token is not set, or forgejo_runner_instance_url or
+      forgejo_runner_org is empty: the runner has no registration to start from.
+  when: not _forgejo_runner_registered.stat.exists
+
+- name: Register the runner with Forgejo
+  when: not _forgejo_runner_registered.stat.exists
+  block:
+    - name: Ask Forgejo for the runner's registration at {{ forgejo_runner_instance_url }}
+      ansible.builtin.uri:
+        url: "{{ forgejo_runner_instance_url }}/api/v1/orgs/{{ forgejo_runner_org }}/actions/runners"
+        method: POST
+        headers:
+          Authorization: "token {{ forgejo_runner_api_token }}"
+        body_format: json
+        body:
+          name: "{{ forgejo_runner_name }}"
+          ephemeral: false
+        status_code: 201
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      delegate_to: localhost
+      become: false
+      no_log: true
+      register: _forgejo_runner_registration
+
+    - name: Write the runner's credential, readable by the runner alone
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ forgejo_runner_file }}"
+        content: >-
+          {{ {'id': _forgejo_runner_registration.json.id,
+              'uuid': _forgejo_runner_registration.json.uuid,
+              'name': forgejo_runner_name,
+              'token': _forgejo_runner_registration.json.token,
+              'address': forgejo_runner_instance_url,
+              'labels': forgejo_runner_labels} | to_nice_json }}
+        owner: "{{ forgejo_runner_user }}"
+        group: "{{ forgejo_runner_user }}"
+        mode: "0600"
+      no_log: true
+      notify: Restart the runner
+  rescue:
+    - name: Report the refused registration
+      ansible.builtin.fail:
+        msg: >-
+          Registering {{ forgejo_runner_name }} with {{ forgejo_runner_instance_url }}
+          failed: HTTP {{ _forgejo_runner_registration.status | default('none') }}.
+          Check the token has write:organization on {{ forgejo_runner_org }}.

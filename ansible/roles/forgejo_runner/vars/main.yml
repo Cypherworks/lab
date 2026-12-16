@@ -1,0 +1,14 @@
+---
+forgejo_runner_bin: /usr/local/bin/forgejo-runner
+forgejo_runner_user: forgejo-runner
+forgejo_runner_home: /var/lib/forgejo-runner
+forgejo_runner_config: /etc/forgejo-runner/config.yml
+forgejo_runner_file: "{{ forgejo_runner_home }}/.runner"
+forgejo_runner_unit: forgejo-runner.service
+forgejo_runner_node_name: "node-v{{ forgejo_runner_node_version }}-linux-x64"
+forgejo_runner_job_context: /opt/forgejo-runner/job-image
+forgejo_runner_job_repo: forgejo-runner-job
+# The Dockerfile holds every input (base digest, packages, node checksum).
+forgejo_runner_job_tag: "{{ (lookup('ansible.builtin.template', 'Dockerfile.j2') | hash('sha256'))[:16] }}"
+forgejo_runner_job_image: "{{ forgejo_runner_job_repo }}:{{ forgejo_runner_job_tag }}"
+forgejo_runner_labels: ["{{ forgejo_runner_label }}:docker://{{ forgejo_runner_job_image }}"]

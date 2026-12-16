@@ -1,0 +1,7 @@
+---
+- name: Restart the runner
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ forgejo_runner_unit }}"
+    state: restarted
+    daemon_reload: true

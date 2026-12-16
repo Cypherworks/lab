@@ -1,0 +1,102 @@
+---
+- name: Require well-formed pins
+  ansible.builtin.assert:
+    that:
+      - forgejo_runner_sha256 is match('^[0-9a-f]{64}$')
+      - forgejo_runner_node_sha256 is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      forgejo_runner_sha256 must be the binary's SHA-256 and
+      forgejo_runner_node_sha256 the node tarball's, each as 64 lowercase hex
+      digits, from their releases' checksum files.
+
+- name: Require the job image's base pinned by digest
+  ansible.builtin.assert:
+    that: forgejo_runner_job_base_image is match('^[^@\s]+@sha256:[0-9a-f]{64}$')
+    fail_msg: >-
+      forgejo_runner_job_base_image must be name@sha256:<64 hex digits>, so
+      every runner builds its job image on the same base.
+
+- name: Install BuildKit for the job image build
+  become: true
+  ansible.builtin.apt:
+    name: docker-buildx-plugin
+    state: present
+
+- name: Create the runner user, which drives Docker
+  become: true
+  ansible.builtin.user:
+    name: "{{ forgejo_runner_user }}"
+    system: true
+    groups: [docker]
+    append: true
+    home: "{{ forgejo_runner_home }}"
+    create_home: true
+    shell: /usr/sbin/nologin
+    comment: Forgejo Actions runner
+
+- name: Keep the runner's home, which holds its credential, to the runner
+  become: true
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_home }}"
+    state: directory
+    owner: "{{ forgejo_runner_user }}"
+    group: "{{ forgejo_runner_user }}"
+    mode: "0700"
+
+- name: Install the checksum-verified forgejo-runner v{{ forgejo_runner_version }}
+  become: true
+  ansible.builtin.get_url:
+    url: "{{ forgejo_runner_url }}"
+    dest: "{{ forgejo_runner_bin }}"
+    checksum: "sha256:{{ forgejo_runner_sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart the runner
+
+- name: Build the job image
+  ansible.builtin.include_tasks: job_image.yml
+
+- name: Register the runner
+  ansible.builtin.include_tasks: register.yml
+
+- name: Create the runner's config directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_config | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the runner's config
+  become: true
+  ansible.builtin.template:
+    src: config.yml.j2
+    dest: "{{ forgejo_runner_config }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the runner
+
+- name: Install the runner unit
+  become: true
+  ansible.builtin.template:
+    src: forgejo-runner.service.j2
+    dest: /etc/systemd/system/{{ forgejo_runner_unit }}
+    owner: root
+    group: root
+    mode: "0644"
+  register: _forgejo_runner_unit_file
+  notify: Restart the runner
+
+- name: Run the runner
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ forgejo_runner_unit }}"
+    enabled: true
+    state: started
+    daemon_reload: "{{ _forgejo_runner_unit_file is changed }}"
+
+- name: Write the runner's state and job count for node_exporter
+  ansible.builtin.include_tasks: metrics.yml

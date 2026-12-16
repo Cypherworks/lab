@@ -1,0 +1,55 @@
+---
+# The image is built here, never pulled: the runner finds it locally.
+- name: Create the job image's build context
+  become: true
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_job_context }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download the job image's checksum-verified node v{{ forgejo_runner_node_version }}
+  become: true
+  ansible.builtin.get_url:
+    url: "{{ forgejo_runner_node_release_base }}/v{{ forgejo_runner_node_version }}/{{ forgejo_runner_node_name }}.tar.xz"
+    dest: "{{ forgejo_runner_job_context }}/{{ forgejo_runner_node_name }}.tar.xz"
+    checksum: "sha256:{{ forgejo_runner_node_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Write the job image's Dockerfile
+  become: true
+  ansible.builtin.template:
+    src: Dockerfile.j2
+    dest: "{{ forgejo_runner_job_context }}/Dockerfile"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Look for job image {{ forgejo_runner_job_image }}
+  become: true
+  ansible.builtin.command: docker image inspect --format ok {{ forgejo_runner_job_image }}
+  register: _forgejo_runner_job_image_found
+  changed_when: false
+  failed_when: false
+
+- name: Build job image {{ forgejo_runner_job_image }}
+  become: true
+  ansible.builtin.command: >-
+    docker build --pull --tag {{ forgejo_runner_job_image }} {{ forgejo_runner_job_context }}
+  when: _forgejo_runner_job_image_found.rc != 0
+  changed_when: true
+
+- name: List the job image's tags
+  become: true
+  ansible.builtin.command: docker image ls {{ forgejo_runner_job_repo }} --format {% raw %}'{{.Tag}}'{% endraw %}
+  register: _forgejo_runner_job_tags
+  changed_when: false
+
+- name: Remove the job image's other tags
+  become: true
+  ansible.builtin.command: docker image rm {{ forgejo_runner_job_repo }}:{{ item }}
+  loop: "{{ _forgejo_runner_job_tags.stdout_lines | reject('equalto', forgejo_runner_job_tag) | list }}"
+  changed_when: true

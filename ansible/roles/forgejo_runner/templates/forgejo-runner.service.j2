@@ -1,0 +1,18 @@
+# Managed by Ansible (forgejo_runner role). Takes jobs until stopped, and
+# runs each in a container on the host's Docker.
+[Unit]
+Description=Forgejo Actions runner
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User={{ forgejo_runner_user }}
+WorkingDirectory={{ forgejo_runner_home }}
+ExecStart={{ forgejo_runner_bin }} daemon --config {{ forgejo_runner_config }}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,39 @@
+{# Managed by Ansible (forgejo_runner role). One write; the timer runs it. #}
+[Unit]
+Description=Write the runner's state and job count for node_exporter
+# The timer sets the pace; systemd's default of 5 starts in 10s would fail
+# a by-hand run between timer runs.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+StateDirectory=forgejo-runner-metric
+StateDirectoryMode=0700
+RuntimeDirectory=forgejo-runner-metric
+Environment=DOCKER_CONFIG=%t/forgejo-runner-metric
+ExecStart=/usr/local/sbin/forgejo-runner-metric {{ forgejo_runner_unit }} {{ forgejo_runner_name }} {{ forgejo_runner_textfile_dir }} %S/forgejo-runner-metric/seen
+SyslogLevel=warning
+LogLevelMax=notice
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths={{ forgejo_runner_textfile_dir }}
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX
