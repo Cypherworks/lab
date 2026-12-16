@@ -11,11 +11,10 @@
   ansible.builtin.assert:
     that:
       - forgejo_runner_instance_url | length > 0
-      - forgejo_runner_org | length > 0
       - forgejo_runner_api_token | length > 0
     fail_msg: >-
-      forgejo_runner_api_token is not set, or forgejo_runner_instance_url or
-      forgejo_runner_org is empty: the runner has no registration to start from.
+      forgejo_runner_api_token is not set, or forgejo_runner_instance_url is
+      empty: the runner has no registration to start from.
   when: not _forgejo_runner_registered.stat.exists
 
 - name: Register the runner with Forgejo
@@ -23,7 +22,7 @@
   block:
     - name: Ask Forgejo for the runner's registration at {{ forgejo_runner_instance_url }}
       ansible.builtin.uri:
-        url: "{{ forgejo_runner_instance_url }}/api/v1/orgs/{{ forgejo_runner_org }}/actions/runners"
+        url: "{{ forgejo_runner_instance_url }}/api/v1/{{ ('orgs/' ~ forgejo_runner_org) if forgejo_runner_org else 'admin' }}/actions/runners"
         method: POST
         headers:
           Authorization: "token {{ forgejo_runner_api_token }}"
@@ -61,4 +60,5 @@
         msg: >-
           Registering {{ forgejo_runner_name }} with {{ forgejo_runner_instance_url }}
           failed: HTTP {{ _forgejo_runner_registration.status | default('none') }}.
-          Check the token has write:organization on {{ forgejo_runner_org }}.
+          {{ ('Check the token has write:organization on ' ~ forgejo_runner_org)
+             if forgejo_runner_org else 'Check the token belongs to a site admin and has write:admin' }}.

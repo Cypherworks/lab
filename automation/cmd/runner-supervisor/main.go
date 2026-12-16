@@ -41,7 +41,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("runner-supervisor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	vm := fs.String("vm", "", "the Incus VM to supervise (required)")
-	org := fs.String("org", "", "the Forgejo org the runner joins (required)")
+	org := fs.String("org", "", "the Forgejo org the runner joins; empty makes it the instance's, which takes a site admin's token")
 	remote := fs.String("remote", "", "the incus remote holding the VM (required)")
 	project := fs.String("project", "", "the Incus project holding the VM (required)")
 	labels := fs.String("labels", "docker:host", "comma-separated runner labels")
@@ -53,7 +53,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return 2
 	}
 	required := []struct{ name, value string }{
-		{"vm", *vm}, {"org", *org}, {"remote", *remote}, {"project", *project},
+		{"vm", *vm}, {"remote", *remote}, {"project", *project},
 		{"token-file", *tokenFile}, {"forgejo-url", *forgejoURL},
 	}
 	for _, f := range required {

@@ -11,8 +11,9 @@
 # textfile directory itself, and each has read the token and is retrying
 # the org's runner list on Forgejo, which here is a closed local port. A
 # second run changes nothing, nor does one after node_exporter's package
-# ships the same directory, and a missing token, VM list, server certificate,
-# org or Forgejo URL fails the run. Needs
+# ships the same directory, and a missing token, VM list, server certificate
+# or Forgejo URL fails the run. Without an org the units run instance-wide
+# runners, so no -org reaches the supervisor. Needs
 # Docker, Go on the control node, community.crypto, and internet for the
 # image, apt and Zabbly. From ansible/:
 #
@@ -235,6 +236,12 @@
       changed_when: false
       failed_when: false
 
+    - name: Read the unit an instance-wide converge wrote
+      ansible.builtin.command: >-
+        {{ _in_target }} cat /etc/systemd/system/runner-supervisor@.service
+      register: _instance_unit
+      changed_when: false
+
     - name: Converge without a Forgejo URL
       ansible.builtin.command: >-
         {{ _converge }} -e '{"runner_supervisor_forgejo_url": ""}'
@@ -257,8 +264,9 @@
           - _no_vms.stdout is search('runner_supervisor_vms is empty')
           - _no_cert.rc != 0
           - _no_cert.stdout is search('runner_supervisor_server_cert is not set')
-          - _no_org.rc != 0
-          - _no_org.stdout is search('Not set: runner_supervisor_org\\.')
+          - _no_org.rc == 0
+          - _instance_unit.stdout is search('ExecStart=/usr/local/bin/runner-supervisor -vm %i -remote ')
+          - _instance_unit.stdout is not search(' -org ')
           - _no_url.rc != 0
           - _no_url.stdout is search('Not set: runner_supervisor_forgejo_url\\.')
         fail_msg: >-

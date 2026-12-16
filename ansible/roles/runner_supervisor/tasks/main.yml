@@ -16,11 +16,10 @@
       runner_supervisor_server_cert is not set: give the cluster's PEM
       certificate, so the remote is pinned rather than trusted on first use.
 
-- name: Require the org, Forgejo URL, Incus endpoint and certificate destination
+- name: Require the Forgejo URL, Incus endpoint and certificate destination
   vars:
     _missing: >-
-      {{ {'runner_supervisor_org': runner_supervisor_org,
-          'runner_supervisor_forgejo_url': runner_supervisor_forgejo_url,
+      {{ {'runner_supervisor_forgejo_url': runner_supervisor_forgejo_url,
           'runner_supervisor_remote_address': runner_supervisor_remote_address,
           'runner_supervisor_project': runner_supervisor_project,
           'runner_supervisor_cert_dest': runner_supervisor_cert_dest}

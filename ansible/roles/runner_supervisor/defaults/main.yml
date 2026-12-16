@@ -7,6 +7,7 @@
 
 # The Incus VMs to supervise, one runner-supervisor@<vm> each.
 runner_supervisor_vms: []
+# The org the runners join; empty makes them the instance's, for every org.
 runner_supervisor_org: ""
 # forgejo-runner labels (name:backend); runs-on picks them by name.
 runner_supervisor_labels: ["docker:host"]
@@ -17,7 +18,8 @@ runner_supervisor_remote_address: ""
 runner_supervisor_server_cert: ""
 runner_supervisor_project: ""
 
-# Forgejo root URL; token (org owner, write:organization) from SOPS.
+# Forgejo root URL; token from SOPS: an org owner's with write:organization,
+# or for instance runners a site admin's with write:admin.
 runner_supervisor_forgejo_url: ""
 runner_supervisor_token: ""
 
