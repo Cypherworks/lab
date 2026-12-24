@@ -150,6 +150,9 @@ groups:
         labels:
           severity: warning
           instance: "{{ source.name }}"
+{% if source.triage is defined %}
+          triage: {{ source.triage }}
+{% endif %}
         annotations:
           summary: "No metrics pushed from {{ source.name }}"
           description: "Its last push is over {{ monitoring_pushed_metrics_stale_seconds }} seconds old, or there has been none."

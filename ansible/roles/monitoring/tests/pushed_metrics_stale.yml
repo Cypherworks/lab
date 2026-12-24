@@ -1,6 +1,7 @@
 ---
 # Runs the role's rendered alert rules through promtool against made-up push
-# timestamps, and checks the rule is left out when no pushed source is listed.
+# timestamps, and checks the rule is left out when no pushed source is listed
+# and that a source's triage class reaches its alert alone.
 # Needs Docker, and internet to pull the image once. From ansible/:
 #
 #   ansible-playbook -i localhost, \
@@ -20,6 +21,14 @@
         exp_annotations:
           summary: "No metrics pushed from Headscale"
           description: "Its last push is over 300 seconds old, or there has been none."
+    _fired_wall:
+      - exp_labels:
+          severity: warning
+          instance: Modem
+          triage: wall
+        exp_annotations:
+          summary: "No metrics pushed from Modem"
+          description: "Its last push is over 300 seconds old, or there has been none."
     _spec: |
       rule_files:
         - alert-rules.yml
@@ -30,6 +39,8 @@
           input_series:
             - series: 'headscale_metrics_collected_timestamp_seconds{job="headscale"}'
               values: '0+60x20'
+            - series: 'modem_metrics_collected_timestamp_seconds{job="modem"}'
+              values: '0+60x20'
           alert_rule_test:
             - eval_time: 15m
               alertname: PushedMetricsStale
@@ -38,6 +49,8 @@
           input_series:
             - series: 'headscale_metrics_collected_timestamp_seconds{job="headscale"}'
               values: '0+60x2'
+            - series: 'modem_metrics_collected_timestamp_seconds{job="modem"}'
+              values: '0+60x20'
           alert_rule_test:
             - eval_time: 10m
               alertname: PushedMetricsStale
@@ -54,7 +67,7 @@
               alertname: PushedMetricsStale
             - eval_time: 6m
               alertname: PushedMetricsStale
-              exp_alerts: {{ _fired | to_json }}
+              exp_alerts: {{ (_fired + _fired_wall) | to_json }}
   tasks:
     - name: Read the role's defaults
       ansible.builtin.include_vars:
@@ -77,10 +90,11 @@
         src: "{{ _dir }}/alert-rules.yml"
       register: _unlisted
 
-    - name: List Headscale as a pushed source
+    - name: List two pushed sources, one with a triage class
       ansible.builtin.set_fact:
         monitoring_pushed_metrics:
           - { name: Headscale, metric: headscale_metrics_collected_timestamp_seconds }
+          - { name: Modem, metric: modem_metrics_collected_timestamp_seconds, triage: wall }
 
     - name: Render the role's rules
       ansible.builtin.template:

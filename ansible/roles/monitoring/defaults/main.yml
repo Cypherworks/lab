@@ -122,7 +122,8 @@ monitoring_incus_instances: []
 monitoring_incus_metrics_cert: ""
 monitoring_incus_metrics_key: ""
 
-# Pushing sources, {name, metric: its push timestamp}, for PushedMetricsStale.
+# Pushing sources, {name, metric: its push timestamp, triage: the alert's class
+# (optional)}, for PushedMetricsStale.
 monitoring_pushed_metrics: []
 monitoring_pushed_metrics_stale_seconds: 300
 
