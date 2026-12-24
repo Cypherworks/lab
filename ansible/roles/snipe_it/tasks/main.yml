@@ -37,7 +37,7 @@
   loop_control:
     label: "{{ item.name }}"
   no_log: true
-  notify: Restart snipe-it
+  register: _snipe_it_secrets
 
 - name: Render the snipe-it environment
   become: true
@@ -66,16 +66,16 @@
     group: root
     mode: "0755"
 
-# A changed environment or compose recreates the containers here.
+# A changed environment, compose or secret recreates the containers here, in
+# one step: a second restart during the first start's migrations would leave
+# a half-built schema.
 - name: Start snipe-it
   become: true
   community.docker.docker_compose_v2:
     project_src: "{{ snipe_it_compose_dir }}"
     state: present
     pull: missing
-
-- name: Apply a pending restart
-  ansible.builtin.meta: flush_handlers
+    recreate: "{{ 'always' if _snipe_it_secrets.changed else 'auto' }}"
 
 - name: Wait for snipe-it's health check
   ansible.builtin.uri:

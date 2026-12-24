@@ -1,12 +1,15 @@
 ---
 # Boots systemd in a privileged Debian 13 container with its own dockerd and
 # converges the role, with its docker dependency, password sign-in allowed.
-# Checks /health passes, the secrets sit only in root-only files, and every
-# page sends a fresh install to /setup. Completes the setup wizard as a
-# person would, then signs in with the password. Converges again with
-# REQUIRE_SAML on and checks the same correct password then fails to sign in
-# (its form token comes from the password reset page, as /login goes to
-# SAML). Then: a further run changes nothing, the backup script leaves a zip
+# Checks the app started once and finished its migrations (a restart during
+# them leaves a half-built schema), /health passes, the secrets sit only in
+# root-only files, and every page sends a fresh install to /setup. Completes
+# the setup wizard as a person would, then signs in with the password.
+# Converges again with REQUIRE_SAML on and checks the same correct password
+# then fails to sign in (its form token comes from the password reset page,
+# as /login goes to SAML). A converge that only rotates the app key starts
+# the app once more, with the new key and nothing left to migrate. Then: a
+# further run changes nothing, the backup script leaves a zip
 # whose database dump holds the admin and no copy in the volume, and a
 # missing app key fails the run. Needs Docker, community.docker, and internet
 # for the images and Docker's apt repo. From ansible/:
@@ -28,6 +31,7 @@
       snipe_it_db_password: "{{ _secrets.db }}"
       snipe_it_db_root_password: "{{ _secrets.db_root }}"
     _saml_vars: "{{ _run_vars | combine({'snipe_it_require_saml': true}) }}"
+    _rotated_vars: "{{ _saml_vars | combine({'snipe_it_app_key': _secrets.app_key_rotated}) }}"
     _boot: >-
       rm -f /usr/sbin/policy-rc.d
       && apt-get update -qq
@@ -79,12 +83,27 @@
           show('signin', get(follow, '/login', {'_token': token(page), 'username': user, 'password': password}))
           show('profile', get(stay, '/account/profile'))
     _probe: "{{ _in_target }} python3 -c {{ _client | quote }}"
+    # App container starts, migrations run and pending, and its drawn key.
+    _lifecycle: |
+      set -eo pipefail
+      starts=$({{ _in_target }} sh -c 'docker events --since 0 --until "$(date +%s)" --filter type=container --filter event=start')
+      status=$({{ _in_target }} sh -c 'cd /opt/snipe-it && docker compose exec -T -u docker app php artisan migrate:status')
+      key=$({{ _in_target }} sh -c 'cd /opt/snipe-it && docker compose exec -T app cat /run/secrets/app_key')
+      echo "starts: $(grep -c 'name=snipe-it-app-1[,)]' <<<"$starts" || true)"
+      echo "ran: $(grep -cw Ran <<<"$status" || true)"
+      echo "pending: $(grep -cw Pending <<<"$status" || true)"
+      case "$key" in
+        {{ _secrets.app_key | quote }}) echo "key: first" ;;
+        {{ _secrets.app_key_rotated | quote }}) echo "key: rotated" ;;
+        *) echo "key: other" ;;
+      esac
   tasks:
     # Fixed once: a lookup in a var would draw new values at every use.
     - name: Draw throwaway secrets for this run
       ansible.builtin.set_fact:
         _secrets:
           app_key: "base64:{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) | b64encode }}"
+          app_key_rotated: "base64:{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) | b64encode }}"
           db: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
           db_root: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
           admin: "{{ lookup('ansible.builtin.password', '/dev/null', length=24, chars=['ascii_letters', 'digits']) }}"
@@ -131,6 +150,24 @@
       environment: "{{ _converge_env }}"
       register: _run_first
       changed_when: true
+
+    - name: Read the app's starts, migrations and key after the first converge
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: "{{ _lifecycle }}"
+      register: _life_first
+      changed_when: false
+
+    - name: Assert the first converge started the app once and finished its migrations
+      ansible.builtin.assert:
+        that:
+          - "_life_first.stdout is search('(?m)^starts: 1$')"
+          - "_life_first.stdout is search('(?m)^ran: [1-9]')"
+          - "_life_first.stdout is search('(?m)^pending: 0$')"
+          - "_life_first.stdout is search('(?m)^key: first$')"
+        fail_msg: >-
+          lifecycle={{ _life_first.stdout }}
+          converge={{ _run_first.stdout[-800:] }}
 
     - name: Complete the setup wizard
       ansible.builtin.command: "{{ _probe }} setup {{ _admin }} {{ _secrets.admin }}"
@@ -201,9 +238,23 @@
       register: _refused
       changed_when: false
 
+    - name: Converge with only the app key rotated
+      ansible.builtin.command: >-
+        {{ _converge_cmd }} -e '{{ _rotated_vars | to_json }}'
+      environment: "{{ _converge_env }}"
+      register: _run_rotated
+      changed_when: true
+
+    - name: Read the app's starts, migrations and key after the rotation
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: "{{ _lifecycle }}"
+      register: _life_rotated
+      changed_when: false
+
     - name: Converge again with nothing changed
       ansible.builtin.command: >-
-        {{ _converge_cmd }} -e '{{ _saml_vars | to_json }}'
+        {{ _converge_cmd }} -e '{{ _rotated_vars | to_json }}'
       environment: "{{ _converge_env }}"
       register: _run_again
       changed_when: false
@@ -232,13 +283,13 @@
 
     - name: Converge with no app key
       ansible.builtin.command: >-
-        {{ _converge_cmd }} -e '{{ _saml_vars | combine({"snipe_it_app_key": ""}) | to_json }}'
+        {{ _converge_cmd }} -e '{{ _rotated_vars | combine({"snipe_it_app_key": ""}) | to_json }}'
       environment: "{{ _converge_env }}"
       register: _run_no_key
       changed_when: false
       failed_when: false
 
-    - name: Assert REQUIRE_SAML refuses the password, reruns are clean, the backup works and a missing key fails
+    - name: Assert REQUIRE_SAML refuses the password, a rotated key restarts the app once, reruns are clean, the backup works and a missing key fails
       vars:
         _refused_by_name: "{{ _refused.stdout_lines | map('from_json') | items2dict(key_name='name', value_name='code') }}"
         _profile: "{{ _refused.stdout_lines | map('from_json') | selectattr('name', 'eq', 'profile') | first }}"
@@ -247,6 +298,9 @@
           - _refused_by_name.signin == 200
           - _profile.code == 302
           - _profile.location is search('/login$')
+          - "_life_rotated.stdout is search('(?m)^starts: 3$')"
+          - "_life_rotated.stdout is search('(?m)^pending: 0$')"
+          - "_life_rotated.stdout is search('(?m)^key: rotated$')"
           - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
           - "_backup.stdout_lines == ['sql: 1', 'admin: True', 'left: 0']"
           - _run_no_key.rc != 0
@@ -254,6 +308,7 @@
         fail_msg: >-
           refused={{ _refused.stdout_lines }}
           saml={{ _run_saml.stdout[-600:] }}
+          rotated={{ _life_rotated.stdout }} {{ _run_rotated.stdout[-600:] }}
           again={{ _run_again.stdout[-400:] }}
           backup={{ _backup.stdout }} {{ _backed_up.stderr[-400:] }}
           no_key={{ _run_no_key.stdout[-600:] }}
