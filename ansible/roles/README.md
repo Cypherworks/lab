@@ -54,6 +54,7 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `github_jit_runner` | Native GitHub Actions runner that runs one job from a JIT config handed in at runtime, for hosts reset after every job. |
 | `forgejo_ephemeral_runner` | Forgejo Actions runner that takes one job per boot on the host from a runner file handed in at runtime, for hosts reset after every job. |
 | `forgejo_runner` | Long-lived Forgejo Actions runner that runs each job in a fresh, socketless container from a job image built on the host. |
+| `incus_client` | incus CLI config directory for one TLS remote: host-generated key, fetched client certificate, pinned server certificate. |
 | `runner_supervisor` | Per-VM service that resets an Incus VM to its golden snapshot after every job and registers it as an ephemeral Forgejo runner. |
 | `infra_runner` | x86_64 Linux control host an operator runs the estate's Terraform and Ansible from. |
 | `s3_backup` | Scheduled backup to S3 via a systemd oneshot and timer. |

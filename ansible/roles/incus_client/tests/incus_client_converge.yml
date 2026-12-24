@@ -1,0 +1,17 @@
+---
+# The converge that incus_client.yml runs against its test host. Not run by
+# hand: it needs the container that playbook starts, and the server
+# certificate and fetch path that playbook passes in with -e @vars.
+- name: Converge an Incus client configuration
+  hosts: all
+  vars:
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3
+    incus_client_dir: /etc/incus-client-test
+    incus_client_cert_name: test-client
+    incus_client_remote_address: 192.0.2.10
+    incus_client_remote_project: default
+  tasks:
+    - name: Apply the incus_client role
+      ansible.builtin.include_role:
+        name: incus_client

@@ -5,6 +5,10 @@ forgejo_runner_home: /var/lib/forgejo-runner
 forgejo_runner_config: /etc/forgejo-runner/config.yml
 forgejo_runner_file: "{{ forgejo_runner_home }}/.runner"
 forgejo_runner_unit: forgejo-runner.service
+# Where the registration goes: a repository's, an org's, or the instance's.
+forgejo_runner_scope: >-
+  {{ ('repos/' ~ forgejo_runner_repo) if forgejo_runner_repo
+     else ('orgs/' ~ forgejo_runner_org) if forgejo_runner_org else 'admin' }}
 forgejo_runner_node_name: "node-v{{ forgejo_runner_node_version }}-linux-x64"
 forgejo_runner_job_context: /opt/forgejo-runner/job-image
 forgejo_runner_job_repo: forgejo-runner-job

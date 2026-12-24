@@ -19,6 +19,28 @@
     group: root
     mode: "0644"
 
+- name: Create the job image's download directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_job_context }}/downloads"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download the job image's checksum-verified files
+  become: true
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "{{ forgejo_runner_job_context }}/downloads/{{ item.name }}"
+    checksum: "sha256:{{ item.sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ forgejo_runner_job_downloads }}"
+  loop_control:
+    label: "{{ item.name }}"
+
 - name: Write the job image's Dockerfile
   become: true
   ansible.builtin.template:

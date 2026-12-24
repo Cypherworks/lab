@@ -22,7 +22,7 @@
   block:
     - name: Ask Forgejo for the runner's registration at {{ forgejo_runner_instance_url }}
       ansible.builtin.uri:
-        url: "{{ forgejo_runner_instance_url }}/api/v1/{{ ('orgs/' ~ forgejo_runner_org) if forgejo_runner_org else 'admin' }}/actions/runners"
+        url: "{{ forgejo_runner_instance_url }}/api/v1/{{ forgejo_runner_scope }}/actions/runners"
         method: POST
         headers:
           Authorization: "token {{ forgejo_runner_api_token }}"
@@ -60,5 +60,6 @@
         msg: >-
           Registering {{ forgejo_runner_name }} with {{ forgejo_runner_instance_url }}
           failed: HTTP {{ _forgejo_runner_registration.status | default('none') }}.
-          {{ ('Check the token has write:organization on ' ~ forgejo_runner_org)
-             if forgejo_runner_org else 'Check the token belongs to a site admin and has write:admin' }}.
+          {{ ('Check the token has write:organization on ' ~ forgejo_runner_org) if forgejo_runner_org
+             else ('Check the token has write:repository and belongs to an admin of ' ~ forgejo_runner_repo) if forgejo_runner_repo
+             else 'Check the token belongs to a site admin and has write:admin' }}.

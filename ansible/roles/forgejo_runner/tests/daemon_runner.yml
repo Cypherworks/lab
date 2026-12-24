@@ -18,11 +18,17 @@
 # for node_exporter follow them, counting each job once however often it is
 # seen, and the state reads offline once the daemon stops. A run with an
 # extra job package builds a new image, moves the label to it and removes the
-# old one. With the .runner file gone, a refused token fails the run with
-# Forgejo's status and writes nothing, a missing token fails before any
-# request, and with no org the runner registers as the instance's. A malformed checksum and a base image without a digest fail the
-# run. Needs Docker and internet for the images, Docker's apt repo, the
-# runner and node. From ansible/:
+# old one. A run with a credential volume, container options mounting it, a
+# pinned download and a build step lists the volume and the options in the
+# config and installs the verified download in a new
+# image; a malformed download checksum fails the run. With the .runner file
+# gone, a refused token fails the run with Forgejo's status and writes
+# nothing, a missing token fails before any request, with no org the runner
+# registers as the instance's, with a repository as that repository's, and
+# an org and a repository together fail before any request. A malformed
+# checksum and a base image without a digest fail the run. Needs Docker and
+# internet for the images, Docker's apt repo, the runner and node. From
+# ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
 #     roles/forgejo_runner/tests/daemon_runner.yml
@@ -40,6 +46,9 @@
     _textfile: /var/lib/prometheus/node-exporter
     _port: 18080
     _token: test-api-token
+    # Any checksum-pinned file stands in for a deploy's tool: the runner's own.
+    _tool_url: https://code.forgejo.org/forgejo/runner/releases/download/v13.3.0/forgejo-runner-13.3.0-linux-amd64
+    _tool_sha256: 29c95bf65db9444abdd08851c46c26fd81fc6849033d2b055cadcedb1014c5de
     _api_log: "{{ lookup('ansible.builtin.env', 'TMPDIR') | default('/tmp', true) }}/forgejo-runner-test-api.log"
     # Drop the image's policy-rc.d: a host has none, and apt starts dockerd.
     _boot: >-
@@ -133,7 +142,7 @@
         echo "file: $($t stat -c '%U %a' {{ _file }}) $($t stat -c '%U %a' {{ _file | dirname }})"
         echo "registration: $($t python3 -c 'import json; d = json.load(open("{{ _file }}")); print(d["id"], d["uuid"], d["token"], d["name"], d["address"], *d["labels"])')"
         echo "config: $($t stat -c '%U %a' {{ _config }})"
-        $t grep -E '^ +(file|capacity|enabled|network|privileged|docker_host|force_pull|valid_volumes):|^ +- ' {{ _config }} | sed 's/^ */config: /'
+        $t grep -E '^ +(file|capacity|enabled|network|privileged|docker_host|force_pull|valid_volumes|options):|^ +- ' {{ _config }} | sed 's/^ */config: /'
         echo "enabled: $($t systemctl is-enabled forgejo-runner.service || true)"
         echo "idle: $($t stat -c '%U %a' /usr/local/sbin/forgejo-runner-idle)"
         echo "metric: $($t systemctl is-enabled forgejo-runner-metric.timer || true)"
@@ -173,6 +182,7 @@
           - "_installed.stdout is search('(?m)^config: docker_host: \"-\"$')"
           - "_installed.stdout is search('(?m)^config: force_pull: false$')"
           - "_installed.stdout is search('(?m)^config: valid_volumes: \\[\\]$')"
+          - "_installed.stdout is search('(?m)^config: options: \"\"$')"
           - "_installed.stdout is search('(?m)^enabled: enabled$')"
           - "_installed.stdout is search('(?m)^idle: root 755$')"
           - "_installed.stdout is search('(?m)^metric: enabled$')"
@@ -327,6 +337,60 @@
           - _jq.stdout == '/usr/bin/jq'
         fail_msg: "first={{ _tag_first.stdout }} now={{ _tag_jq.stdout_lines }} jq={{ _jq.stdout }} {{ _run_jq.stdout[-600:] }}"
 
+    - name: Converge with a credential volume, a pinned download and a build step
+      vars:
+        _extras:
+          forgejo_runner_valid_volumes: [/etc/deploy-creds]
+          forgejo_runner_container_options: --volume=/etc/deploy-creds:/creds:ro
+          forgejo_runner_job_downloads:
+            - { name: tool, url: "{{ _tool_url }}", sha256: "{{ _tool_sha256 }}" }
+          forgejo_runner_job_build_steps:
+            - install -m 0755 /opt/job-downloads/tool /usr/local/bin/tool
+      ansible.builtin.command: "{{ _converge }} -e '{{ _extras | to_json }}'"
+      environment: "{{ _converge_env }}"
+      register: _run_extras
+      changed_when: true
+
+    - name: Read the volumes the config allows and the tool in the new job image
+      ansible.builtin.shell: |
+        set -e
+        {{ _in_target }} grep -A1 '^ *valid_volumes:' {{ _config }} | sed 's/^ */config: /'
+        {{ _in_target }} grep '^ *options:' {{ _config }} | sed 's/^ */config: /'
+        tag=$({{ _tags }})
+        echo "tag: $tag"
+        {{ _in_target }} docker run --rm --entrypoint sh forgejo-runner-job:$tag -c '
+          echo "tool: $(stat -c "%U %a" /usr/local/bin/tool) $(sha256sum /usr/local/bin/tool | cut -d" " -f1)"'
+      register: _extras_seen
+      changed_when: false
+
+    - name: Assert the config allows the volume and the image holds the verified download
+      ansible.builtin.assert:
+        that:
+          - "_extras_seen.stdout is search('(?m)^config: valid_volumes:$')"
+          - "_extras_seen.stdout is search('(?m)^config: - \"/etc/deploy-creds\"$')"
+          - "_extras_seen.stdout is search('(?m)^config: options: \"--volume=/etc/deploy-creds:/creds:ro\"$')"
+          - "_extras_seen.stdout is search('(?m)^tool: root 755 ' ~ _tool_sha256 ~ '$')"
+          - "_extras_seen.stdout is not search('(?m)^tag: ' ~ _tag_jq.stdout_lines[0] ~ '$')"
+        fail_msg: "{{ _extras_seen.stdout }} {{ _run_extras.stdout[-600:] }}"
+
+    - name: Converge with a download whose checksum is malformed
+      vars:
+        _bad:
+          forgejo_runner_job_downloads:
+            - { name: tool, url: "{{ _tool_url }}", sha256: not-a-checksum }
+      ansible.builtin.command: "{{ _converge }} -e '{{ _bad | to_json }}'"
+      environment: "{{ _converge_env }}"
+      register: _bad_download
+      changed_when: false
+      failed_when: false
+
+    - name: Assert a malformed download checksum fails the run
+      ansible.builtin.assert:
+        that:
+          - _bad_download.rc != 0
+          - _bad_download.stdout is search('forgejo_runner_job_downloads must')
+        fail_msg: "{{ _bad_download.stdout[-600:] }}"
+
     - name: Remove the runner file
       ansible.builtin.command: "{{ _in_target }} rm {{ _file }}"
       changed_when: true
@@ -399,6 +463,51 @@
           - "(_instance_sent.stdout | from_json).body == {'name': _target, 'ephemeral': false}"
           - _instance_file.rc == 0
         fail_msg: "instance={{ _instance.stdout[-600:] }} sent={{ _instance_sent.stdout }}"
+
+    - name: Remove the instance-wide runner file
+      ansible.builtin.command: "{{ _in_target }} rm {{ _file }}"
+      changed_when: true
+
+    - name: Converge with a repository, for a runner only its workflows can use
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_runner_org": "", "forgejo_runner_repo": "example/deploy"}'
+      environment: "{{ _converge_env }}"
+      register: _repo
+      changed_when: false
+      failed_when: false
+
+    - name: Read the registration the repository run sent
+      ansible.builtin.command: tail -n 1 {{ _api_log }}
+      register: _repo_sent
+      changed_when: false
+
+    - name: Remove the repository runner file
+      ansible.builtin.command: "{{ _in_target }} rm {{ _file }}"
+      changed_when: true
+
+    - name: Converge with both an org and a repository
+      ansible.builtin.command: >-
+        {{ _converge }} -e '{"forgejo_runner_repo": "example/deploy"}'
+      environment: "{{ _converge_env }}"
+      register: _both
+      changed_when: false
+      failed_when: false
+
+    - name: Count what the API stub was sent after both
+      ansible.builtin.command: cat {{ _api_log }}
+      register: _api_both
+      changed_when: false
+
+    - name: Assert a repository registers the runner as that repository's alone
+      ansible.builtin.assert:
+        that:
+          - _repo.rc == 0
+          - (_repo_sent.stdout | from_json).path == '/api/v1/repos/example/deploy/actions/runners'
+          - "(_repo_sent.stdout | from_json).body == {'name': _target, 'ephemeral': false}"
+          - _both.rc != 0
+          - _both.stdout is search('forgejo_runner_org and forgejo_runner_repo')
+          - _api_both.stdout_lines | length == 4
+        fail_msg: "repo={{ _repo.stdout[-600:] }} sent={{ _repo_sent.stdout }} both={{ _both.stdout[-600:] }}"
 
     - name: Converge with a malformed checksum
       ansible.builtin.command: >-

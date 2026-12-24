@@ -13,12 +13,15 @@ forgejo_runner_url: >-
   {{ forgejo_runner_release_base }}/v{{ forgejo_runner_version
   }}/forgejo-runner-{{ forgejo_runner_version }}-linux-amd64
 
-# The Forgejo instance (https://git.example.com) and the org the runner
-# serves; an empty org makes it the instance's, for every org.
+# The Forgejo instance (https://git.example.com) and what the runner serves:
+# an org's repositories, one repository (owner/name), or with neither the
+# whole instance. Set at most one of org and repo.
 forgejo_runner_instance_url: ""
 forgejo_runner_org: ""
-# API token, write:organization for an org or a site admin's write:admin for
-# the instance; used only on the control node (README).
+forgejo_runner_repo: ""
+# API token, write:organization for an org, write:repository from a
+# repository admin for a repo, or a site admin's write:admin for the
+# instance; used only on the control node (README).
 forgejo_runner_api_token: ""
 forgejo_runner_name: "{{ inventory_hostname }}"
 
@@ -36,6 +39,21 @@ forgejo_runner_job_packages:
   - python3
   - unzip
   - xz-utils
+
+# Files a deploy's jobs need in the image, each checksum-checked on download
+# and again in the build: {name, url, sha256}. They land in
+# /opt/job-downloads/<name>; build steps install them.
+forgejo_runner_job_downloads: []
+# Shell commands run in the image build, each its own RUN, after the
+# packages, node and downloads.
+forgejo_runner_job_build_steps: []
+
+# Host paths (globs) a job may bind-mount with container: volumes:. The
+# runner checks the source path only and doesn't enforce :ro (README).
+forgejo_runner_valid_volumes: []
+# docker run flags for every job container, e.g. a read-only mount of one of
+# those paths. Filtered by valid_volumes like a workflow's own mounts.
+forgejo_runner_container_options: ""
 
 # Node for JavaScript actions, which run inside the job container.
 forgejo_runner_node_version: "24.24.0"

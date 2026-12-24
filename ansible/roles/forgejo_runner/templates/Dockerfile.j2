@@ -15,3 +15,10 @@ RUN echo "{{ forgejo_runner_node_sha256 }}  /tmp/{{ forgejo_runner_node_name }}.
  && tar -xJf /tmp/{{ forgejo_runner_node_name }}.tar.xz -C /opt \
  && ln -s /opt/{{ forgejo_runner_node_name }}/bin/node /usr/local/bin/node \
  && rm /tmp/{{ forgejo_runner_node_name }}.tar.xz
+{% for download in forgejo_runner_job_downloads %}
+COPY downloads/{{ download.name }} /opt/job-downloads/
+RUN echo "{{ download.sha256 }}  /opt/job-downloads/{{ download.name }}" | sha256sum -c -
+{% endfor %}
+{% for step in forgejo_runner_job_build_steps %}
+RUN {{ step }}
+{% endfor %}

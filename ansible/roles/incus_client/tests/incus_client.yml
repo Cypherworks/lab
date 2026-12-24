@@ -1,0 +1,158 @@
+---
+# Converges the role on a plain Debian 13 container and checks the incus
+# CLI's config directory it leaves: the client key root-only and never
+# fetched, a self-signed client certificate for the given name, valid for
+# client auth only, fetched back to the control node byte for byte, the
+# server certificate pinned under the remote's name, and a config naming one
+# TLS remote at the given address and project. A second run changes nothing,
+# and a missing server certificate, address or fetch path fails the run.
+# Needs Docker, openssl, community.crypto, and internet for the image and
+# apt. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/incus_client/tests/incus_client.yml
+- name: Verify an Incus client configuration
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _image: debian:13
+    _target: incus-client-test
+    _dir: /etc/incus-client-test
+    _converge_base: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/incus_client_converge.yml
+    _converge: "{{ _converge_base }} -e @{{ _work.path }}/vars.yml"
+    # The inner run resolves a relative roles path against its own playbook.
+    _converge_env:
+      ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+    _in_target: docker exec {{ _target }}
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Make a scratch directory on the control node
+      ansible.builtin.tempfile:
+        state: directory
+      register: _work
+
+    - name: Make a stand-in Incus server certificate
+      ansible.builtin.command:
+        argv: [openssl, req, -x509, -newkey, "rsa:2048", -nodes,
+               -keyout, "{{ _work.path }}/server.key", -out, "{{ _work.path }}/server.crt",
+               -days, "1", -subj, /CN=test-incus]
+      changed_when: true
+
+    - name: Write the converge's server certificate and fetch path
+      ansible.builtin.copy:
+        dest: "{{ _work.path }}/vars.yml"
+        mode: "0600"
+        content: "{{ {'incus_client_server_cert': lookup('file', _work.path ~ '/server.crt'),
+                      'incus_client_cert_dest': _work.path ~ '/client.crt'} | to_nice_yaml }}"
+
+    - name: Start {{ _image }}
+      ansible.builtin.command: >-
+        docker run -d --name {{ _target }} {{ _image }} sh -c
+        'apt-get update -qq && apt-get install -y -qq python3 && exec sleep infinity'
+      changed_when: true
+
+    - name: Wait for python3 on the target
+      ansible.builtin.command: "{{ _in_target }} test -x /usr/bin/python3"
+      register: _python
+      until: _python.rc == 0
+      retries: 60
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge the client configuration
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_first
+      changed_when: true
+
+    - name: Read the config directory
+      ansible.builtin.shell: |
+        set -e
+        t="{{ _in_target }}"
+        echo "dir: $($t stat -c '%U %a' {{ _dir }})"
+        echo "key: $($t stat -c '%U %a' {{ _dir }}/client.key)"
+        echo "crt: $($t stat -c '%U %a' {{ _dir }}/client.crt)"
+        echo "config: $($t stat -c '%U %a' {{ _dir }}/config.yml)"
+        echo "pinned: $($t stat -c '%U %a' {{ _dir }}/servercerts/lab.crt)"
+        $t cat {{ _dir }}/client.crt > {{ _work.path }}/on-target.crt
+        $t cat {{ _dir }}/servercerts/lab.crt > {{ _work.path }}/pinned.crt
+        $t cat {{ _dir }}/config.yml > {{ _work.path }}/config.yml
+        echo "subject: $(openssl x509 -in {{ _work.path }}/on-target.crt -noout -subject -nameopt RFC2253 | sed 's/^subject= *//')"
+        echo "eku: $(openssl x509 -in {{ _work.path }}/on-target.crt -noout -ext extendedKeyUsage | tail -n 1 | tr -d ' ')"
+        echo "selfsigned: $(openssl verify -CAfile {{ _work.path }}/on-target.crt {{ _work.path }}/on-target.crt >/dev/null 2>&1 && echo yes || echo no)"
+        cmp -s {{ _work.path }}/on-target.crt {{ _work.path }}/client.crt && echo "fetched: same"
+        cmp -s {{ _work.path }}/pinned.crt {{ _work.path }}/server.crt && echo "pinned: same"
+      register: _seen
+      changed_when: false
+
+    - name: Assert the directory holds a root-only key, a fetched client certificate and one pinned remote
+      vars:
+        _config: "{{ lookup('file', _work.path ~ '/config.yml') | from_yaml }}"
+      ansible.builtin.assert:
+        that:
+          - "_seen.stdout is search('(?m)^dir: root 700$')"
+          - "_seen.stdout is search('(?m)^key: root 600$')"
+          - "_seen.stdout is search('(?m)^crt: root 644$')"
+          - "_seen.stdout is search('(?m)^config: root 600$')"
+          - "_seen.stdout is search('(?m)^pinned: root 644$')"
+          - "_seen.stdout is search('(?m)^subject: CN=test-client$')"
+          - "_seen.stdout is search('(?m)^eku: TLSWebClientAuthentication$')"
+          - "_seen.stdout is search('(?m)^selfsigned: yes$')"
+          - "_seen.stdout is search('(?m)^fetched: same$')"
+          - "_seen.stdout is search('(?m)^pinned: same$')"
+          - "lookup('file', _work.path ~ '/client.crt') is not search('PRIVATE KEY')"
+          - _config['default-remote'] == 'lab'
+          - "_config.remotes.lab == {'auth_type': 'tls', 'project': 'default', 'protocol': 'incus', 'public': false, 'addr': 'https://192.0.2.10:8443'}"
+          - _config.remotes.keys() | list | sort == ['images', 'lab']
+        fail_msg: "{{ _seen.stdout }} config={{ lookup('file', _work.path ~ '/config.yml') }} converge={{ _run_first.stdout[-600:] }}"
+
+    - name: Converge again
+      ansible.builtin.command: "{{ _converge }}"
+      environment: "{{ _converge_env }}"
+      register: _run_again
+      changed_when: false
+
+    - name: Assert a second run changes nothing
+      ansible.builtin.assert:
+        that:
+          - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _run_first.stderr == '' and _run_again.stderr == ''
+        fail_msg: "again={{ _run_again.stdout[-600:] }} stderr={{ _run_first.stderr }}{{ _run_again.stderr }}"
+
+    - name: Converge with no server certificate
+      ansible.builtin.command: "{{ _converge }} -e incus_client_server_cert="
+      environment: "{{ _converge_env }}"
+      register: _no_server_cert
+      changed_when: false
+      failed_when: false
+
+    - name: Converge with no address or fetch path
+      ansible.builtin.command: "{{ _converge }} -e incus_client_remote_address= -e incus_client_cert_dest="
+      environment: "{{ _converge_env }}"
+      register: _no_address
+      changed_when: false
+      failed_when: false
+
+    - name: Assert missing inputs fail the run
+      ansible.builtin.assert:
+        that:
+          - _no_server_cert.rc != 0
+          - _no_server_cert.stdout is search('incus_client_server_cert is not set')
+          - _no_address.rc != 0
+          - _no_address.stdout is search('Not set. incus_client_remote_address, incus_client_cert_dest')
+        fail_msg: "no_server_cert={{ _no_server_cert.stdout[-600:] }} no_address={{ _no_address.stdout[-600:] }}"
+
+    - name: Remove the test host and the scratch directory
+      ansible.builtin.shell: |
+        docker rm -f {{ _target }}
+        rm -rf {{ _work.path }}
+      changed_when: true

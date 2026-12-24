@@ -1,0 +1,24 @@
+---
+# An incus CLI config directory for a host whose programs drive one Incus
+# remote over TLS: a client key generated here that never leaves, a
+# self-signed client certificate fetched back to the control node for the
+# cluster to trust, the server certificate pinned so the remote is never
+# trusted on first use, and a config naming that one remote. Point the CLI at
+# it with INCUS_CONF. Generic mechanism; the deploy supplies the remote and
+# where the certificate goes.
+
+# The config directory (INCUS_CONF).
+incus_client_dir: ""
+# The client certificate's common name, as the cluster's trust list shows it.
+incus_client_cert_name: "{{ inventory_hostname }}"
+incus_client_cert_days: 3650
+
+# The remote's name, address (port 8443) and default project.
+incus_client_remote_name: lab
+incus_client_remote_address: ""
+incus_client_remote_project: default
+# The cluster's PEM server certificate.
+incus_client_server_cert: ""
+
+# Where on the control node the client certificate is fetched to.
+incus_client_cert_dest: ""

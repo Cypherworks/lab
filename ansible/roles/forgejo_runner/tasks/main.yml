@@ -9,6 +9,29 @@
       forgejo_runner_node_sha256 the node tarball's, each as 64 lowercase hex
       digits, from their releases' checksum files.
 
+- name: Require well-formed job image downloads
+  ansible.builtin.assert:
+    that:
+      - item.name is match('^[A-Za-z0-9._-]+$')
+      - item.url is match('^https://')
+      - item.sha256 is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      forgejo_runner_job_downloads must give each file a name of letters,
+      digits, dot, dash or underscore, an https url and its SHA-256 as 64
+      lowercase hex digits; {{ item.name | default('an entry') }} doesn't.
+  loop: "{{ forgejo_runner_job_downloads }}"
+  loop_control:
+    label: "{{ item.name | default('') }}"
+
+- name: Require at most one of an org and a repository
+  ansible.builtin.assert:
+    that:
+      - not (forgejo_runner_org and forgejo_runner_repo)
+      - not forgejo_runner_repo or forgejo_runner_repo is match('^[^/\s]+/[^/\s]+$')
+    fail_msg: >-
+      Set forgejo_runner_org and forgejo_runner_repo one at a time, the repo
+      as owner/name: a runner registers with one scope.
+
 - name: Require the job image's base pinned by digest
   ansible.builtin.assert:
     that: forgejo_runner_job_base_image is match('^[^@\s]+@sha256:[0-9a-f]{64}$')

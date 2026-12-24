@@ -1,6 +1,6 @@
 # Managed by Ansible (forgejo_runner role). One job at a time, each in a
 # fresh container from the job image, with no Docker socket, no privilege and
-# no volumes. The cache server is off: the daemon is long-lived, so it would
+# no host volumes beyond valid_volumes. The cache server is off: the daemon is long-lived, so it would
 # carry one repository's cache into another's jobs.
 runner:
   file: {{ forgejo_runner_file }}
@@ -16,4 +16,12 @@ container:
   privileged: false
   docker_host: "-"
   force_pull: false
+  options: {{ forgejo_runner_container_options | to_json }}
+{% if forgejo_runner_valid_volumes %}
+  valid_volumes:
+{% for volume in forgejo_runner_valid_volumes %}
+    - "{{ volume }}"
+{% endfor %}
+{% else %}
   valid_volumes: []
+{% endif %}

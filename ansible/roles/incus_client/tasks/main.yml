@@ -1,0 +1,90 @@
+---
+- name: Require the Incus server certificate
+  ansible.builtin.assert:
+    that: incus_client_server_cert | length > 0
+    fail_msg: >-
+      incus_client_server_cert is not set: give the cluster's PEM certificate,
+      so the remote is pinned rather than trusted on first use.
+
+- name: Require the config directory, remote address and certificate destination
+  vars:
+    _missing: >-
+      {{ {'incus_client_dir': incus_client_dir,
+          'incus_client_remote_address': incus_client_remote_address,
+          'incus_client_cert_dest': incus_client_cert_dest}
+         | dict2items | selectattr('value', 'equalto', '') | map(attribute='key') | list }}
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: "Not set: {{ _missing | join(', ') }}."
+
+- name: Install what the certificate tasks need
+  become: true
+  ansible.builtin.apt:
+    name: python3-cryptography
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the config directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ incus_client_dir }}"
+    - "{{ incus_client_dir }}/servercerts"
+
+- name: Generate the Incus client key, which never leaves this host
+  become: true
+  community.crypto.openssl_privatekey:
+    path: "{{ incus_client_dir }}/client.key"
+    type: ECC
+    curve: secp384r1
+    mode: "0600"
+
+- name: Generate the Incus client CSR
+  become: true
+  community.crypto.openssl_csr:
+    path: "{{ incus_client_dir }}/client.csr"
+    privatekey_path: "{{ incus_client_dir }}/client.key"
+    common_name: "{{ incus_client_cert_name }}"
+    extended_key_usage: [clientAuth]
+    mode: "0644"
+
+- name: Self-sign the Incus client certificate
+  become: true
+  community.crypto.x509_certificate:
+    path: "{{ incus_client_dir }}/client.crt"
+    csr_path: "{{ incus_client_dir }}/client.csr"
+    privatekey_path: "{{ incus_client_dir }}/client.key"
+    provider: selfsigned
+    selfsigned_not_after: "+{{ incus_client_cert_days }}d"
+    mode: "0644"
+
+- name: Fetch the client certificate for the cluster to trust
+  become: true
+  ansible.builtin.fetch:
+    src: "{{ incus_client_dir }}/client.crt"
+    dest: "{{ incus_client_cert_dest }}"
+    flat: true
+
+- name: Pin the Incus server certificate
+  become: true
+  ansible.builtin.copy:
+    content: "{{ incus_client_server_cert | trim }}\n"
+    dest: "{{ incus_client_dir }}/servercerts/{{ incus_client_remote_name }}.crt"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Configure the Incus remote
+  become: true
+  ansible.builtin.template:
+    src: config.yml.j2
+    dest: "{{ incus_client_dir }}/config.yml"
+    owner: root
+    group: root
+    mode: "0600"
