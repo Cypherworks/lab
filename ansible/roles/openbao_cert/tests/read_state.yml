@@ -32,7 +32,7 @@
 
 - name: Read the files' owners and modes
   ansible.builtin.command:
-    argv: [docker, exec, "{{ _target }}", stat, -c, "%n %U %G %a", /etc/svc/tls, /etc/svc/tls/svc.crt, /etc/svc/tls/svc-ca.crt, /etc/svc/tls/svc.key]
+    argv: [docker, exec, "{{ _target }}", stat, -c, "%n %U %G %a", /etc/svc/tls, /etc/svc/tls/svc.crt, /etc/svc/tls/svc-ca.crt, /etc/svc/tls/svc.key, /var/lib/prometheus/node-exporter]
   register: _modes
   changed_when: false
 

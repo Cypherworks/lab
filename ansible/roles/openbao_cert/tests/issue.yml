@@ -60,11 +60,11 @@
     - name: Start OpenBao and SSM
       ansible.builtin.include_tasks: pki_services.yml
 
-    - name: Start the target, with node_exporter's textfile directory
+    - name: Start the target, without node_exporter's textfile directory
       ansible.builtin.command: >-
         docker run -d --name {{ _target }} --network {{ _net }} debian:13 sh -c
         'apt-get update -qq && apt-get install -y -qq python3 sudo &&
-        mkdir -p /var/lib/prometheus/node-exporter && touch /ready && exec sleep infinity'
+        touch /ready && exec sleep infinity'
       changed_when: true
 
     - name: Wait for the target's Python
@@ -101,6 +101,7 @@
           - "'/etc/svc/tls/svc.crt nobody nogroup 644' in _modes.stdout_lines"
           - "'/etc/svc/tls/svc-ca.crt nobody nogroup 644' in _modes.stdout_lines"
           - "'/etc/svc/tls/svc.key nobody nogroup 600' in _modes.stdout_lines"
+          - "'/var/lib/prometheus/node-exporter root root 755' in _modes.stdout_lines"
         quiet: true
 
     - name: Work out the cert's expiry in Unix seconds

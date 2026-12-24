@@ -52,11 +52,11 @@
     - name: Start OpenBao and SSM
       ansible.builtin.include_tasks: pki_services.yml
 
-    - name: Start the targets, with node_exporter's textfile directory
+    - name: Start the targets, without node_exporter's textfile directory
       ansible.builtin.command: >-
         docker run -d --name {{ item }} --network {{ _net }} debian:13 sh -c
         'apt-get update -qq && apt-get install -y -qq python3 sudo &&
-        mkdir -p /var/lib/prometheus/node-exporter && touch /ready && exec sleep infinity'
+        touch /ready && exec sleep infinity'
       loop: "{{ _targets }}"
       changed_when: true
 

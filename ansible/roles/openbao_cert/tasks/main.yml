@@ -215,6 +215,17 @@
     group: "{{ openbao_cert_group }}"
     mode: "0644"
 
+# Root 0755, as node_exporter's package ships it, so neither changes it.
+- name: Create the metrics directory, for a host node_exporter isn't on yet
+  become: true
+  ansible.builtin.file:
+    path: "{{ openbao_cert_metrics_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: openbao_cert_metrics_dir | length > 0
+
 - name: Write the cert's expiry for node_exporter
   become: true
   ansible.builtin.template:

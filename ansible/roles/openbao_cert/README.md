@@ -20,9 +20,10 @@ without the secret.
 
 On the host it writes `<dir>/<name>.key` (0600), `<name>.crt` and `<name>-ca.crt`
 (OpenBao's CA, for clients on the host to verify against), all owned by
-`openbao_cert_owner`/`_group`. With `openbao_cert_metrics_dir` set it also writes
-`openbao-cert-<name>.prom` there, holding `tls_cert_not_after_seconds{cert="<name>"}`,
-so an alert can see a cert nobody has renewed.
+`openbao_cert_owner`/`_group`. With `openbao_cert_metrics_dir` set it also creates
+that directory if it's missing and writes `openbao-cert-<name>.prom` there, holding
+`tls_cert_not_after_seconds{cert="<name>"}`, so an alert can see a cert nobody has
+renewed.
 
 After the role, `openbao_cert_needs_issue` is true on each host that got a new cert
 this run, so a caller can reload whatever serves it.
