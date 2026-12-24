@@ -29,6 +29,8 @@ route:
     - matchers: ['alertname!="Watchdog"', 'triage!~"notify|wall"']
       receiver: intake
       group_by: [alertname]
+      # Sent again while it fires, so an alert whose ticket closed gets a new one.
+      repeat_interval: {{ monitoring_alertmanager_intake_repeat_interval }}
       continue: true
 {% endif %}
 {% if monitoring_healthchecks_ping_url %}

@@ -5,8 +5,9 @@
 # label reaches the tracker with its bearer token and no warning of them
 # reaches Discord; triage=notify skips the tracker and goes to Discord;
 # triage=wall goes nowhere, critical or not; criticals still reach Discord,
-# and the heartbeat still pings. Needs Docker, and internet to pull the
-# images once. From ansible/:
+# and the heartbeat still pings. An alert still firing reaches the tracker
+# again, so a ticket closed too soon opens again, but Discord only once. Needs
+# Docker, and internet to pull the images once. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/triage_intake.yml
 - name: Verify the triage label picks who hears about each alert
@@ -98,6 +99,7 @@
         monitoring_healthchecks_ping_url: http://stub/healthchecks
         monitoring_alertmanager_intake_urls: [http://stub/api/intake/alertmanager]
         monitoring_alertmanager_intake_token: intake-test-only
+        monitoring_alertmanager_intake_repeat_interval: 30s
 
     - name: Create the working directories
       ansible.builtin.file:
@@ -150,9 +152,9 @@
         argv: [docker, run, --rm, --network, "{{ _net }}", python:3.13-alpine, python3, -c, "{{ _sender }}"]
       changed_when: true
 
-    - name: Wait past the 10 second group and warning waits
+    - name: Wait past the 10 second group and warning waits and the intake's repeat
       ansible.builtin.pause:
-        seconds: 20
+        seconds: 80
 
     - name: Read what left Alertmanager
       ansible.builtin.command: docker exec {{ _stub_name }} cat /tmp/hits
@@ -191,7 +193,10 @@
         that:
           - _intake_names == ['AlertDeliveryFailing', 'DiskFilling', 'TargetDown']
           - _intake | map(attribute='auth') | unique == ['Bearer intake-test-only']
-          - "'Target down: node / app-1' in _critical"
+          - _intake | map(attribute='body') | select('search', '"alertname":"TargetDown"') | list | length > 1
+          - >-
+            _sent | selectattr('path', 'equalto', '/discord-critical') | map(attribute='body')
+            | select('search', 'Target down: node / app-1') | list | length == 1
           - "'NAS fan failed' in _critical"
           - "'Cable line faults' not in _critical"
           - "'Tailnet node stale' in _warning"

@@ -177,6 +177,8 @@ monitoring_alertmanager_vmalert_password: ""
 monitoring_alertmanager_vmsingle_password: ""
 # Tracker intake URLs; set, each alert goes to each but Watchdog and triage notify/wall ones.
 monitoring_alertmanager_intake_urls: []
+# How often the intake hears of an alert that is still firing; at least 30s.
+monitoring_alertmanager_intake_repeat_interval: "5m"
 # The intake's bearer token, from SOPS.
 monitoring_alertmanager_intake_token: ""
 # Receivers' secrets, written to files by name. Empty leaves one out.
