@@ -78,9 +78,8 @@
           - "_compose.secrets['postgres_ca.crt'].file == '/opt/vaultwarden/postgres_ca.crt'"
           - "'p/w' not in _env_pg + _compose_pg"
           # A password's own punctuation can't end the login or the host early.
-          - >-
-            (_url_pg | trim).split('?', 1)[0] ==
-            'postgresql://vaultwarden:p%2Fw%3A%40%3F%23%25@192.0.2.11:5432,192.0.2.12:5432/vaultwarden'
+          # checkov:skip=CKV_SECRET_4: test-only, no such database
+          - "(_url_pg | trim).split('?', 1)[0] == 'postgresql://vaultwarden:p%2Fw%3A%40%3F%23%25@192.0.2.11:5432,192.0.2.12:5432/vaultwarden'"
           - "'target_session_attrs=read-write' in _query"
           - "'sslmode=verify-full' in _query"
           - "'sslrootcert=/run/secrets/postgres_ca.crt' in _query"

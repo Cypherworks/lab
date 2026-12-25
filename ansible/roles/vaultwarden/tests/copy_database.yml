@@ -23,6 +23,7 @@
     _tool: vaultwarden-copy-tool
     _lite_app: vaultwarden-copy-lite-app
     _pg_app: vaultwarden-copy-pg-app
+    # checkov:skip=CKV_SECRET_4: test-only, for a throwaway database
     _url: "postgresql://vault:test-only@{{ _pg }}/vault"
     _copy: >-
       docker exec -e PGHOST={{ _pg }} -e PGDATABASE=vault -e PGUSER=vault -e PGPASSWORD=test-only

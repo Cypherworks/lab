@@ -53,7 +53,7 @@ jobs:
       - run: pip install checkov
       - name: checkov
         # Hard-fails on any non-skipped finding; skips live in .checkov.yaml.
-        run: checkov -d . --compact -o cli -o sarif --output-file-path console,.
+        run: checkov -d . --compact -o cli -o sarif --output-file-path console,results.sarif
       - uses: actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de # v3.2.2-node20
         if: always()
         with:
