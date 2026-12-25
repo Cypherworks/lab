@@ -1,0 +1,12 @@
+---
+# Removes the test's containers and network. Runs first as well as last: a
+# failure on the target ends the playbook before the last play.
+- name: Remove the target and the held client
+  ansible.builtin.command: docker rm -f firewall-test-target firewall-test-held
+  changed_when: true
+  failed_when: false
+
+- name: Remove the test network
+  ansible.builtin.command: docker network rm firewall-test
+  changed_when: true
+  failed_when: false

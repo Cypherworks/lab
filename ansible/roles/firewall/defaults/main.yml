@@ -14,5 +14,6 @@ firewall_allow_loopback: true
 firewall_ssh_port: 22
 firewall_ssh_sources: []
 
-# Each rule: port, proto, from (default anywhere), rule, comment.
+# Each rule: port, proto, from (default anywhere), rule, comment. The role
+# removes any rule that isn't here or implied by the settings above.
 firewall_rules: []

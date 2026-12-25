@@ -1,0 +1,19 @@
+---
+# Holds the target's firewall in its own ansible-playbook run, with _args.
+# It takes ANSIBLE_ROLES_PATH from the test's own environment.
+- name: Run the role against the target
+  ansible.builtin.command:
+    argv: "{{ _cmd + _args }}"
+  environment:
+    ANSIBLE_FORCE_COLOR: "false"
+  vars:
+    _rules:
+      - { port: "8443", proto: tcp, from: 172.30.94.40, comment: console }
+    _cmd:
+      - ansible-playbook
+      - --inventory=firewall-test-target,
+      - --connection=community.docker.docker
+      - "--extra-vars={{ {'firewall_rules': _rules, 'ansible_python_interpreter': '/usr/bin/python3'} | to_json }}"
+      - "{{ playbook_dir }}/firewall_hold.yml"
+  register: _run
+  changed_when: false

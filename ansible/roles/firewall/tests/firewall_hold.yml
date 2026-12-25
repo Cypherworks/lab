@@ -1,0 +1,11 @@
+---
+# Holds the firewall on whatever the inventory names. firewall.yml runs this as
+# its own ansible-playbook, to read what --check prints and what a rerun counts
+# as changed.
+- name: Hold the firewall
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Hold the firewall
+      ansible.builtin.include_role:
+        name: firewall

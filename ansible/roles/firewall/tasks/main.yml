@@ -7,13 +7,20 @@
   register: _ssh_client
   changed_when: false
   failed_when: false
+  check_mode: false
 
 - name: Refuse to firewall out this run's own SSH source
   vars:
+    # SSH_CLIENT is "source source-port server-port".
     _src: "{{ (_ssh_client.stdout | default('')).split(' ') | first }}"
+    _port: "{{ (_ssh_client.stdout | default('')).split(' ') | last }}"
   ansible.builtin.assert:
-    that: _src == '' or firewall_ssh_sources | length == 0 or _src in firewall_ssh_sources
-    fail_msg: "This run's SSH source '{{ _src }}' isn't in firewall_ssh_sources; enabling ufw would cut it off."
+    that:
+      - _src == '' or firewall_ssh_sources | length == 0 or _src in firewall_ssh_sources
+      - _port == '' or _port == firewall_ssh_port | string
+    fail_msg: >-
+      This run came from '{{ _src }}' to port '{{ _port }}'. That source isn't in firewall_ssh_sources,
+      or that port isn't firewall_ssh_port; enabling ufw would cut it off.
 
 - name: Install ufw
   ansible.builtin.apt:
@@ -47,6 +54,66 @@
     interface: lo
   loop: [in, out]
   when: firewall_allow_loopback | bool
+
+- name: Remove the rules that aren't declared
+  vars:
+    _ssh_rules: >-
+      {{ (firewall_ssh_sources or ['any']) | map('community.general.dict_kv', 'from')
+         | map('combine', {'port': firewall_ssh_port, 'proto': 'tcp'}) | list }}
+    # Written as `ufw show added` lists them, without the comment.
+    _declared_text: |
+      {% if firewall_allow_loopback | bool %}
+      ufw allow in on lo
+      ufw allow out on lo
+      {% endif %}
+      {% for r in _ssh_rules + firewall_rules %}
+      {% set proto = r.proto | default('any') %}
+      {% if r['from'] | default('any') == 'any' %}
+      ufw {{ r.rule | default('allow') }} {{ r.port }}{{ '' if proto == 'any' else '/' ~ proto }}
+      {% else %}
+      ufw {{ r.rule | default('allow') }} from {{ r['from'] }} to any port {{ r.port }}{{ '' if proto == 'any' else ' proto ' ~ proto }}
+      {% endif %}
+      {% endfor %}
+    _declared: "{{ _declared_text.splitlines() | map('trim') | select | list }}"
+    _present: >-
+      {{ _ufw_added.stdout_lines | select('match', 'ufw ')
+         | map('regex_replace', " comment '.*'$", '') | list }}
+    _missing: "{{ _declared | reject('in', _present) | list }}"
+    _undeclared: "{{ _present | reject('in', _declared) | list }}"
+    # With SSH limited, an unknown source could be one that only an old rule lets in.
+    _source_known: "{{ firewall_ssh_sources | length == 0 or _ssh_client.stdout | default('') != '' }}"
+  block:
+    - name: Read the rules ufw holds
+      ansible.builtin.command:
+        cmd: ufw show added
+      register: _ufw_added
+      changed_when: false
+      check_mode: false
+
+    # Otherwise a declared rule that ufw lists differently would look undeclared.
+    - name: Refuse to remove anything unless every declared rule is in place
+      ansible.builtin.assert:
+        that: _missing | length == 0
+        fail_msg: "ufw doesn't list these declared rules as written, so nothing was removed: {{ _missing }}. It has: {{ _present }}"
+      when: not ansible_check_mode
+
+    - name: Report the undeclared rules this run leaves in place
+      ansible.builtin.debug:
+        msg: "{{ _why }}: {{ _undeclared | join('; ') }}"
+      vars:
+        _why: >-
+          {{ 'Check mode; a real run would remove' if _source_known | bool
+             else "Left, as this run's SSH source is unknown and firewall_ssh_sources is set" }}
+      when:
+        - _undeclared | length > 0
+        - ansible_check_mode or not _source_known | bool
+
+    - name: Remove each undeclared rule
+      ansible.builtin.command:
+        cmd: "ufw {{ 'route ' if item is match('ufw route ') else '' }}delete {{ item | regex_replace('^ufw (route )?', '') }}"
+      loop: "{{ _undeclared }}"
+      changed_when: true
+      when: _source_known | bool
 
 - name: Enable ufw and deny inbound by default
   community.general.ufw:

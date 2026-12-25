@@ -1,7 +1,8 @@
 ---
 # Exercises the firewall with real connections against a throwaway container:
-# ufw filters inside it, and clients at fixed addresses try each port. Needs
-# Docker, community.docker, and internet for its apt packages. From ansible/:
+# ufw filters inside it, and clients at fixed addresses try each port. Also
+# proves that undeclared rules go and declared ones stay. Needs Docker,
+# community.docker, and internet for its apt packages. From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
 #     roles/firewall/tests/firewall.yml
@@ -14,6 +15,9 @@
     _target: firewall-test-target
     _net: firewall-test
   tasks:
+    - name: Clear what a failed run left
+      ansible.builtin.include_tasks: firewall_clean.yml
+
     - name: Make the test network
       ansible.builtin.command: docker network create --subnet 172.30.94.0/24 {{ _net }}
       changed_when: true
@@ -51,28 +55,11 @@
       - { port: "8443", proto: tcp, from: "{{ _listed }}", comment: console }
   tasks:
     - name: Refuse to shut out this run's own SSH source
-      environment:
-        SSH_CLIENT: 172.30.94.77 50000 22
-      block:
-        - name: Hold the firewall with SSH limited to someone else
-          ansible.builtin.include_role:
-            name: firewall
-          vars:
-            firewall_ssh_sources: ["{{ _listed }}"]
-
-        - name: Record that the hold went through
-          ansible.builtin.set_fact:
-            _refused: ""
-      rescue:
-        - name: Record which task failed
-          ansible.builtin.set_fact:
-            _refused: "{{ ansible_failed_task.name }}"
-
-    - name: Assert the run was refused
-      ansible.builtin.assert:
-        that: _refused == "Refuse to firewall out this run's own SSH source"
-        fail_msg: "expected the SSH check to fail, got '{{ _refused }}'"
-        success_msg: this run's own SSH source is protected as expected
+      ansible.builtin.include_tasks: firewall_refused.yml
+      vars:
+        _client: 172.30.94.77 50000 22
+        _vars: { firewall_ssh_sources: ["{{ _listed }}"] }
+        _task: Refuse to firewall out this run's own SSH source
 
     - name: Hold the firewall with SSH limited to the listed client
       ansible.builtin.include_role:
@@ -133,7 +120,87 @@
           - "'on lo' in _first.stdout"
         fail_msg: "{{ _first.stdout }} became {{ _second.stdout }}"
 
-- name: Check SSH left open, and clean up
+- name: Narrow SSH on the target
+  hosts: firewall_target
+  gather_facts: false
+  vars:
+    _listed: 172.30.94.40
+    firewall_ssh_sources: ["{{ _listed }}"]
+    firewall_rules:
+      - { port: "8443", proto: tcp, from: "{{ _listed }}", comment: console }
+  tasks:
+    - name: Hold the firewall without saying where the run came from
+      ansible.builtin.include_role:
+        name: firewall
+
+    - name: Read the rules
+      ansible.builtin.command: ufw show added
+      register: _unknown
+      changed_when: false
+
+    - name: Hold it as a run from the listed client
+      environment:
+        SSH_CLIENT: "{{ _listed }} 50000 22"
+      block:
+        - name: Hold the firewall
+          ansible.builtin.include_role:
+            name: firewall
+
+    - name: Read the rules again
+      ansible.builtin.command: ufw show added
+      register: _known
+      changed_when: false
+
+    - name: Assert SSH from anywhere went only once the run's source was known
+      vars:
+        _anywhere: ufw allow 22/tcp comment 'SSH'
+        _narrowed: ufw allow from 172.30.94.40 to any port 22 proto tcp comment 'SSH'
+      ansible.builtin.assert:
+        that:
+          - _anywhere in _unknown.stdout_lines
+          - _narrowed in _unknown.stdout_lines
+          - _anywhere not in _known.stdout_lines
+          - _narrowed in _known.stdout_lines
+        fail_msg: "{{ _unknown.stdout }} became {{ _known.stdout }}"
+
+- name: Give the target rules that will be dropped
+  hosts: firewall_target
+  gather_facts: false
+  tasks:
+    - name: Hold the firewall with a rule that will leave the list
+      ansible.builtin.include_role:
+        name: firewall
+      vars:
+        firewall_rules:
+          - { port: "8443", proto: tcp, from: 172.30.94.40, comment: console }
+          - { port: "9000", proto: tcp, comment: metrics }
+
+    - name: Add rules by hand
+      ansible.builtin.command: "ufw {{ item }}"
+      changed_when: true
+      loop:
+        - allow from 192.0.2.7 to any port 9100 proto tcp comment 'by hand'
+        - allow from 192.0.2.7 to any port 22 proto tcp
+        - deny 7000
+        - allow from 192.0.2.0/24
+        - route allow in on eth0 out on eth1 to 192.0.2.9 port 80 proto tcp
+
+    - name: Refuse to shut the port this run came in on
+      ansible.builtin.include_tasks: firewall_refused.yml
+      vars:
+        _client: 172.30.94.40 50000 2222
+        _vars: {}
+        _task: Refuse to firewall out this run's own SSH source
+
+    - name: Refuse to remove anything while a declared rule isn't listed as written
+      ansible.builtin.include_tasks: firewall_refused.yml
+      vars:
+        _client: ""
+        # ufw stores this as 172.30.94.0/24.
+        _vars: { firewall_rules: [{ port: "7001", proto: tcp, from: 172.30.94.40/24 }] }
+        _task: Refuse to remove anything unless every declared rule is in place
+
+- name: Check the dropped rules go, and clean up
   hosts: localhost
   connection: local
   gather_facts: false
@@ -142,6 +209,110 @@
   tasks:
     - name: Check, and clean up
       block:
+        - name: Connect to the port whose rule is about to go
+          ansible.builtin.command:
+            argv:
+              - docker
+              - run
+              - -d
+              - --name=firewall-test-held
+              - --network=firewall-test
+              - --ip=172.30.94.60
+              - ubuntu:24.04
+              - bash
+              - -c
+              - |
+                exec 3<>/dev/tcp/172.30.94.10/9000 || exit 1
+                echo connected
+                until [ -e /go ]; do sleep 1; done
+                printf 'GET / HTTP/1.0\r\n\r\n' >&3
+                timeout 5 head -1 <&3
+          changed_when: true
+
+        - name: Wait for the connection
+          ansible.builtin.command: docker logs firewall-test-held
+          register: _held
+          changed_when: false
+          until: "'connected' in _held.stdout"
+          retries: 10
+          delay: 1
+
+        - name: Read the rules
+          ansible.builtin.command: docker exec firewall-test-target ufw show added
+          register: _before
+          changed_when: false
+
+        - name: Hold the firewall in check mode
+          ansible.builtin.include_tasks: firewall_run.yml
+          vars:
+            _args: [--check]
+
+        - name: Read the rules again
+          ansible.builtin.command: docker exec firewall-test-target ufw show added
+          register: _after
+          changed_when: false
+
+        - name: Assert check mode named the rules and left them
+          ansible.builtin.assert:
+            that:
+              - _after.stdout == _before.stdout
+              - "'ufw allow 9000/tcp' in _run.stdout"
+              - "'ufw allow from 192.0.2.7 to any port 9100 proto tcp' in _run.stdout"
+            fail_msg: "{{ _run.stdout }} {{ _before.stdout }} became {{ _after.stdout }}"
+            success_msg: check mode only reported
+
+        - name: Hold the firewall
+          ansible.builtin.include_tasks: firewall_run.yml
+          vars:
+            _args: []
+
+        - name: Read what's left
+          ansible.builtin.command: docker exec firewall-test-target ufw show added
+          register: _left
+          changed_when: false
+
+        - name: Assert only the declared rules are left
+          ansible.builtin.assert:
+            that: (_left.stdout_lines | select('match', 'ufw ') | sort) == (_declared | sort)
+            fail_msg: "{{ _left.stdout }}"
+            success_msg: only the declared rules are left
+          vars:
+            _declared:
+              - ufw allow 22/tcp comment 'SSH'
+              - ufw allow from 172.30.94.40 to any port 8443 proto tcp comment 'console'
+              - ufw allow in on lo
+              - ufw allow out on lo
+
+        - name: Hold it again
+          ansible.builtin.include_tasks: firewall_run.yml
+          vars:
+            _args: []
+
+        - name: Assert the rerun changed nothing
+          ansible.builtin.assert:
+            that: _run.stdout is search('changed=0 ')
+            fail_msg: "{{ _run.stdout }}"
+            success_msg: the rerun changed nothing
+
+        - name: Use the held connection
+          ansible.builtin.command: docker exec firewall-test-held touch /go
+          changed_when: true
+
+        - name: Wait for its answer
+          ansible.builtin.command: docker wait firewall-test-held
+          changed_when: false
+
+        - name: Read its answer
+          ansible.builtin.command: docker logs firewall-test-held
+          register: _held
+          changed_when: false
+
+        - name: Assert the open connection outlived its rule
+          ansible.builtin.assert:
+            that: "'200 OK' in _held.stdout"
+            fail_msg: "{{ _held.stdout }} {{ _held.stderr }}"
+            success_msg: the open connection outlived its rule
+
         - name: Check the ports
           ansible.builtin.include_tasks: firewall_ports.yml
           vars:
@@ -151,12 +322,5 @@
               - { client: 172.30.94.50, port: 8443, open: false }
               - { client: 172.30.94.40, port: 9000, open: false }
       always:
-        - name: Remove the target
-          ansible.builtin.command: docker rm -f firewall-test-target
-          changed_when: true
-          failed_when: false
-
-        - name: Remove the test network
-          ansible.builtin.command: docker network rm firewall-test
-          changed_when: true
-          failed_when: false
+        - name: Remove the containers and network
+          ansible.builtin.include_tasks: firewall_clean.yml

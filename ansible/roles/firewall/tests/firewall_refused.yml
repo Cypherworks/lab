@@ -1,0 +1,41 @@
+---
+# Holds the firewall expecting _task to refuse, and that no rule was removed.
+# _client is the SSH_CLIENT of the run, _vars the role's variables.
+- name: Read the rules beforehand
+  ansible.builtin.command: ufw show added
+  register: _before
+  changed_when: false
+  failed_when: false
+
+- name: Hold a firewall the role should refuse
+  environment:
+    SSH_CLIENT: "{{ _client }}"
+  block:
+    - name: Hold the firewall
+      ansible.builtin.include_role:
+        name: firewall
+      vars:
+        firewall_ssh_sources: "{{ _vars.firewall_ssh_sources | default([]) }}"
+        firewall_rules: "{{ _vars.firewall_rules | default([]) }}"
+
+    - name: Record that the hold went through
+      ansible.builtin.set_fact:
+        _refused: ""
+  rescue:
+    - name: Record which task failed
+      ansible.builtin.set_fact:
+        _refused: "{{ ansible_failed_task.name }}"
+
+- name: Read the rules afterwards
+  ansible.builtin.command: ufw show added
+  register: _after
+  changed_when: false
+  failed_when: false
+
+- name: Assert the run was refused and no rule went
+  ansible.builtin.assert:
+    that:
+      - _refused == _task
+      - _before.stdout_lines | default([]) | difference(_after.stdout_lines | default([])) | length == 0
+    fail_msg: "expected '{{ _task }}' to fail, got '{{ _refused }}'; {{ _before.stdout | default('') }} became {{ _after.stdout | default('') }}"
+    success_msg: refused as expected, with every rule still there
