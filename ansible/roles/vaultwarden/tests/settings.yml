@@ -1,0 +1,48 @@
+---
+# Renders the env and compose and checks file uploads are switched off only
+# when asked, and that a signing key from the deploy is mounted as a file and
+# never written into either. No Docker. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/vaultwarden/tests/settings.yml
+- name: Verify Vaultwarden's upload and signing key settings
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _key: test-only-key
+    _limits: [USER_ATTACHMENT_LIMIT=0, ORG_ATTACHMENT_LIMIT=0, USER_SEND_LIMIT=0]
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Render both files by default, then with a key and no uploads
+      ansible.builtin.set_fact:
+        _env_default: "{{ lookup('ansible.builtin.template', '../templates/vaultwarden.env.j2') }}"
+        _env_set: "{{ lookup('ansible.builtin.template', '../templates/vaultwarden.env.j2', template_vars=_set) }}"
+        _compose_default: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2') }}"
+        _compose_set: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_set) }}"
+      vars:
+        _set: { vaultwarden_file_uploads: false, vaultwarden_rsa_key: "{{ _key }}" }
+
+    - name: Assert uploads stay on and Vaultwarden makes its own key by default
+      ansible.builtin.assert:
+        that:
+          - _env_default is not search('_LIMIT=')
+          - _env_default is not search('RSA_KEY_FILENAME')
+          - "'secrets' not in (_compose_default | from_yaml)"
+          - "'secrets' not in (_compose_default | from_yaml).services.vaultwarden"
+        fail_msg: "{{ _env_default }} {{ _compose_default }}"
+
+    - name: Assert every upload limit is zero and the key is a mounted file
+      vars:
+        _compose: "{{ _compose_set | from_yaml }}"
+      ansible.builtin.assert:
+        that:
+          - _env_set.splitlines() | intersect(_limits) | length == 3
+          - "'RSA_KEY_FILENAME=/run/secrets/rsa_key' in _env_set.splitlines()"
+          - "_compose.services.vaultwarden.secrets == ['rsa_key.pem']"
+          - "_compose.secrets == {'rsa_key.pem': {'file': '/opt/vaultwarden/rsa_key.pem'}}"
+          - _key not in _env_set + _compose_set
+        fail_msg: "{{ _env_set }} {{ _compose_set }}"

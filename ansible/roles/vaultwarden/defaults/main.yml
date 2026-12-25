@@ -11,7 +11,7 @@
 vaultwarden_compose_dir: /opt/vaultwarden
 
 # Pin to a confirmed-current stable tag before apply (registry tag must exist).
-vaultwarden_image: "vaultwarden/server:1.37.1"
+vaultwarden_image: "vaultwarden/server:1.38.0"
 vaultwarden_logging_driver: journald  # so the host's log shipper sees it
 
 # Host port -> the container's HTTP (:80). Caddy reverse-proxies to this and also
@@ -22,6 +22,15 @@ vaultwarden_http_port: 8080
 # Public URL Caddy serves it on; required for WebAuthn/2FA, attachments, and links.
 # Set by the deploy (the role stays domain-free).
 vaultwarden_domain: ""
+
+# The PEM private key that signs login tokens, supplied by the deploy from SOPS.
+# Losing it signs every client out; anyone holding it can forge a login token.
+# Empty leaves Vaultwarden to make its own in the /data volume.
+vaultwarden_rsa_key: ""
+
+# File attachments and file Sends, which Vaultwarden keeps on the host's disk.
+# false refuses new ones; text Sends still work.
+vaultwarden_file_uploads: true
 
 # Public signups. Off by default (secure-by-design). Bootstrap the first account via
 # the admin panel invite (works with signups disabled), or flip this true for a

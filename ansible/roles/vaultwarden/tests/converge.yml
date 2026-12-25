@@ -1,0 +1,187 @@
+---
+# Boots systemd in a privileged Debian 13 container with its own dockerd and
+# converges the role, with its docker dependency, on an older Vaultwarden
+# that makes its own signing key, admin panel on. Then upgrades it to the
+# role's default image with that same key handed back by the deploy, uploads
+# off and no admin token. Checks each converge started the app once (a
+# restart would interrupt the new version's migrations), it answers with its
+# database open, it reads the deploy's key and makes none, the key sits only
+# in a root-only file, the panel is off and the upload limits are zero. Then:
+# a re-run changes nothing, and a key that isn't PEM fails the run without
+# printing it. Needs Docker, community.docker, and internet for the images
+# and Docker's apt repo. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/vaultwarden/tests/converge.yml
+- name: Verify a Vaultwarden upgrade on a host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _target: vaultwarden-converge-test
+    _data: /var/lib/docker/volumes/vaultwarden_vaultwardendata/_data
+    _old_vars:
+      vaultwarden_image: vaultwarden/server:1.37.1
+      vaultwarden_domain: http://127.0.0.1:8080
+      vaultwarden_admin_token: test-only-token
+    _new_vars:
+      vaultwarden_domain: http://127.0.0.1:8080
+      vaultwarden_file_uploads: false
+      vaultwarden_rsa_key: "{{ _old_key.stdout }}\n"
+    _boot: >-
+      rm -f /usr/sbin/policy-rc.d
+      && apt-get update -qq
+      && apt-get install -y -qq systemd systemd-sysv python3
+      && exec /lib/systemd/systemd
+    _converge_cmd: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/converge_target.yml
+    # The inner run resolves a relative roles path against its own playbook.
+    _converge_env:
+      ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+    _in_target: docker exec {{ _target }}
+    # One "name: value" line per fact about the running app.
+    _state: |
+      set -eo pipefail
+      in_target() { {{ _in_target }} sh -c "$1"; }
+      starts=$(in_target 'docker events --since 0 --until "$(date +%s)" --filter type=container --filter event=start')
+      echo "starts: $(grep -c 'name=vaultwarden-vaultwarden-1[,)]' <<<"$starts" || true)"
+      echo "image: $(in_target 'docker inspect -f "{{ '{{' }}.Config.Image{{ '}}' }}" vaultwarden-vaultwarden-1')"
+      echo "limits: $(in_target 'docker inspect -f "{{ '{{' }}json .Config.Env{{ '}}' }}" vaultwarden-vaultwarden-1' | grep -o '[A-Z_]*_LIMIT=0' | sort | xargs)"
+      echo "alive: $(in_target 'python3 -c "import urllib.request as u; print(u.urlopen(\"http://127.0.0.1:8080/alive\").status)"')"
+      admin=$(in_target 'python3 -c "
+      import urllib.request as u, urllib.error as e
+      try: print(u.urlopen(\"http://127.0.0.1:8080/admin\").read().decode())
+      except e.HTTPError as x: print(x.read().decode())"')
+      echo "admin: $(grep -q 'admin panel is disabled' <<<"$admin" && echo off || echo on)"
+      logs=$(in_target 'journalctl -o cat CONTAINER_NAME=vaultwarden-vaultwarden-1')
+      echo "keys made: $(grep -c "Private key .* created correctly" <<<"$logs" || true)"
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Boot systemd on Debian 13
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --privileged
+          - --cgroupns=host
+          - --volume=/sys/fs/cgroup:/sys/fs/cgroup:rw
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          # Inner overlays can't sit on the outer one (Docker 29: containerd).
+          - --tmpfs=/var/lib/docker
+          - --tmpfs=/var/lib/containerd
+          - debian:13
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd to finish booting
+      ansible.builtin.command: "{{ _in_target }} systemctl is-system-running"
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge the older Vaultwarden, which makes its own key
+      ansible.builtin.command: "{{ _converge_cmd }} -e '{{ _old_vars | to_json }}'"
+      environment: "{{ _converge_env }}"
+      changed_when: true
+
+    - name: Read the older version's state
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: "{{ _state }}"
+      register: _old_state
+      changed_when: false
+
+    - name: Read the key it made
+      ansible.builtin.command: "{{ _in_target }} cat {{ _data }}/rsa_key.pem"
+      register: _old_key
+      changed_when: false
+
+    - name: Upgrade it, with the same key from the deploy and uploads off
+      ansible.builtin.command:
+        argv: "{{ (_converge_cmd | split) + ['-e', _new_vars | to_json] }}"
+      environment: "{{ _converge_env }}"
+      register: _upgrade
+      changed_when: true
+
+    - name: Read the new version's state
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: "{{ _state }}"
+      register: _new_state
+      changed_when: false
+
+    - name: Read where the key sits and check the copies and database match
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -eo pipefail
+          echo "key: $({{ _in_target }} stat -c '%a %U' /opt/vaultwarden/rsa_key.pem)"
+          echo "same: $({{ _in_target }} cmp /opt/vaultwarden/rsa_key.pem {{ _data }}/rsa_key.pem && echo yes)"
+          echo "holds it: $({{ _in_target }} grep -rl 'PRIVATE KEY' /opt/vaultwarden | xargs)"
+          {{ _in_target }} python3 -c "
+          import sqlite3
+          db = sqlite3.connect('{{ _data }}/db.sqlite3')
+          print('integrity:', db.execute('pragma integrity_check').fetchone()[0])
+          print('new schema:', any(r[1] == 'emails' for r in db.execute('pragma table_info(sends)')))"
+      register: _files
+      changed_when: false
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command:
+        argv: "{{ (_converge_cmd | split) + ['-e', _new_vars | to_json] }}"
+      environment: "{{ _converge_env }}"
+      register: _again
+      changed_when: false
+
+    - name: Converge with a key that isn't PEM
+      ansible.builtin.command:
+        argv: "{{ (_converge_cmd | split) + ['-e', _new_vars | combine({'vaultwarden_rsa_key': 'test-only-not-pem'}) | to_json] }}"
+      environment: "{{ _converge_env }}"
+      register: _bad_key
+      changed_when: false
+      failed_when: false
+
+    - name: Assert the upgrade kept the key and database, started once each time and closed the panel and uploads
+      ansible.builtin.assert:
+        that:
+          - >-
+            _old_state.stdout_lines == ['starts: 1', 'image: vaultwarden/server:1.37.1',
+            'limits: ', 'alive: 200', 'admin: on', 'keys made: 1']
+          - "'starts: 2' in _new_state.stdout_lines"
+          - "'image: vaultwarden/server:1.37.1' not in _new_state.stdout_lines"
+          - "'limits: ORG_ATTACHMENT_LIMIT=0 USER_ATTACHMENT_LIMIT=0 USER_SEND_LIMIT=0' in _new_state.stdout_lines"
+          - "'alive: 200' in _new_state.stdout_lines"
+          - "'admin: off' in _new_state.stdout_lines"
+          - "'keys made: 1' in _new_state.stdout_lines"
+          - >-
+            _files.stdout_lines == ['key: 600 root', 'same: yes',
+            'holds it: /opt/vaultwarden/rsa_key.pem', 'integrity: ok', 'new schema: True']
+          - _again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _bad_key.rc != 0
+          - _bad_key.stdout is search('vaultwarden_rsa_key must be a PEM private key')
+          - "'test-only-not-pem' not in _bad_key.stdout + _bad_key.stderr"
+        fail_msg: >-
+          old={{ _old_state.stdout_lines }}
+          new={{ _new_state.stdout_lines }}
+          files={{ _files.stdout_lines }}
+          again={{ _again.stdout[-300:] }}
+          bad_key={{ _bad_key.stdout[-600:] }}
+
+    - name: Remove the test host
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: true

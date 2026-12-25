@@ -1,5 +1,11 @@
 ---
 # Docker itself comes from the shared `docker` role (meta dependency).
+- name: Check the signing key
+  ansible.builtin.assert:
+    that: vaultwarden_rsa_key | length == 0 or vaultwarden_rsa_key is match('-----BEGIN [A-Z ]*PRIVATE KEY-----')
+    fail_msg: vaultwarden_rsa_key must be a PEM private key, or empty
+    quiet: true
+
 - name: Create the vaultwarden directory
   become: true
   ansible.builtin.file:
@@ -9,6 +15,18 @@
     group: root
     mode: "0755"
 
+- name: Write the signing key
+  become: true
+  ansible.builtin.copy:
+    content: "{{ vaultwarden_rsa_key }}"
+    dest: "{{ vaultwarden_compose_dir }}/rsa_key.pem"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  register: _vaultwarden_rsa_key
+  when: vaultwarden_rsa_key | length > 0
+
 - name: Render the vaultwarden env (config + admin token)
   become: true
   ansible.builtin.template:
@@ -17,7 +35,6 @@
     owner: root
     group: root
     mode: "0600"
-  notify: Restart vaultwarden
 
 - name: Render the vaultwarden compose
   become: true
@@ -27,11 +44,22 @@
     owner: root
     group: root
     mode: "0600"
-  notify: Restart vaultwarden
 
+# A changed env, compose or key recreates the container here, in one step: a
+# second restart would interrupt a new version's database migrations.
 - name: Start the vaultwarden stack
   become: true
   community.docker.docker_compose_v2:
     project_src: "{{ vaultwarden_compose_dir }}"
     state: present
     pull: missing
+    recreate: "{{ 'always' if _vaultwarden_rsa_key.changed else 'auto' }}"
+
+- name: Wait for vaultwarden to answer with its database open
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ vaultwarden_http_port }}/alive"
+    status_code: 200
+  register: _vaultwarden_alive
+  until: _vaultwarden_alive.status == 200
+  retries: 60
+  delay: 2

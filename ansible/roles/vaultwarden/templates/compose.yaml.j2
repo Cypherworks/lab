@@ -8,10 +8,20 @@ services:
     env_file: ./vaultwarden.env
     logging:
       driver: {{ vaultwarden_logging_driver }}
+{% if vaultwarden_rsa_key | length > 0 %}
+    secrets:
+      - rsa_key.pem
+{% endif %}
     volumes:
       - vaultwardendata:/data
     ports:
       - "{{ vaultwarden_http_port }}:80"
 
+{% if vaultwarden_rsa_key | length > 0 %}
+secrets:
+  rsa_key.pem:
+    file: {{ vaultwarden_compose_dir }}/rsa_key.pem
+
+{% endif %}
 volumes:
   vaultwardendata:
