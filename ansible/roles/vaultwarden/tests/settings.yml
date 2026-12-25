@@ -1,10 +1,11 @@
 ---
 # Renders the env and compose and checks file uploads are switched off only
-# when asked, and that a signing key from the deploy is mounted as a file and
-# never written into either. No Docker. From ansible/:
+# when asked, that a signing key from the deploy is mounted as a file and never
+# written into either, and that a PostgreSQL login is too. No Docker. From
+# ansible/:
 #
 #   ansible-playbook -i localhost, roles/vaultwarden/tests/settings.yml
-- name: Verify Vaultwarden's upload and signing key settings
+- name: Verify Vaultwarden's upload, signing key and database settings
   hosts: localhost
   connection: local
   gather_facts: false
@@ -46,3 +47,43 @@
           - "_compose.secrets == {'rsa_key.pem': {'file': '/opt/vaultwarden/rsa_key.pem'}}"
           - _key not in _env_set + _compose_set
         fail_msg: "{{ _env_set }} {{ _compose_set }}"
+
+    - name: Render both files for a PostgreSQL pair
+      ansible.builtin.set_fact:
+        _env_pg: "{{ lookup('ansible.builtin.template', '../templates/vaultwarden.env.j2', template_vars=_pg) }}"
+        _compose_pg: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_pg) }}"
+        _url_pg: "{{ lookup('ansible.builtin.template', '../templates/database_url.j2', template_vars=_pg) }}"
+      vars:
+        _pg:
+          vaultwarden_db_hosts: [192.0.2.11, 192.0.2.12]
+          vaultwarden_db_password: "p/w:@?#%"
+          vaultwarden_db_ca_cert: test-only-ca
+
+    - name: Assert SQLite stays the default
+      ansible.builtin.assert:
+        that:
+          - _env_default is not search('DATABASE_URL')
+          - "'database_url' not in _compose_default"
+        fail_msg: "{{ _env_default }} {{ _compose_default }}"
+
+    - name: Assert the login is a mounted file that follows the leader over verified TLS
+      vars:
+        _compose: "{{ _compose_pg | from_yaml }}"
+        _query: "{{ (_url_pg | trim).split('?', 1)[1].split('&') }}"
+      ansible.builtin.assert:
+        that:
+          - "'DATABASE_URL_FILE=/run/secrets/database_url' in _env_pg.splitlines()"
+          - "_compose.services.vaultwarden.secrets == ['database_url', 'postgres_ca.crt']"
+          - "_compose.secrets.database_url.file == '/opt/vaultwarden/database_url'"
+          - "_compose.secrets['postgres_ca.crt'].file == '/opt/vaultwarden/postgres_ca.crt'"
+          - "'p/w' not in _env_pg + _compose_pg"
+          # A password's own punctuation can't end the login or the host early.
+          - >-
+            (_url_pg | trim).split('?', 1)[0] ==
+            'postgresql://vaultwarden:p%2Fw%3A%40%3F%23%25@192.0.2.11:5432,192.0.2.12:5432/vaultwarden'
+          - "'target_session_attrs=read-write' in _query"
+          - "'sslmode=verify-full' in _query"
+          - "'sslrootcert=/run/secrets/postgres_ca.crt' in _query"
+          - _query | select('match', 'connect_timeout=') | length == 1
+          - _query | select('match', 'tcp_user_timeout=') | length == 1
+        fail_msg: "{{ _env_pg }} {{ _compose_pg }}"

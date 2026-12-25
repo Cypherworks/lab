@@ -1,0 +1,7 @@
+{# Managed by the vaultwarden role. libpq tries each host and keeps the one that
+   takes writes, so the app follows a failover. The timeouts give up on a host
+   that vanished, which TCP alone would wait minutes for. #}
+{% macro escaped(value) %}{{ value | urlencode | replace('/', '%2F') }}{% endmacro %}
+postgresql://{{ escaped(vaultwarden_db_user) }}:{{ escaped(vaultwarden_db_password) }}@
+{%- for host in vaultwarden_db_hosts %}{{ host }}:{{ vaultwarden_db_port }}{{ '' if loop.last else ',' }}{% endfor -%}
+/{{ escaped(vaultwarden_db_name) }}?target_session_attrs=read-write&sslmode=verify-full&sslrootcert=/run/secrets/postgres_ca.crt&connect_timeout=5&tcp_user_timeout=15000&keepalives_idle=10&keepalives_interval=5&keepalives_count=3

@@ -1,7 +1,7 @@
 ---
-# The converge that converge.yml runs against its test host, with the values
-# it passes in. Not run by hand: it needs the systemd container that playbook
-# boots.
+# The converge that converge.yml and postgres_failover.yml run against their
+# test host, with the values they pass in. Not run by hand: it needs the
+# systemd container those playbooks boot.
 - name: Converge Vaultwarden
   hosts: all
   vars:
@@ -11,3 +11,4 @@
     - name: Apply the vaultwarden role
       ansible.builtin.include_role:
         name: vaultwarden
+        tasks_from: "{{ _tasks_from | default('main') }}"

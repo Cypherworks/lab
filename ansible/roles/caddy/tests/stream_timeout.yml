@@ -1,0 +1,161 @@
+---
+# Runs the rendered Caddyfile on real Caddy with two websocket routes to the
+# same upstream. Proves the route with a stream_timeout has its websocket
+# closed at that age while the one without stays open, so clients of a pair
+# with a preferred member go back to it after a failover. Only the DNS-01 TLS
+# line changes, as the stock image has no route53 module, so the client skips
+# verifying its internal cert. Needs Docker and internet for images. From
+# ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/caddy/tests/stream_timeout.yml
+- name: Verify a route closes websockets at its stream timeout
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: caddy-stream-timeout-test
+    _dir: "{{ playbook_dir }}/.stream_timeout"
+    _caddy_ip: 172.30.100.10
+    _client: 172.30.100.20
+    caddy_domain: timeout.test
+    caddy_acme_email: test@timeout.test
+    caddy_l4_proxies: []
+    caddy_allowed_sources: []
+    caddy_authentik_upstreams: []
+    caddy_stream_close_delay: 10s
+    caddy_bound_hosts: []
+    caddy_routes:
+      - name: limited
+        host: limited.timeout.test
+        upstream: "http://stub:8081"
+        stream_timeout: 4s
+      - name: unlimited
+        host: unlimited.timeout.test
+        upstream: "http://stub:8081"
+    # Accepts any websocket, then says nothing until the other end goes.
+    _stub: |
+      import base64, hashlib, socketserver
+      GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+      class WS(socketserver.StreamRequestHandler):
+          def handle(self):
+              key = b""
+              while True:
+                  line = self.rfile.readline().strip()
+                  if not line:
+                      break
+                  name, _, value = line.partition(b":")
+                  if name.lower() == b"sec-websocket-key":
+                      key = value.strip()
+              accept = base64.b64encode(hashlib.sha1(key + GUID).digest())
+              self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                               b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+              self.rfile.read()
+      socketserver.ThreadingTCPServer(("0.0.0.0", 8081), WS).serve_forever()
+    # Opens a websocket to the host it's given and prints whether Caddy closed
+    # it within 10 seconds, and whether it had been open for at least 3.
+    _viewer: |
+      import base64, os, socket, ssl, sys, time
+      host = sys.argv[1]
+      ctx = ssl.create_default_context()
+      ctx.check_hostname = False
+      ctx.verify_mode = ssl.CERT_NONE
+      ctx.set_alpn_protocols(["http/1.1"])
+      s = ctx.wrap_socket(socket.create_connection(("{{ _caddy_ip }}", 443)), server_hostname=host)
+      s.sendall(b"GET / HTTP/1.1\r\nHost: " + host.encode() + b"\r\nUpgrade: websocket\r\n"
+                b"Connection: Upgrade\r\nSec-WebSocket-Key: " + base64.b64encode(os.urandom(16)) + b"\r\n"
+                b"Sec-WebSocket-Version: 13\r\n\r\n")
+      opened = b" 101 " in s.recv(4096)
+      start, state = time.monotonic(), "open"
+      try:
+          while time.monotonic() - start < 10:
+              s.settimeout(max(0.1, 10 - (time.monotonic() - start)))
+              if not s.recv(4096):
+                  state = "closed"
+                  break
+      except TimeoutError:
+          pass
+      except OSError:
+          state = "closed"
+      print("upgraded" if opened else "refused", state, time.monotonic() - start >= 3)
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f caddy-timeout-caddy caddy-timeout-stub 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Create the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Render the role's Caddyfile
+      ansible.builtin.template:
+        src: ../templates/Caddyfile.j2
+        dest: "{{ _dir }}/Caddyfile"
+        mode: "0644"
+
+    - name: Swap DNS-01 for an internal issuer
+      ansible.builtin.replace:
+        path: "{{ _dir }}/Caddyfile"
+        regexp: 'dns route53'
+        replace: 'issuer internal'
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create --subnet 172.30.100.0/24 {{ _net }}
+      changed_when: true
+
+    - name: Start the upstream
+      ansible.builtin.command:
+        argv: [docker, run, -d, --name, caddy-timeout-stub, --network, "{{ _net }}", --network-alias, stub,
+               python:3.13-alpine, python3, -c, "{{ _stub }}"]
+      changed_when: true
+
+    - name: Start Caddy
+      ansible.builtin.command: >-
+        docker run -d --name caddy-timeout-caddy --network {{ _net }} --ip {{ _caddy_ip }}
+        -v {{ _dir }}/Caddyfile:/etc/caddy/Caddyfile:ro caddy:2
+      changed_when: true
+
+    - name: Wait for the Caddy listener
+      ansible.builtin.command: >-
+        docker run --rm --network {{ _net }} --ip {{ _client }} curlimages/curl:8.11.1
+        -sk -o /dev/null -w '%{http_code}' --resolve other.timeout.test:443:{{ _caddy_ip }}
+        https://other.timeout.test/
+      register: _up
+      until: _up.stdout == "200"
+      retries: 20
+      delay: 2
+      changed_when: false
+      failed_when: false
+
+    - name: Hold a websocket open on each route
+      ansible.builtin.command:
+        argv: [docker, run, --rm, --network, "{{ _net }}", --ip, "{{ _client }}",
+               python:3.13-alpine, python3, -c, "{{ _viewer }}", "{{ item }}.timeout.test"]
+      loop: [limited, unlimited]
+      register: _held
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the containers
+      ansible.builtin.shell: >-
+        docker rm -f caddy-timeout-caddy caddy-timeout-stub;
+        docker network rm {{ _net }}
+      changed_when: true
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert only the route with a timeout closed its websocket
+      ansible.builtin.assert:
+        that:
+          - _held.results | map(attribute='stdout') | list == ['upgraded closed True', 'upgraded open True']
+        fail_msg: >-
+          {{ _held.results | map(attribute='stdout') | list }}
+          {{ _held.results | map(attribute='stderr') | list }}

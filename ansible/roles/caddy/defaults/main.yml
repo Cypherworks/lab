@@ -21,6 +21,7 @@ caddy_allowed_sources: []
 # Each entry: name (matcher id), host (FQDN), and either upstream (single backend)
 # or upstreams (a list, load-balanced). Optional: lb_policy (default round_robin
 # when >1 upstream), health_uri + health_interval for active health checks,
+# stream_timeout to close websockets at an age so clients reconnect,
 # tls_skip_verify for self-signed backends, and a header_up map to rewrite headers
 # sent upstream (e.g. UniFi rejects a proxied Origin/Host).
 caddy_routes: []

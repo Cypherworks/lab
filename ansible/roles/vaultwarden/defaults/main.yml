@@ -1,7 +1,8 @@
 ---
-# Vaultwarden (Bitwarden-compatible password manager) on one Incus instance, via
-# docker compose. SQLite in the /data volume — self-contained, with the fewest
-# possible dependencies, as befits a root-of-trust service. Deliberately NOT behind
+# Vaultwarden (Bitwarden-compatible password manager) via docker compose.
+# SQLite in the /data volume by default, self-contained with the fewest possible
+# dependencies. Set vaultwarden_db_hosts for PostgreSQL instead, which lets
+# several hosts serve one vault (see the README). Deliberately NOT behind
 # Authentik forward-auth: the vault is already zero-knowledge (the master password
 # derives the encryption key; the server can't decrypt it), and fronting it with the
 # IdP whose password it stores would create a circular lock-out and break the native
@@ -27,6 +28,18 @@ vaultwarden_domain: ""
 # Losing it signs every client out; anyone holding it can forge a login token.
 # Empty leaves Vaultwarden to make its own in the /data volume.
 vaultwarden_rsa_key: ""
+
+# PostgreSQL servers as a list of addresses, each named in its server's
+# certificate. The app uses whichever takes writes, so list every member of a
+# cluster. Empty keeps SQLite.
+vaultwarden_db_hosts: []
+vaultwarden_db_port: 5432
+vaultwarden_db_name: vaultwarden
+vaultwarden_db_user: vaultwarden
+# A secret supplied by the deploy from SOPS.
+vaultwarden_db_password: ""
+# The PEM CA certificate the servers' certificates are verified against.
+vaultwarden_db_ca_cert: ""
 
 # File attachments and file Sends, which Vaultwarden keeps on the host's disk.
 # false refuses new ones; text Sends still work.

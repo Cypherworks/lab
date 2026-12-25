@@ -1,0 +1,74 @@
+---
+# Copy the vault between SQLite on this host and the PostgreSQL that
+# vaultwarden_db_* names, all or nothing. Stop every Vaultwarden using the
+# target first, and the source's too if this is the real move. The caller sets:
+#   vaultwarden_copy_to       postgres or sqlite
+#   vaultwarden_copy_sqlite   path of the SQLite file on this host
+#   vaultwarden_copy_replace  true to overwrite a target that holds a vault
+- name: Install the PostgreSQL client library
+  become: true
+  ansible.builtin.apt:
+    name: python3-psycopg2
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Copy the vault with a login that's removed afterwards
+  become: true
+  block:
+    - name: Create the working directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: vaultwarden-copy-
+      register: _vaultwarden_copy_dir
+      changed_when: false
+
+    - name: Write the PostgreSQL password
+      ansible.builtin.copy:
+        content: "*:*:*:*:{{ vaultwarden_db_password | regex_replace('([:\\\\])', '\\\\\\1') }}\n"
+        dest: "{{ _vaultwarden_copy_dir.path }}/pgpass"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      changed_when: false
+
+    - name: Write the CA cert PostgreSQL is verified against
+      ansible.builtin.copy:
+        content: "{{ vaultwarden_db_ca_cert }}"
+        dest: "{{ _vaultwarden_copy_dir.path }}/ca.crt"
+        owner: root
+        group: root
+        mode: "0600"
+      changed_when: false
+
+    - name: Copy every table and compare every row
+      ansible.builtin.script:
+        cmd: >-
+          copy-database.py --to {{ vaultwarden_copy_to }}
+          --sqlite {{ vaultwarden_copy_sqlite | quote }}
+          {{ '--replace' if vaultwarden_copy_replace | default(false) | bool else '' }}
+        executable: python3
+      environment:
+        PGHOST: "{{ vaultwarden_db_hosts | join(',') }}"
+        PGPORT: "{{ vaultwarden_db_port | string }}"
+        PGDATABASE: "{{ vaultwarden_db_name }}"
+        PGUSER: "{{ vaultwarden_db_user }}"
+        PGPASSFILE: "{{ _vaultwarden_copy_dir.path }}/pgpass"
+        PGSSLMODE: verify-full
+        PGSSLROOTCERT: "{{ _vaultwarden_copy_dir.path }}/ca.crt"
+        PGTARGETSESSIONATTRS: read-write
+        PGCONNECT_TIMEOUT: "5"
+      register: vaultwarden_copy
+      changed_when: true
+
+    - name: Show what was copied
+      ansible.builtin.debug:
+        msg: "{{ vaultwarden_copy.stdout_lines }}"
+  always:
+    - name: Remove the login
+      ansible.builtin.file:
+        path: "{{ _vaultwarden_copy_dir.path }}"
+        state: absent
+      changed_when: false
+      when: _vaultwarden_copy_dir.path is defined

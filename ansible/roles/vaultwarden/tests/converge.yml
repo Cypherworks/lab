@@ -45,7 +45,8 @@
     _state: |
       set -eo pipefail
       in_target() { {{ _in_target }} sh -c "$1"; }
-      starts=$(in_target 'docker events --since 0 --until "$(date +%s)" --filter type=container --filter event=start')
+      # Up to the next second, or a start within this one isn't counted.
+      starts=$(in_target 'docker events --since 0 --until "$(($(date +%s) + 1))" --filter type=container --filter event=start')
       echo "starts: $(grep -c 'name=vaultwarden-vaultwarden-1[,)]' <<<"$starts" || true)"
       echo "image: $(in_target 'docker inspect -f "{{ '{{' }}.Config.Image{{ '}}' }}" vaultwarden-vaultwarden-1')"
       echo "limits: $(in_target 'docker inspect -f "{{ '{{' }}json .Config.Env{{ '}}' }}" vaultwarden-vaultwarden-1' | grep -o '[A-Z_]*_LIMIT=0' | sort | xargs)"

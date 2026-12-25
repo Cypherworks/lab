@@ -1,6 +1,9 @@
-{# Managed by the vaultwarden role. Single Vaultwarden container, SQLite in /data.
+{# Managed by the vaultwarden role. One Vaultwarden container. Its database is
+   SQLite in /data, or PostgreSQL when vaultwarden_db_hosts is set.
    Config + the admin token come from ./vaultwarden.env (compose interpolates that
    file, so the argon2 token's $ chars are doubled there — see the env template). #}
+{% set secret_files = (['rsa_key.pem'] if vaultwarden_rsa_key | length > 0 else [])
+   + (['database_url', 'postgres_ca.crt'] if vaultwarden_db_hosts | length > 0 else []) %}
 services:
   vaultwarden:
     image: {{ vaultwarden_image }}
@@ -8,19 +11,23 @@ services:
     env_file: ./vaultwarden.env
     logging:
       driver: {{ vaultwarden_logging_driver }}
-{% if vaultwarden_rsa_key | length > 0 %}
+{% if secret_files %}
     secrets:
-      - rsa_key.pem
+{% for name in secret_files %}
+      - {{ name }}
+{% endfor %}
 {% endif %}
     volumes:
       - vaultwardendata:/data
     ports:
       - "{{ vaultwarden_http_port }}:80"
 
-{% if vaultwarden_rsa_key | length > 0 %}
+{% if secret_files %}
 secrets:
-  rsa_key.pem:
-    file: {{ vaultwarden_compose_dir }}/rsa_key.pem
+{% for name in secret_files %}
+  {{ name }}:
+    file: {{ vaultwarden_compose_dir }}/{{ name }}
+{% endfor %}
 
 {% endif %}
 volumes:

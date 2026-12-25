@@ -1,0 +1,28 @@
+---
+# For several hosts on one database. A new version changes the tables as it
+# starts, which breaks an older one still running, so stop every host before
+# any of them upgrades. Does nothing while the image stays the same.
+- name: Look for a stack from an earlier run
+  become: true
+  ansible.builtin.stat:
+    path: "{{ vaultwarden_compose_dir }}/compose.yaml"
+  register: _vaultwarden_compose
+
+- name: Read the running version
+  become: true
+  ansible.builtin.command:
+    cmd: docker compose ps --format {% raw %}'{{.Image}}'{% endraw %}
+    chdir: "{{ vaultwarden_compose_dir }}"
+  register: _vaultwarden_running
+  changed_when: false
+  when: _vaultwarden_compose.stat.exists
+
+- name: Stop the old version
+  become: true
+  community.docker.docker_compose_v2:
+    project_src: "{{ vaultwarden_compose_dir }}"
+    state: stopped
+  when:
+    - _vaultwarden_compose.stat.exists
+    - _vaultwarden_running.stdout | length > 0
+    - _vaultwarden_running.stdout != vaultwarden_image

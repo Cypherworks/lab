@@ -6,6 +6,15 @@
     fail_msg: vaultwarden_rsa_key must be a PEM private key, or empty
     quiet: true
 
+- name: Check the PostgreSQL login
+  ansible.builtin.assert:
+    that:
+      - vaultwarden_db_password | length > 0
+      - vaultwarden_db_ca_cert is match('-----BEGIN CERTIFICATE-----')
+    fail_msg: vaultwarden_db_hosts needs vaultwarden_db_password and a PEM vaultwarden_db_ca_cert
+    quiet: true
+  when: vaultwarden_db_hosts | length > 0
+
 - name: Create the vaultwarden directory
   become: true
   ansible.builtin.file:
@@ -27,6 +36,29 @@
   register: _vaultwarden_rsa_key
   when: vaultwarden_rsa_key | length > 0
 
+- name: Write the PostgreSQL login
+  become: true
+  ansible.builtin.template:
+    src: database_url.j2
+    dest: "{{ vaultwarden_compose_dir }}/database_url"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  register: _vaultwarden_database_url
+  when: vaultwarden_db_hosts | length > 0
+
+- name: Write the CA cert PostgreSQL is verified against
+  become: true
+  ansible.builtin.copy:
+    content: "{{ vaultwarden_db_ca_cert }}"
+    dest: "{{ vaultwarden_compose_dir }}/postgres_ca.crt"
+    owner: root
+    group: root
+    mode: "0644"
+  register: _vaultwarden_postgres_ca
+  when: vaultwarden_db_hosts | length > 0
+
 - name: Render the vaultwarden env (config + admin token)
   become: true
   ansible.builtin.template:
@@ -45,15 +77,17 @@
     group: root
     mode: "0600"
 
-# A changed env, compose or key recreates the container here, in one step: a
-# second restart would interrupt a new version's database migrations.
+# A changed env, compose or secret file recreates the container here, in one
+# step: a second restart would interrupt a new version's database migrations.
 - name: Start the vaultwarden stack
   become: true
   community.docker.docker_compose_v2:
     project_src: "{{ vaultwarden_compose_dir }}"
     state: present
     pull: missing
-    recreate: "{{ 'always' if _vaultwarden_rsa_key.changed else 'auto' }}"
+    recreate: >-
+      {{ 'always' if _vaultwarden_rsa_key.changed or _vaultwarden_database_url.changed
+      or _vaultwarden_postgres_ca.changed else 'auto' }}
 
 - name: Wait for vaultwarden to answer with its database open
   ansible.builtin.uri:

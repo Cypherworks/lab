@@ -1,0 +1,262 @@
+---
+# Converges the role, first on SQLite and then on postgres_patroni's test
+# cluster in synchronous mode, from a systemd host at the address that
+# cluster's database admits. Proves the vault moves over with
+# tasks/copy_database.yml and leaves no login behind, a re-run changes
+# nothing, the login sits only in a root-only file, stop_before_upgrade.yml
+# stops the app for a new image and only then, missing database settings
+# fail the run, and with the leader killed the app follows the new one by
+# itself, without a restart. Prints how long that took. Can't run alongside
+# postgres_patroni's tests. Needs what they and converge.yml need. From
+# ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
+#     roles/vaultwarden/tests/postgres_failover.yml
+- name: Verify Vaultwarden on a Patroni cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  environment:
+    ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+  vars_files:
+    - ../../postgres_patroni/tests/estate.yml
+  vars:
+    _pg_tests: "{{ playbook_dir | dirname | dirname }}/postgres_patroni/tests"
+    _target: "{{ _app }}"
+    _in_target: docker exec {{ _target }}
+    _sqlite: /var/lib/docker/volumes/vaultwarden_vaultwardendata/_data/db.sqlite3
+    _stack: "{{ _in_target }} docker compose --project-directory /opt/vaultwarden"
+    _converge_vault: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker {{ playbook_dir }}/converge_target.yml
+    _lite_vars:
+      vaultwarden_domain: http://127.0.0.1:8080
+    _pg_vars:
+      vaultwarden_domain: http://127.0.0.1:8080
+      vaultwarden_db_hosts: "{{ _nodes | map('extract', _ips) | list }}"
+      vaultwarden_db_name: authentik
+      vaultwarden_db_user: authentik
+      vaultwarden_db_password: test-only-app
+      vaultwarden_db_ca_cert: "{{ _ca.stdout }}\n"
+    _leader_node: "{{ _ips | dict2items | selectattr('value', 'equalto', _leader.stdout) | map(attribute='key') | first }}"
+    _alive_py: >-
+      import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080/alive', timeout=40).status)
+    _starts: "{{ _in_target }} docker inspect -f '{{ '{{' }}.State.StartedAt{{ '}}' }}' vaultwarden-vaultwarden-1"
+  tasks:
+    # Before the estate, which can't remake its network with this one on it.
+    - name: Clear an app host a failed run left behind
+      ansible.builtin.command: docker rm -f {{ _target }}
+      changed_when: false
+      failed_when: false
+
+    - name: Start the database's test estate, without its app client
+      ansible.builtin.include_tasks: "{{ _pg_tests }}/cluster.yml"
+      vars:
+        _clients: ["{{ _stranger }}"]
+
+    - name: Boot the app's host at the client address, with its own dockerd
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name={{ _target }}
+          - --hostname={{ _target }}
+          - --network={{ _net }}
+          - --ip={{ _ips[_app] }}
+          - --privileged
+          - --cgroupns=host
+          - --volume=/sys/fs/cgroup:/sys/fs/cgroup:rw
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          # Inner overlays can't sit on the outer one (Docker 29: containerd).
+          - --tmpfs=/var/lib/docker
+          - --tmpfs=/var/lib/containerd
+          - debian:13
+          - sh
+          - -c
+          - >-
+            rm -f /usr/sbin/policy-rc.d && apt-get update -qq
+            && apt-get install -y -qq systemd systemd-sysv python3 && exec /lib/systemd/systemd
+      changed_when: true
+
+    - name: Build the cluster in synchronous mode
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - -i
+          - "{{ _nodes | join(',') }},"
+          - -c
+          - community.docker.docker
+          - "{{ _pg_tests }}/converge.yml"
+          - -e
+          - '{"patroni_synchronous_mode": true}'
+      changed_when: true
+
+    - name: Read the CA cert the cluster's certs come from
+      ansible.builtin.command: docker exec {{ _nodes[0] }} cat /etc/patroni/tls/postgres-ca.crt
+      register: _ca
+      changed_when: false
+
+    - name: Wait for the app's host to finish booting
+      ansible.builtin.command: "{{ _in_target }} systemctl is-system-running"
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 80
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: Converge on SQLite, as the vault starts out
+      ansible.builtin.command:
+        argv: "{{ (_converge_vault | split) + ['-e', _lite_vars | to_json] }}"
+      changed_when: true
+
+    - name: Converge on PostgreSQL, which makes its tables
+      ansible.builtin.command:
+        argv: "{{ (_converge_vault | split) + ['-e', _pg_vars | to_json] }}"
+      changed_when: true
+
+    - name: Stop the app and fill the SQLite vault
+      ansible.builtin.shell: >-
+        {{ _stack }} stop
+        && docker exec -i {{ _target }} python3 - {{ _sqlite }} < {{ playbook_dir }}/seed_vault.py
+      changed_when: true
+
+    - name: Copy the vault into PostgreSQL
+      ansible.builtin.command:
+        argv: >-
+          {{ (_converge_vault | split) + ['-e', _pg_vars | combine({'_tasks_from': 'copy_database',
+          'vaultwarden_copy_to': 'postgres', 'vaultwarden_copy_sqlite': _sqlite}) | to_json] }}
+      register: _copied
+      changed_when: true
+      failed_when: false
+
+    - name: Start the app on the copied vault
+      ansible.builtin.command:
+        argv: "{{ (_converge_vault | split) + ['-e', _pg_vars | to_json] }}"
+      changed_when: true
+
+    - name: Converge again with nothing changed
+      ansible.builtin.command:
+        argv: "{{ (_converge_vault | split) + ['-e', _pg_vars | to_json] }}"
+      register: _again
+      changed_when: false
+
+    - name: Look for the database password on the host
+      ansible.builtin.shell: >-
+        {{ _in_target }} grep -rl test-only-app /opt/vaultwarden /tmp /root /etc
+        | xargs -n1 {{ _in_target }} stat -c '%n %a %U'
+      register: _login
+      changed_when: false
+
+    - name: Ask to stop for an upgrade, to the same image and then another
+      ansible.builtin.command:
+        argv: >-
+          {{ (_converge_vault | split) + ['-e',
+          _pg_vars | combine({'_tasks_from': 'stop_before_upgrade'}, item) | to_json] }}
+      loop:
+        - {}
+        - { vaultwarden_image: "vaultwarden/server:test-only-newer" }
+      loop_control:
+        label: "{{ item.vaultwarden_image | default('the same image') }}"
+      register: _stops
+      changed_when: true
+
+    - name: Read whether the new image stopped it
+      ansible.builtin.command: "{{ _stack }} ps -q"
+      register: _stopped
+      changed_when: false
+
+    - name: Converge without the database password
+      ansible.builtin.command:
+        argv: "{{ (_converge_vault | split) + ['-e', _pg_vars | combine({'vaultwarden_db_password': ''}) | to_json] }}"
+      register: _no_password
+      changed_when: false
+      failed_when: false
+
+    - name: Start the app again
+      ansible.builtin.command:
+        argv: "{{ (_converge_vault | split) + ['-e', _pg_vars | to_json] }}"
+      changed_when: true
+
+    - name: Find the leader
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _nodes[0] }}", python3, -c, "{{ _leader_py }}"]
+      register: _leader
+      until: _leader.rc == 0
+      retries: 20
+      delay: 3
+      changed_when: false
+
+    - name: Note when the app started
+      ansible.builtin.command: "{{ _starts }}"
+      register: _before
+      changed_when: false
+
+    - name: Kill the leader
+      ansible.builtin.command: docker kill {{ _leader_node }}
+      changed_when: true
+
+    # The pool may still hand out a good connection, so wait for five in a row.
+    - name: Time how long the app takes to follow the new leader
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          start=$SECONDS; good=0
+          while [ $good -lt 5 ] && [ $((SECONDS - start)) -lt 180 ]; do
+            if [ "$({{ _in_target }} python3 -c "{{ _alive_py }}" 2>/dev/null)" = 200 ]; then good=$((good + 1)); else good=0; fi
+            sleep 1
+          done
+          echo "$good $((SECONDS - start))"
+      register: _followed
+      changed_when: false
+
+    - name: Show how long it took
+      ansible.builtin.debug:
+        msg: "answering again {{ _followed.stdout.split()[1] }}s after the leader was killed"
+
+    - name: Read when the app started now
+      ansible.builtin.command: "{{ _starts }}"
+      register: _after
+      changed_when: false
+
+    - name: Read the vault on the new leader
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ _nodes | difference([_leader_node]) | first }}"
+          - su
+          - postgres
+          - -c
+          - psql -d authentik -qAtc 'select pg_is_in_recovery(), count(*) from users'
+      register: _vault
+      changed_when: false
+
+    - name: Assert the app moved to PostgreSQL and followed its failover
+      ansible.builtin.assert:
+        that:
+          - _copied.rc == 0
+          - "'copied 62 rows in 31 tables from SQLite to PostgreSQL' in _copied.stdout"
+          - "'test-only-app' not in _copied.stdout + _copied.stderr"
+          - _again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _login.stdout_lines == ['/opt/vaultwarden/database_url 600 root']
+          - _stops.results[0].stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _stops.results[1].stdout is search(_target ~ ' +: ok=\d+ +changed=1 ')
+          - _stopped.stdout == ''
+          - _no_password.rc != 0
+          - "'vaultwarden_db_hosts needs vaultwarden_db_password' in _no_password.stdout"
+          - _followed.stdout.split()[0] == '5'
+          - _after.stdout == _before.stdout
+          - _vault.stdout == 'f|2'
+        fail_msg: >-
+          copied={{ _copied.stdout[-600:] }} again={{ _again.stdout[-300:] }} login={{ _login.stdout_lines }}
+          stops={{ _stops.results | map(attribute='stdout') | map('regex_search', 'ok=.*') | list }}
+          stopped={{ _stopped.stdout }} no_password={{ _no_password.stdout[-400:] }}
+          followed={{ _followed.stdout }} before={{ _before.stdout }} after={{ _after.stdout }} vault={{ _vault.stdout }}
+
+    - name: Remove the test estate
+      ansible.builtin.shell: >-
+        docker rm -f {{ (_nodes + _clients + [_etcd, _bao, _ssm]) | join(' ') }}
+        2>/dev/null; docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false

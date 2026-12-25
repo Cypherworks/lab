@@ -1,0 +1,206 @@
+---
+# Copies a vault from SQLite to PostgreSQL and back with copy-database.py, on
+# tables the role's default Vaultwarden image made, every table seeded
+# (seed_vault.py), as a database owner who isn't a superuser. Proves it
+# refuses while an app is connected, refuses a row whose parent is missing and
+# leaves the target empty without printing a value, refuses to overwrite a
+# vault unless told to, brings back exactly what went in (times to the
+# microsecond, as PostgreSQL keeps them), and that Vaultwarden starts on both
+# copies. Needs Docker, and internet for the images. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/vaultwarden/tests/copy_database.yml
+- name: Verify a vault survives the copy to PostgreSQL and back
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../defaults/main.yml
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: vaultwarden-copy-test
+    _data: vaultwarden-copy-data
+    _pg: vaultwarden-copy-pg
+    _tool: vaultwarden-copy-tool
+    _lite_app: vaultwarden-copy-lite-app
+    _pg_app: vaultwarden-copy-pg-app
+    _url: "postgresql://vault:test-only@{{ _pg }}/vault"
+    _copy: >-
+      docker exec -e PGHOST={{ _pg }} -e PGDATABASE=vault -e PGUSER=vault -e PGPASSWORD=test-only
+      {{ _tool }} python3 /role/files/copy-database.py
+    # Every row of every table, times cut to the microsecond.
+    _same_py: |
+      import re, sqlite3, sys
+      def rows(path):
+          db = sqlite3.connect(path)
+          tables = [r[0] for r in db.execute("select name from sqlite_master where type = 'table'")
+                    if not r[0].startswith(("sqlite_", "__"))]
+          cut = lambda v: v[:26] if isinstance(v, str) and re.match(r"\d{4}-\d\d-\d\d \d\d:", v) else v
+          return {t: sorted(repr([cut(v) for v in r]) for r in db.execute(f'select * from "{t}"')) for t in tables}
+      before, after = rows(sys.argv[1]), rows(sys.argv[2])
+      print(len(before), sum(map(len, before.values())), before == after)
+    _clear: >-
+      docker rm -fv {{ _pg }} {{ _tool }} {{ _lite_app }} {{ _pg_app }} 2>/dev/null;
+      docker volume rm {{ _data }} 2>/dev/null; docker network rm {{ _net }} 2>/dev/null
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: "{{ _clear }}; true"
+      changed_when: false
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create {{ _net }}
+      changed_when: true
+
+    - name: Start PostgreSQL and a host to copy from
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - docker run -d --name {{ _pg }} --network {{ _net }} -e POSTGRES_PASSWORD=test-only-superuser postgres:16
+        - >-
+          docker run -d --name {{ _tool }} --network {{ _net }} -v {{ _data }}:/data
+          -v {{ playbook_dir | dirname }}:/role:ro debian:13 sh -c
+          'apt-get update -qq && apt-get install -y -qq python3-psycopg2 && touch /ready && exec sleep infinity'
+      loop_control:
+        label: ""
+      changed_when: true
+
+    # Over TCP, as the image's first boot answers only on the socket.
+    - name: Wait for both
+      ansible.builtin.command: "{{ item }}"
+      register: _ready
+      until: _ready.rc == 0
+      retries: 60
+      delay: 2
+      changed_when: false
+      loop:
+        - docker exec {{ _pg }} pg_isready -h 127.0.0.1 -U postgres
+        - docker exec {{ _tool }} test -f /ready
+
+    - name: Create the database and an owner with no other rights
+      ansible.builtin.command: docker exec {{ _pg }} psql -U postgres -v ON_ERROR_STOP=1 -qc "{{ item }}"
+      loop:
+        - create role vault login password 'test-only'
+        - create database vault owner vault
+      changed_when: true
+
+    - name: Start Vaultwarden on each, to make its tables
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - docker run -d --name {{ _lite_app }} -v {{ _data }}:/data {{ vaultwarden_image }}
+        # It won't start on a volume Docker made for it unless told it may.
+        - >-
+          docker run -d --name {{ _pg_app }} --network {{ _net }} -e DATABASE_URL={{ _url }}
+          -e I_REALLY_WANT_VOLATILE_STORAGE=true {{ vaultwarden_image }}
+      changed_when: true
+
+    - name: Wait for each to answer
+      ansible.builtin.command: docker exec {{ item }} curl -sf http://127.0.0.1/alive
+      register: _made
+      until: _made.rc == 0
+      retries: 30
+      delay: 2
+      changed_when: false
+      loop: ["{{ _lite_app }}", "{{ _pg_app }}"]
+
+    - name: Stop the SQLite one
+      ansible.builtin.command: docker stop {{ _lite_app }}
+      changed_when: true
+
+    - name: Keep an empty copy, seed the vault, and spoil another with folders nobody owns
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ _tool }}"
+          - sh
+          - -ec
+          - |
+            cd /data
+            cp db.sqlite3 back.sqlite3
+            python3 /role/tests/seed_vault.py db.sqlite3
+            cp db.sqlite3 orphan.sqlite3
+            python3 -c "import sqlite3; d = sqlite3.connect('orphan.sqlite3'); d.execute(\"update folders set user_uuid = 'test-only-nobody'\"); d.commit()"
+      register: _seeded
+      changed_when: true
+
+    - name: Try the copy while Vaultwarden is still on PostgreSQL
+      ansible.builtin.command: "{{ _copy }} --to postgres --sqlite /data/db.sqlite3"
+      register: _in_use
+      changed_when: false
+      failed_when: false
+
+    - name: Stop it
+      ansible.builtin.command: docker stop {{ _pg_app }}
+      changed_when: true
+
+    - name: Try to copy the spoiled vault
+      ansible.builtin.command: "{{ _copy }} --to postgres --sqlite /data/orphan.sqlite3"
+      register: _orphan
+      changed_when: false
+      failed_when: false
+
+    - name: Count what it left
+      ansible.builtin.command: docker exec {{ _pg }} psql -U postgres -d vault -qAtc 'select count(*) from users'
+      register: _left
+      changed_when: false
+
+    - name: Copy the vault, then again without and with leave to overwrite
+      ansible.builtin.command: "{{ _copy }} --to postgres --sqlite /data/db.sqlite3 {{ item }}"
+      loop: ["", "", --replace]
+      loop_control:
+        label: "{{ item | default('no option', true) }}"
+      register: _copies
+      changed_when: true
+      failed_when: false
+
+    - name: Copy it back into the empty file
+      ansible.builtin.command: "{{ _copy }} --to sqlite --sqlite /data/back.sqlite3"
+      register: _back
+      changed_when: true
+      failed_when: false
+
+    - name: Compare what came back with what went in
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _tool }}", python3, -c, "{{ _same_py }}", /data/db.sqlite3, /data/back.sqlite3]
+      register: _same
+      changed_when: false
+
+    - name: Start Vaultwarden on both copies
+      ansible.builtin.shell: >-
+        docker exec {{ _tool }} mv /data/back.sqlite3 /data/db.sqlite3
+        && docker start {{ _lite_app }} {{ _pg_app }}
+      changed_when: true
+
+    - name: Wait for each to answer on its copy
+      ansible.builtin.command: docker exec {{ item }} curl -sf http://127.0.0.1/alive
+      register: _started
+      until: _started.rc == 0
+      retries: 30
+      delay: 2
+      changed_when: false
+      loop: ["{{ _lite_app }}", "{{ _pg_app }}"]
+
+    - name: Assert the vault came through whole and every unsafe copy was refused
+      vars:
+        _done: copied 62 rows in 31 tables from
+      ansible.builtin.assert:
+        that:
+          - _seeded.stdout == 'seeded 62 rows in 31 tables'
+          - _in_use.rc == 1
+          - "'something is still connected' in _in_use.stderr"
+          - _orphan.rc == 1
+          - "'foreign key constraint' in _orphan.stderr"
+          - "'test-only-nobody' not in _orphan.stdout + _orphan.stderr"
+          - _left.stdout == '0'
+          - _copies.results | map(attribute='rc') | list == [0, 1, 0]
+          - _copies.results[0].stdout is match(_done ~ ' SQLite to PostgreSQL')
+          - "'already holds a vault' in _copies.results[1].stderr"
+          - _copies.results[2].stdout == _copies.results[0].stdout
+          - _back.rc == 0
+          - _back.stdout is match(_done ~ ' PostgreSQL to SQLite')
+          - _same.stdout == '31 62 True'
+        fail_msg: >-
+          seeded={{ _seeded.stdout }} in_use={{ _in_use.stderr }} orphan={{ _orphan.stderr }} left={{ _left.stdout }}
+          copies={{ _copies.results | map(attribute='stderr') | list }} back={{ _back.stderr }} same={{ _same.stdout }}
+
+    - name: Remove the test estate
+      ansible.builtin.shell: "{{ _clear }}; true"
+      changed_when: false
