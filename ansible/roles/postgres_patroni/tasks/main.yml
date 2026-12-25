@@ -170,6 +170,8 @@
     name: "{{ item.owner }}"
     password: "{{ item.password }}"
     conn_limit: "{{ item.conn_limit | default(-1) }}"
+    configuration: >-
+      {{ {'synchronous_commit': item.synchronous_commit} if item.synchronous_commit is defined else {} }}
     login_host: "{{ patroni_leader_ip }}"
     login_user: postgres
     login_password: "{{ patroni_superuser_password }}"
@@ -198,3 +200,28 @@
     label: "{{ item.name }}"
   no_log: true
   when: patroni_leader_ip is defined
+
+# This setting lives in etcd, so one member sets it for the cluster. It comes
+# last, once any owner's synchronous_commit opt-out is in place.
+- name: Read the cluster's dynamic settings
+  run_once: true
+  ansible.builtin.uri:
+    url: "http://{{ patroni_this_ip }}:{{ patroni_rest_port }}/config"
+    return_content: true
+  register: patroni_dynamic_config
+  when: patroni_leader_ip is defined
+
+- name: Turn synchronous mode on or off
+  run_once: true
+  ansible.builtin.uri:
+    url: "http://{{ patroni_this_ip }}:{{ patroni_rest_port }}/config"
+    method: PATCH
+    url_username: "{{ patroni_rest_user }}"
+    url_password: "{{ patroni_rest_password }}"
+    force_basic_auth: true
+    body_format: json
+    body: "{{ {'synchronous_mode': patroni_synchronous_mode | bool} }}"
+  changed_when: true
+  when:
+    - patroni_leader_ip is defined
+    - (patroni_dynamic_config.json.synchronous_mode | default(false) | bool) != (patroni_synchronous_mode | bool)

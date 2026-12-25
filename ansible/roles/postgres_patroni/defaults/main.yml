@@ -23,7 +23,8 @@ patroni_version: "3.3.2"
 
 # The cluster's members as [{name, ip}]. Site data, set by the deploy.
 patroni_members: []
-# [{name, owner, password, client_ips, conn_limit}]. Site data; see README.
+# [{name, owner, password, client_ips, conn_limit, synchronous_commit}]. Site
+# data; see README.
 patroni_databases: []
 # DNS name in every member's cert, for clients that dial the database by name.
 patroni_tls_service_name: ""
@@ -37,6 +38,10 @@ patroni_ttl: 30
 patroni_loop_wait: 10
 patroni_retry_timeout: 10
 patroni_max_connections: 200
+
+# Commits wait for the standby, and only a standby that was in sync is promoted.
+# See the README for what that costs.
+patroni_synchronous_mode: false
 
 # This node's VLAN-30 address (single-homed containers self-report correctly).
 patroni_this_ip: "{{ ansible_default_ipv4.address }}"

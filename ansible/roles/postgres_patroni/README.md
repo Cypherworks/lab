@@ -26,7 +26,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `patroni_venv` | `/opt/patroni` | Virtualenv Patroni is installed into. |
 | `patroni_version` | `3.3.2` | Pinned Patroni version. |
 | `patroni_members` | `[]` | The members as `[{name, ip}]`. Each may log in as `postgres` and `replicator`, over TLS, from its own address. Site data. |
-| `patroni_databases` | `[]` | Each app's database as `[{name, owner, password, client_ips, conn_limit}]`. The leader creates `owner` with `password` (from SOPS) and `conn_limit` (optional; unset is no limit), then `name` owned by it. `owner` may log in to `name` only, over TLS, from each `client_ips` address. Site data. |
+| `patroni_databases` | `[]` | Each app's database as `[{name, owner, password, client_ips, conn_limit, synchronous_commit}]`. The leader creates `owner` with `password` (from SOPS) and `conn_limit` (optional; unset is no limit) and `synchronous_commit` (optional; `local` stops this owner's commits waiting for the standby, `on` undoes that), then `name` owned by it. `owner` may log in to `name` only, over TLS, from each `client_ips` address. Site data. |
 | `patroni_tls_service_name` | `""` | DNS name in every member's cert, for clients that dial the database by name. Each cert also carries its member's IP. |
 | `patroni_tls_dir` | `{{ patroni_conf_dir }}/tls` | Holds `postgres.crt`, `postgres.key` and `postgres-ca.crt`. |
 | `patroni_rest_user` | `patroni` | Patroni REST API username. |
@@ -35,6 +35,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 | `patroni_loop_wait` | `10` | Patroni control-loop interval (seconds). |
 | `patroni_retry_timeout` | `10` | DCS/Postgres operation retry timeout (seconds). |
 | `patroni_max_connections` | `200` | Postgres `max_connections`. |
+| `patroni_synchronous_mode` | `false` | Whether commits wait for the standby. See Synchronous mode. |
 | `patroni_this_ip` | `{{ ansible_default_ipv4.address }}` | This node's address for REST and Postgres listen/advertise. |
 
 Required from inventory (no default): `patroni_etcd_hosts` — the etcd endpoint list for `etcd3.hosts`.
@@ -67,6 +68,17 @@ Patroni writes the whole `pg_hba.conf` from `postgresql.pg_hba` on every start a
 - `hostssl <name> <owner>` from each of a database's `client_ips` `/32`, for each of `patroni_databases`.
 
 Every host line is `scram-sha-256`, and the server's minimum is TLS 1.3. Patroni's own superuser and replication connections use `sslmode=verify-full` against `postgres-ca.crt`, dialling members by IP, which each cert carries.
+
+11. `run_once`: reads the cluster's dynamic settings and, if they differ, sets `synchronous_mode` through Patroni's REST API. It's kept in etcd, so this reaches a cluster that already exists.
+
+## Synchronous mode
+
+By default replication is asynchronous, so a failover can lose the last commits: up to `maximum_lag_on_failover` (1 MiB of WAL), plus whatever was written since the leader last reported its position. With `patroni_synchronous_mode: true` a commit waits until the standby has it, and Patroni promotes only a standby that was in sync, so an acknowledged commit survives losing the leader. It costs two things:
+
+- When the standby dies without warning, commits wait until Patroni drops it: its etcd key has to expire (`patroni_ttl`) and the leader's next loop has to run (`patroni_loop_wait`), about 40 seconds at the defaults. They then complete, and the leader carries on alone. A clean stop or restart of the standby doesn't stall commits.
+- With the standby already down or out of sync, losing the leader too means no automatic failover.
+
+An owner with `synchronous_commit: local` doesn't wait and can lose its last commits in a failover, as in asynchronous mode. A connection already open keeps its old setting until it reconnects.
 
 ## Example
 
@@ -106,12 +118,14 @@ Every host line is `scram-sha-256`, and the server's minimum is TLS 1.3. Patroni
 
 ## Tests
 
-Both need Docker, git, the AWS CLI and internet for images, debs and pip, and can't run at the same time. From `ansible/`:
+All need Docker, git, the AWS CLI and internet for images, debs and pip, and can't run at the same time. From `ansible/`:
 
 - `tests/tls.yml` builds a cluster with the role as it was before hardening, then applies this one while an app writes on the default `sslmode`. It checks no write fails, TLS 1.3 is on, `pg_hba` is exactly the list above, verify-full works by name and every other way in is refused, Patroni and replication use TLS, a new cert is served without a restart, a switchover streams over TLS, and a re-run changes nothing.
 - `tests/bootstrap.yml` builds a cluster from nothing with this role and checks the replica streams over TLS, the app logs in by name and a re-run changes nothing.
+- `tests/synchronous_mode.yml` turns synchronous mode on for a running cluster. It freezes the standby and times an ordinary write and an opted-out one, kills the leader straight after a commit and checks the new leader has it, then turns the mode off.
 
 ```sh
+ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, roles/postgres_patroni/tests/synchronous_mode.yml
 ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, roles/postgres_patroni/tests/tls.yml
 ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, roles/postgres_patroni/tests/bootstrap.yml
 ```

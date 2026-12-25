@@ -1,0 +1,210 @@
+---
+# Builds a cluster with this role's defaults, then turns synchronous_mode on
+# with one database's owner opted out, as a deploy does to a live cluster.
+# Proves it's off until asked for; turning it on makes the replica a sync
+# standby and a re-run changes nothing; with the standby frozen, the opted-out
+# owner's write returns at once and the other's waits, then completes; the
+# write acknowledged last before the leader is killed is on the new leader;
+# and turning it off again leaves no sync standby.
+# Needs what tls.yml needs, and can't run alongside it. From ansible/:
+#
+#   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
+#     roles/postgres_patroni/tests/synchronous_mode.yml
+- name: Verify synchronous_mode on a running cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  environment:
+    ANSIBLE_ROLES_PATH: "{{ playbook_dir | dirname | dirname }}"
+  vars_files:
+    - estate.yml
+    - vars.yml
+  vars:
+    # The app writes to authentik and waits for the standby; incidents doesn't.
+    _on:
+      patroni_synchronous_mode: true
+      patroni_databases:
+        - "{{ patroni_databases[0] }}"
+        - "{{ patroni_databases[1] | combine({'synchronous_commit': 'local'}) }}"
+    _converge_on: "{{ (_converge | split) + ['-e', _on | to_json] }}"
+    _leader_node: "{{ _ips | dict2items | selectattr('value', 'equalto', _leader.stdout) | map(attribute='key') | first }}"
+    _standby_node: "{{ _nodes | difference([_leader_node]) | first }}"
+    _cluster_py: >-
+      import json, sys, urllib.request;
+      c = json.load(urllib.request.urlopen('http://' + sys.argv[1] + ':8008/cluster'));
+      print(' '.join(sorted(m['role'] + '=' + m['state'] for m in c['members'])))
+    _config_py: >-
+      import json, sys, urllib.request;
+      c = json.load(urllib.request.urlopen('http://' + sys.argv[1] + ':8008/config'));
+      print(c.get('synchronous_mode', 'unset'))
+    # Runs one statement as an app and prints how many seconds it took.
+    _timed: >-
+      s=$(date +%s); psql "host=$0 dbname=$1 user=$1 password=$2 connect_timeout=5"
+      -v ON_ERROR_STOP=1 -qAtc "$3" >&2 || exit 1; e=$(date +%s); echo $((e - s))
+    # Dead standby: its etcd key lasts ttl, then the leader's next loop.
+    _longest_stall: 45
+  tasks:
+    - name: Start the test estate
+      ansible.builtin.include_tasks: cluster.yml
+
+    - name: Build the cluster with the role's defaults
+      ansible.builtin.command: "{{ _converge }}"
+      changed_when: true
+
+    - name: Find the leader
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _nodes[0] }}", python3, -c, "{{ _leader_py }}"]
+      register: _leader
+      until: _leader.rc == 0
+      retries: 20
+      delay: 3
+      changed_when: false
+
+    - name: Read the setting and the members' roles by default
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _nodes[0] }}", python3, -c, "{{ item }}", "{{ _leader.stdout }}"]
+      loop: ["{{ _config_py }}", "{{ _cluster_py }}"]
+      loop_control:
+        label: ""
+      register: _default
+      until: item == _config_py or _default.stdout == 'leader=running replica=streaming'
+      retries: 20
+      delay: 3
+      changed_when: false
+
+    - name: Synchronous mode is off until asked for
+      ansible.builtin.assert:
+        that:
+          - _default.results | map(attribute='stdout') | list == ['unset', 'leader=running replica=streaming']
+        quiet: true
+
+    - name: Turn synchronous mode on, with incidents opted out
+      ansible.builtin.command:
+        argv: "{{ _converge_on }}"
+      changed_when: true
+
+    - name: Wait for the replica to become a sync standby
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _nodes[0] }}", python3, -c, "{{ _cluster_py }}", "{{ _leader.stdout }}"]
+      register: _sync
+      until: _sync.stdout == 'leader=running sync_standby=streaming'
+      retries: 20
+      delay: 3
+      changed_when: false
+
+    - name: Run the role again
+      ansible.builtin.command:
+        argv: "{{ _converge_on }}"
+      register: _again
+      changed_when: false
+
+    - name: The re-run changed nothing on either member
+      ansible.builtin.assert:
+        that:
+          - _again.stdout is search('pg-test-1\s+: ok=\d+\s+changed=0')
+          - _again.stdout is search('pg-test-2\s+: ok=\d+\s+changed=0')
+        fail_msg: "{{ _again.stdout[-600:] }}"
+        quiet: true
+
+    - name: Each app makes the table it writes to
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ item.client }}", sh, -c, "{{ _timed }}", "{{ _leader.stdout }}", "{{ item.db }}", "{{ item.password }}", create table writes (note text)]
+      loop: &apps
+        - { client: "{{ _stranger }}", db: incidents, password: test-only-incidents }
+        - { client: "{{ _app }}", db: authentik, password: test-only-app }
+      loop_control:
+        label: "{{ item.db }}"
+      changed_when: true
+
+    # Frozen, not stopped: a clean stop tells the leader first.
+    - name: Freeze the standby
+      ansible.builtin.command: docker pause {{ _standby_node }}
+      changed_when: true
+
+    - name: Each app writes with the standby gone, the opted-out one first
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ item.client }}", sh, -c, "{{ _timed }}", "{{ _leader.stdout }}", "{{ item.db }}", "{{ item.password }}", insert into writes values ('standby frozen')]
+      loop: *apps
+      loop_control:
+        label: "{{ item.db }}"
+      register: _stalled
+      changed_when: true
+
+    - name: Show how long each write took
+      ansible.builtin.debug:
+        msg: "incidents {{ _stalled.results[0].stdout }}s, authentik {{ _stalled.results[1].stdout }}s"
+
+    - name: The opted-out write returned at once and the other completed within the bound
+      ansible.builtin.assert:
+        that:
+          - _stalled.results[0].stdout | int <= 2
+          - _stalled.results[1].stdout | int > 2
+          - _stalled.results[1].stdout | int <= _longest_stall
+        quiet: true
+
+    - name: Thaw the standby
+      ansible.builtin.command: docker unpause {{ _standby_node }}
+      changed_when: true
+
+    - name: Wait for it to be a sync standby again
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _leader_node }}", python3, -c, "{{ _cluster_py }}", "{{ _leader.stdout }}"]
+      register: _resynced
+      until: _resynced.stdout == 'leader=running sync_standby=streaming'
+      retries: 40
+      delay: 3
+      changed_when: false
+
+    - name: Write once more and kill the leader as soon as it's acknowledged
+      ansible.builtin.shell: >-
+        docker exec {{ _app }} psql
+        'host={{ _leader.stdout }} dbname=authentik user=authentik password=test-only-app'
+        -v ON_ERROR_STOP=1 -qAtc "insert into writes values ('last before the crash')"
+        && docker kill {{ _leader_node }}
+      changed_when: true
+
+    - name: Read the last write from the new leader
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ _app }}"
+          - psql
+          - "host={{ _ips[_standby_node] }} dbname=authentik user=authentik password=test-only-app connect_timeout=5"
+          - -qAtc
+          - select pg_is_in_recovery() || ' ' || count(*) from writes where note = 'last before the crash'
+      register: _survived
+      until: _survived.rc == 0 and _survived.stdout.startswith('false')
+      retries: 30
+      delay: 3
+      changed_when: false
+
+    - name: The acknowledged write survived the failover
+      ansible.builtin.assert:
+        that:
+          - _survived.stdout == 'false 1'
+        quiet: true
+
+    - name: Turn synchronous mode off on the member that's left
+      ansible.builtin.command: >-
+        ansible-playbook -i {{ _standby_node }}, -c community.docker.docker
+        {{ playbook_dir }}/converge.yml
+      changed_when: true
+
+    - name: Read the setting once it's off
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ _standby_node }}", python3, -c, "{{ _config_py }}", "{{ _ips[_standby_node] }}"]
+      register: _off
+      changed_when: false
+
+    - name: Synchronous mode is off again
+      ansible.builtin.assert:
+        that:
+          - _off.stdout == 'False'
+        quiet: true
+
+    - name: Remove the test estate
+      ansible.builtin.shell: >-
+        docker rm -f {{ (_nodes + _clients + [_etcd, _bao, _ssm]) | join(' ') }}
+        2>/dev/null; docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
