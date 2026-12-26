@@ -1,7 +1,8 @@
 ---
 # Checks what a session on the workbench relies on: the tools answer as the
 # user, only the listed key signs in and only from its addresses, SFTP is on,
-# commits are signed with a key made here, and the managed settings are in place.
+# commits are signed with a key made here, and the managed settings and hooks
+# are in place.
 - name: Verify
   hosts: all
   gather_facts: false
@@ -53,6 +54,24 @@
       ansible.builtin.slurp:
         src: /etc/claude-code/managed-settings.json
       register: _managed
+
+    - name: Run the installed hook as the user
+      ansible.builtin.command:
+        argv: [sudo, -H, -u, "{{ workbench_user }}", /usr/bin/python3, /etc/claude-code/hooks/example_hook.py]
+      register: _hook
+      changed_when: false
+
+    - name: Read who owns the hook
+      ansible.builtin.stat:
+        path: /etc/claude-code/hooks/example_hook.py
+      register: _hook_file
+
+    - name: Assert the hook runs, and only root can change it
+      ansible.builtin.assert:
+        that:
+          - _hook.stdout == 'example hook ran'
+          - _hook_file.stat.pw_name == 'root'
+          - _hook_file.stat.mode == '0644'
 
     - name: Assert who signs in, and how
       ansible.builtin.assert:

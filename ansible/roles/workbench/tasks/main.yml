@@ -26,6 +26,26 @@
     group: root
     mode: "0755"
 
+- name: Create the hooks directory
+  become: true
+  ansible.builtin.file:
+    path: /etc/claude-code/hooks
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Before the settings that run them: a session reads those when it starts.
+- name: Install the files the hooks run
+  become: true
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /etc/claude-code/hooks/
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ workbench_hook_files }}"
+
 - name: Install Claude Code's managed settings
   become: true
   ansible.builtin.copy:

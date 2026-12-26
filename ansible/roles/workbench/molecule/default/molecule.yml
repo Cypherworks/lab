@@ -38,6 +38,7 @@ provisioner:
         workbench_git_name: Example Bot
         workbench_git_email: bot@example.com
         workbench_git_ssh_hosts: [git.example.com]
+        workbench_hook_files: ["${MOLECULE_PROJECT_DIRECTORY}/molecule/default/files/example_hook.py"]
         workbench_managed_settings:
           permissions:
             deny: [mcp__example]

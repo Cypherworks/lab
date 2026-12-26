@@ -15,6 +15,7 @@ Ubuntu 24.04 on amd64, internet access, and the `community.general` collection. 
 | `workbench_git_name`, `workbench_git_email` | empty, required | The identity on commits |
 | `workbench_git_ssh_hosts` | `[]` | Git hosts the user signs in to with the SSH key made here |
 | `workbench_managed_settings` | `{}` | Claude Code's managed settings, as data |
+| `workbench_hook_files` | `[]` | Files on the controller that the managed settings' hooks run, copied to `/etc/claude-code/hooks` |
 | `workbench_apt_packages` | see defaults | Distro packages |
 | `workbench_go_version`, `workbench_terraform_version`, `workbench_actionlint_version` | see defaults | Release archives, checked against the publisher's sums |
 | `workbench_node_major` | `24` | Node's major version, from NodeSource |
@@ -30,7 +31,7 @@ The `docker` role.
 - Installs the toolchain, with every command in `/usr/local/bin` or `/usr/bin` so that a non-login SSH command finds it.
 - Accepts SSH only as the user, only by key, and only from each key's addresses. SFTP stays on, as the desktop app needs it.
 - Makes two keys on the machine: SSH for signing in to git hosts, and GPG for signing commits as `workbench_git_name <workbench_git_email>`. It prints the public halves. The private halves have no passphrase and never leave the machine.
-- Writes `/etc/claude-code/managed-settings.json`.
+- Writes `/etc/claude-code/managed-settings.json`, and the hook files it names.
 
 ## Example
 

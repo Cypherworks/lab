@@ -19,6 +19,9 @@ workbench_git_ssh_hosts: []
 
 # Claude Code's managed settings, which override the user's and a project's.
 workbench_managed_settings: {}
+# Files, by path on the controller, that the managed settings' hooks run. They
+# go in /etc/claude-code/hooks, owned by root.
+workbench_hook_files: []
 
 workbench_apt_packages:
   - openssh-server
@@ -33,6 +36,7 @@ workbench_apt_packages:
   - python3-pip
   - python3-venv
   - python3-yaml
+  - python3-jinja2
   - python3-debian
   - shellcheck
 
