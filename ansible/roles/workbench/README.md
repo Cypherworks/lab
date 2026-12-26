@@ -13,7 +13,7 @@ Ubuntu 24.04 on amd64, internet access, and the `community.general` collection. 
 | `workbench_user` | `claude` | The local user |
 | `workbench_authorized_keys` | `[]`, required | `[{key, from: [addresses]}]`. The whole list of who may sign in |
 | `workbench_git_name`, `workbench_git_email` | empty, required | The identity on commits |
-| `workbench_git_ssh_hosts` | `[]` | Git hosts the user signs in to with the key made here |
+| `workbench_git_ssh_hosts` | `[]` | Git hosts the user signs in to with the SSH key made here |
 | `workbench_managed_settings` | `{}` | Claude Code's managed settings, as data |
 | `workbench_apt_packages` | see defaults | Distro packages |
 | `workbench_go_version`, `workbench_terraform_version`, `workbench_actionlint_version` | see defaults | Release archives, checked against the publisher's sums |
@@ -29,7 +29,7 @@ The `docker` role.
 
 - Installs the toolchain, with every command in `/usr/local/bin` or `/usr/bin` so that a non-login SSH command finds it.
 - Accepts SSH only as the user, only by key, and only from each key's addresses. SFTP stays on, as the desktop app needs it.
-- Makes an SSH key on the machine for signing commits and for git, and prints the public half. The private half never leaves the machine.
+- Makes two keys on the machine: SSH for signing in to git hosts, and GPG for signing commits as `workbench_git_name <workbench_git_email>`. It prints the public halves. The private halves have no passphrase and never leave the machine.
 - Writes `/etc/claude-code/managed-settings.json`.
 
 ## Example
@@ -49,6 +49,8 @@ The `docker` role.
 ```
 
 ## Notes
+
+Commits are signed with GPG because Forgejo 17 verifies an SSH signing key only through its website, which a bot account may be unable to sign in to. A GPG key can be added with an access token. Changing the identity makes a new GPG key and keeps the old one.
 
 A git host is trusted on first contact (`accept-new`), and a changed host key is refused after that.
 

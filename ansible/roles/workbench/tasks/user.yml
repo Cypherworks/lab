@@ -58,7 +58,7 @@
     validate: sshd -t -f %s
   notify: Restart sshd
 
-- name: Make the key the user signs commits and git sign-ins with
+- name: Make the key the user signs in to git hosts with
   become: true
   ansible.builtin.command:
     argv:
@@ -87,6 +87,31 @@
     group: "{{ workbench_user }}"
     mode: "0600"
 
+- name: Create the user's GnuPG directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ _workbench_account.home }}/.gnupg"
+    state: directory
+    owner: "{{ workbench_user }}"
+    group: "{{ workbench_user }}"
+    mode: "0700"
+
+- name: Look for the identity's signing key
+  become: true
+  ansible.builtin.command:
+    argv: "{{ _workbench_gpg + ['--list-secret-keys', '=' ~ _workbench_git_identity] }}"
+  register: _workbench_signing_key
+  changed_when: false
+  failed_when: _workbench_signing_key.rc not in [0, 2]
+
+- name: Make the key the user signs commits with
+  become: true
+  ansible.builtin.command:
+    argv: "{{ _workbench_gpg + ['--pinentry-mode', 'loopback', '--passphrase', '',
+      '--quick-generate-key', _workbench_git_identity, 'ed25519', 'sign', 'never'] }}"
+  when: _workbench_signing_key.rc != 0
+  changed_when: true
+
 - name: Set the git identity and sign every commit
   become: true
   ansible.builtin.template:
@@ -96,12 +121,19 @@
     group: "{{ workbench_user }}"
     mode: "0644"
 
-- name: Read the public key
+- name: Read the public SSH key
   become: true
   ansible.builtin.slurp:
     src: "{{ _workbench_account.home }}/.ssh/id_ed25519.pub"
   register: _workbench_public_key
 
-- name: Show the public key, to add to the git host's account
+- name: Read the public GPG key
+  become: true
+  ansible.builtin.command:
+    argv: "{{ _workbench_gpg + ['--armor', '--export', '=' ~ _workbench_git_identity] }}"
+  register: _workbench_public_gpg_key
+  changed_when: false
+
+- name: Show the public keys, to add to the git host's account
   ansible.builtin.debug:
-    msg: "{{ _workbench_public_key.content | b64decode | trim }}"
+    msg: "{{ [_workbench_public_key.content | b64decode | trim] + _workbench_public_gpg_key.stdout_lines }}"

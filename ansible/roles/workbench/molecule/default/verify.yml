@@ -73,7 +73,7 @@
       vars:
         _script: >-
           cd "$(mktemp -d)" && git init -q . && git commit -q --allow-empty -m test
-          && git log -1 --format='%an <%ae>' && git cat-file commit HEAD
+          && git log -1 --format='%an <%ae>' && git cat-file commit HEAD && git verify-commit HEAD
       register: _commit
       changed_when: false
 
@@ -81,7 +81,7 @@
       ansible.builtin.assert:
         that:
           - _commit.stdout_lines[0] == 'Example Bot <bot@example.com>'
-          - "'-----BEGIN SSH SIGNATURE-----' in _commit.stdout"
+          - "'-----BEGIN PGP SIGNATURE-----' in _commit.stdout"
 
     - name: Read what ssh would do for the git host
       ansible.builtin.command:

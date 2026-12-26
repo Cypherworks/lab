@@ -1,0 +1,11 @@
+---
+_workbench_git_identity: "{{ workbench_git_name }} <{{ workbench_git_email }}>"
+_workbench_gpg:
+  - runuser
+  - -u
+  - "{{ workbench_user }}"
+  - --
+  - gpg
+  - --homedir
+  - "{{ _workbench_account.home }}/.gnupg"
+  - --batch

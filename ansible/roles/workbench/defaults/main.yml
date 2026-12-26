@@ -10,8 +10,9 @@ workbench_user: claude
 # user's authorized_keys, so dropping an entry revokes it.
 workbench_authorized_keys: []
 
-# Required. The identity on the user's commits, which are signed with an SSH
-# key made on the machine. Git hosts it signs in to with that same key.
+# Required. The identity on the user's commits, which are signed with a GPG key
+# made on the machine for that identity. Git hosts it signs in to with an SSH
+# key, also made there.
 workbench_git_name: ""
 workbench_git_email: ""
 workbench_git_ssh_hosts: []
@@ -22,6 +23,7 @@ workbench_managed_settings: {}
 workbench_apt_packages:
   - openssh-server
   - git
+  - gnupg
   - jq
   - curl
   - ca-certificates
