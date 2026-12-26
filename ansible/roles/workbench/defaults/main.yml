@@ -46,7 +46,7 @@ workbench_claude_code_version: "2.1.358"
 workbench_python_tools:
   - name: ansible
     packages: [ansible-core, ansible-lint, molecule, "molecule-plugins[docker]", yamllint]
-    commands: [ansible, ansible-galaxy, ansible-playbook, ansible-lint, molecule, yamllint]
+    commands: [ansible, ansible-config, ansible-galaxy, ansible-playbook, ansible-lint, molecule, yamllint]
   - name: pre-commit
     packages: [pre-commit]
     commands: [pre-commit]

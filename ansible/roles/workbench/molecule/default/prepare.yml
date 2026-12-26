@@ -1,6 +1,7 @@
 ---
-# The test image carries its own Ansible as files in /usr/local/bin, where the
-# role links the commands it installs. An Ubuntu cloud image has none there.
+# Takes out what the test image has and an Ubuntu cloud image doesn't: its own
+# Ansible, as files in /usr/local/bin where the role links the commands it
+# installs, and a policy-rc.d that stops apt starting dockerd.
 - name: Prepare
   hosts: all
   gather_facts: false
@@ -19,3 +20,8 @@
       loop: "{{ _image_ansible.files }}"
       loop_control:
         label: "{{ item.path }}"
+
+    - name: Drop the image's policy-rc.d
+      ansible.builtin.file:
+        path: /usr/sbin/policy-rc.d
+        state: absent
