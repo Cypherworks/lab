@@ -1,8 +1,8 @@
 ---
 # Checks what a session on the workbench relies on: the tools answer as the
 # user, only the listed key signs in and only from its addresses, SFTP is on,
-# commits are signed with a key made here, and the managed settings and hooks
-# are in place.
+# commits are signed with a key made here, and the managed settings, hooks,
+# instructions and skills are in place.
 - name: Verify
   hosts: all
   gather_facts: false
@@ -72,6 +72,30 @@
           - _hook.stdout == 'example hook ran'
           - _hook_file.stat.pw_name == 'root'
           - _hook_file.stat.mode == '0644'
+
+    - name: Read the instructions and the skill as the user
+      ansible.builtin.command:
+        argv: [sudo, -H, -u, "{{ workbench_user }}", cat, "{{ item }}"]
+      loop:
+        - /etc/claude-code/CLAUDE.md
+        - "/home/{{ workbench_user }}/.claude/skills/example-skill/SKILL.md"
+      register: _instructions
+      changed_when: false
+
+    - name: Read who owns them
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/claude-code/CLAUDE.md
+        - "/home/{{ workbench_user }}/.claude/skills"
+      register: _owners
+
+    - name: Assert Claude reads them, and can add skills of its own
+      ansible.builtin.assert:
+        that:
+          - "'Example instructions.' in _instructions.results[0].stdout"
+          - "'Example skill.' in _instructions.results[1].stdout"
+          - _owners.results | map(attribute='stat.pw_name') | list == ['root', workbench_user]
 
     - name: Assert who signs in, and how
       ansible.builtin.assert:

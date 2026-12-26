@@ -54,3 +54,36 @@
     owner: root
     group: root
     mode: "0644"
+
+- name: Install the instructions every session reads
+  become: true
+  ansible.builtin.copy:
+    src: "{{ workbench_instructions_file }}"
+    dest: /etc/claude-code/CLAUDE.md
+    owner: root
+    group: root
+    mode: "0644"
+  when: workbench_instructions_file | length > 0
+
+- name: Create the user's skills directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ workbench_user }}"
+    group: "{{ workbench_user }}"
+    mode: "0755"
+  loop:
+    - "{{ _workbench_account.home }}/.claude"
+    - "{{ _workbench_account.home }}/.claude/skills"
+
+- name: Install the skills
+  become: true
+  ansible.builtin.copy:
+    src: "{{ item | regex_replace('/+$', '') }}"
+    dest: "{{ _workbench_account.home }}/.claude/skills/"
+    owner: "{{ workbench_user }}"
+    group: "{{ workbench_user }}"
+    mode: "0644"
+    directory_mode: "0755"
+  loop: "{{ workbench_skills }}"
