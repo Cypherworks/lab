@@ -9,6 +9,8 @@
       changed=0
       if ! ip link show "$vlan" >/dev/null 2>&1; then
         ip link add link {{ incus_uplink_interface }} name "$vlan" type vlan id {{ item.vlan }}
+        # No IPv6 link-local for its guests to reach, as in the netplan file.
+        ip link set "$vlan" addrgenmode none
         changed=1
       fi
       {% if item.bridge is defined %}

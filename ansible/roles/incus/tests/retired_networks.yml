@@ -4,7 +4,9 @@
 # but present or absent is refused, as is retiring a network with no bridge.
 # Then starts a Debian 13 container (NET_ADMIN, for ip link) and runs the
 # role's VLAN link and retired-network tasks. Checks each live network gets
-# its link, on its bridge if it has one and up on its own if not. Checks an absent network's bridge and VLAN link are deleted, that a
+# its link, on its bridge if it has one and up on its own if not, and that
+# neither link nor bridge gives the host an address its guests could reach.
+# Checks an absent network's bridge and VLAN link are deleted, that a
 # second run changes nothing, and that a bridge still holding another port
 # (an instance's NIC) stops the run with the bridge left up. The Incus
 # profile removal needs a cluster and is checked live. Needs Docker, the
@@ -44,6 +46,19 @@
           - _rendered.network.vlans.keys() | sort == ['up0.30', 'up0.56', 'up0.60']
           - _rendered.network.bridges.keys() | sort == ['br30', 'br56']
         fail_msg: "{{ _rendered | to_json }}"
+
+    # IPv6 link-local included: a guest would reach the host past the router.
+    - name: Assert the host takes no address on a guest VLAN
+      ansible.builtin.assert:
+        that:
+          - item.value['link-local'] == []
+          - item.value['accept-ra'] is false
+          - item.value.dhcp4 is false
+          - item.value.dhcp6 is false
+        fail_msg: "{{ item | to_json }}"
+      loop: "{{ (_rendered.network.vlans | dict2items) + (_rendered.network.bridges | dict2items) }}"
+      loop_control:
+        label: "{{ item.key }}"
 
     - name: Assert netplan gets no bridges section when no network has one
       ansible.builtin.assert:
@@ -161,7 +176,7 @@
       changed_when: false
 
     - name: Read the live networks' links
-      ansible.builtin.command: "{{ _in_target }} ip -o link show {{ item }}"
+      ansible.builtin.command: "{{ _in_target }} ip -d -o link show {{ item }}"
       register: _live_links
       changed_when: false
       loop: [up0.30, up0.60]
@@ -172,6 +187,7 @@
           - _live_links.results[0].stdout is search('[<,]UP[,>].* master br30 ')
           - _live_links.results[1].stdout is search('[<,]UP[,>]')
           - _live_links.results[1].stdout is not search(' master ')
+          - _live_links.results | map(attribute='stdout') | select('search', ' addrgenmode none ') | length == 2
           - _links_first.stdout is search(_target ~ ' +: ok=\d+ +changed=[1-9]')
           - _links_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
           - _links_first.stderr == '' and _links_again.stderr == ''

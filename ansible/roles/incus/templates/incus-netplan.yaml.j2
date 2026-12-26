@@ -1,7 +1,7 @@
 {# Per-VLAN links for Incus instances, on top of the trunked uplink, each with a
    bridge if the network names one. Renders to /etc/netplan/70-incus.yaml. The
-   bridges carry no host IP — instances get their own addresses on the VLAN; the
-   host stays on its uplink (servers VLAN). #}
+   host takes no address on either, IPv6 link-local included, or a guest could
+   reach it past the router; it stays on its uplink (servers VLAN). #}
 network:
   version: 2
   vlans:
@@ -9,6 +9,10 @@ network:
     {{ incus_uplink_interface }}.{{ net.vlan }}:
       id: {{ net.vlan }}
       link: {{ incus_uplink_interface }}
+      dhcp4: false
+      dhcp6: false
+      accept-ra: false
+      link-local: []
 {% endfor %}
 {% for net in incus_networks if net.state | default('present') == 'present' and net.bridge is defined %}
 {% if loop.first %}
@@ -18,4 +22,6 @@ network:
       interfaces: [{{ incus_uplink_interface }}.{{ net.vlan }}]
       dhcp4: false
       dhcp6: false
+      accept-ra: false
+      link-local: []
 {% endfor %}
