@@ -1,0 +1,26 @@
+---
+# networkd won't hot-create a VLAN netdev on reload (only at boot); made here.
+- name: Reconcile per-VLAN netdevs (networkd won't hot-create them; netplan owns boot)
+  become: true
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      vlan="{{ incus_uplink_interface }}.{{ item.vlan }}"
+      changed=0
+      if ! ip link show "$vlan" >/dev/null 2>&1; then
+        ip link add link {{ incus_uplink_interface }} name "$vlan" type vlan id {{ item.vlan }}
+        changed=1
+      fi
+      {% if item.bridge is defined %}
+      if [ ! -e /sys/class/net/{{ item.bridge }}/brif/"$vlan" ]; then
+        ip link set "$vlan" master {{ item.bridge }}
+        changed=1
+      fi
+      {% endif %}
+      ip link set "$vlan" up
+      [ "$changed" -eq 1 ] && echo changed || echo ok
+  register: _vlan_reconcile
+  changed_when: "'changed' in _vlan_reconcile.stdout"
+  loop: "{{ _incus_live_networks }}"
+  loop_control:
+    label: "{{ incus_uplink_interface }}.{{ item.vlan }}"

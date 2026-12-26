@@ -46,6 +46,9 @@ incus_uplink_interface: "{{ lab_interface | default(ansible_default_ipv4.interfa
 # Lab VLANs exposed to instances. Each entry renders <uplink>.<vlan> -> <bridge>
 # in netplan and an Incus profile with a bridged NIC on that bridge. The host
 # keeps its own address on the uplink (servers VLAN); these bridges carry no host IP.
+# Without a bridge, an entry renders the link alone and gets no profile: for a
+# managed macvlan network on that VLAN, whose link Incus would otherwise create
+# with the first instance on a node and delete while others there still use it.
 incus_networks:
   - name: services
     vlan: 30

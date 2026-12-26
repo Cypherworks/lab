@@ -4,7 +4,8 @@
 # with any port but its own VLAN link still carries an instance's NIC, so the
 # run stops there instead of cutting it off. A misspelt state would leave a
 # retired VLAN bridged into every node, so any state but present or absent
-# stops the run first.
+# stops the run first. So does a retired network with no bridge: nothing here
+# shows whether an instance still uses its bare link.
 - name: Require a known state on each incus network
   ansible.builtin.assert:
     that:
@@ -13,6 +14,19 @@
       Each incus_networks entry's state must be present or absent,
       got {{ incus_networks | map(attribute='state', default='present') | unique | list }}
     quiet: true
+
+- name: Require a bridge on each retired network
+  ansible.builtin.assert:
+    that: _incus_retired_unbridged | length == 0
+    fail_msg: >-
+      {{ _incus_retired_unbridged | join(', ') }} can't be retired, as it names no bridge to
+      check for instances. Drop the entry instead; the link goes when each
+      node next boots.
+    quiet: true
+  vars:
+    _incus_retired_unbridged: >-
+      {{ incus_networks | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent')
+         | rejectattr('bridge', 'defined') | map(attribute='name') | list }}
 
 - name: Split the lab VLANs into live and retired
   ansible.builtin.set_fact:

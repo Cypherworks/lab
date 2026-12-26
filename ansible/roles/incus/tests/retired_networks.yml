@@ -1,8 +1,10 @@
 ---
-# Checks an incus_networks entry marked state: absent leaves the netplan file
-# and that any state but present or absent is refused, then starts a Debian
-# 13 container (NET_ADMIN, for ip link) and runs the role's retired-network
-# tasks. Checks an absent network's bridge and VLAN link are deleted, that a
+# Checks an incus_networks entry marked state: absent leaves the netplan file,
+# that one without a bridge renders its VLAN link alone, and that any state
+# but present or absent is refused, as is retiring a network with no bridge.
+# Then starts a Debian 13 container (NET_ADMIN, for ip link) and runs the
+# role's VLAN link and retired-network tasks. Checks each live network gets
+# its link, on its bridge if it has one and up on its own if not. Checks an absent network's bridge and VLAN link are deleted, that a
 # second run changes nothing, and that a bridge still holding another port
 # (an instance's NIC) stops the run with the bridge left up. The Incus
 # profile removal needs a cluster and is checked live. Needs Docker, the
@@ -19,22 +21,36 @@
     incus_uplink_interface: up0
     _kept: {name: services, vlan: 30, bridge: br30}
     _pinned: {name: triage, vlan: 56, bridge: br56, state: present}
+    _unbridged: {name: runners, vlan: 60}
     _gone: {name: workbench, vlan: 55, bridge: br55, state: absent}
     _rendered: >-
       {{ lookup('ansible.builtin.template', '../templates/incus-netplan.yaml.j2',
-                template_vars={'incus_networks': [_kept, _gone, _pinned]}) | from_yaml }}
+                template_vars={'incus_networks': [_kept, _gone, _pinned, _unbridged]}) | from_yaml }}
+    _rendered_unbridged: >-
+      {{ lookup('ansible.builtin.template', '../templates/incus-netplan.yaml.j2',
+                template_vars={'incus_networks': [_unbridged]}) | from_yaml }}
     _target: incus-retired-networks-test
     _in_target: docker exec {{ _target }}
     _converge: >-
       ansible-playbook -i {{ _target }}, -c community.docker.docker
       {{ playbook_dir }}/retired_networks_converge.yml
+    _converge_links: >-
+      ansible-playbook -i {{ _target }}, -c community.docker.docker
+      {{ playbook_dir }}/vlan_links_converge.yml
   tasks:
     - name: Assert netplan renders present networks and drops absent ones
       ansible.builtin.assert:
         that:
-          - _rendered.network.vlans.keys() | sort == ['up0.30', 'up0.56']
+          - _rendered.network.vlans.keys() | sort == ['up0.30', 'up0.56', 'up0.60']
           - _rendered.network.bridges.keys() | sort == ['br30', 'br56']
         fail_msg: "{{ _rendered | to_json }}"
+
+    - name: Assert netplan gets no bridges section when no network has one
+      ansible.builtin.assert:
+        that:
+          - _rendered_unbridged.network.vlans.keys() | list == ['up0.60']
+          - "'bridges' not in _rendered_unbridged.network"
+        fail_msg: "{{ _rendered_unbridged | to_json }}"
 
     - name: Accept networks with no state or present
       ansible.builtin.include_tasks: ../tasks/retired_networks.yml
@@ -64,6 +80,24 @@
             that:
               - ansible_failed_task.name == 'Require a known state on each incus network'
               - "'state' in ansible_failed_result.msg"
+            fail_msg: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }}"
+
+    - name: Refuse to retire a network with no bridge
+      block:
+        - name: Validate a retired network with no bridge
+          ansible.builtin.include_tasks: ../tasks/retired_networks.yml
+          vars:
+            incus_networks: ["{{ _unbridged | combine({'state': 'absent'}) }}"]
+
+        - name: Fail, as the network was accepted
+          ansible.builtin.fail:
+            msg: a retired network with no bridge was accepted
+      rescue:
+        - name: Assert the refusal names the network
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Require a bridge on each retired network'
+              - "'runners' in ansible_failed_result.msg"
             fail_msg: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }}"
 
     - name: Clear what a failed run left behind for debugging
@@ -107,6 +141,44 @@
           ip link add nic0 type dummy
           ip link set nic0 master br57'
       changed_when: true
+
+    # netplan makes the bridge; the uplink must be up for its links to be.
+    - name: Bring up the uplink and a live network's bridge
+      ansible.builtin.shell: |
+        {{ _in_target }} sh -ec '
+          ip link set up0 up
+          ip link add br30 type bridge'
+      changed_when: true
+
+    - name: Converge the live networks' links
+      ansible.builtin.command: "{{ _converge_links }}"
+      register: _links_first
+      changed_when: true
+
+    - name: Converge the live networks' links again
+      ansible.builtin.command: "{{ _converge_links }}"
+      register: _links_again
+      changed_when: false
+
+    - name: Read the live networks' links
+      ansible.builtin.command: "{{ _in_target }} ip -o link show {{ item }}"
+      register: _live_links
+      changed_when: false
+      loop: [up0.30, up0.60]
+
+    - name: Assert each link is up, on its bridge only if it has one, idempotently
+      ansible.builtin.assert:
+        that:
+          - _live_links.results[0].stdout is search('[<,]UP[,>].* master br30 ')
+          - _live_links.results[1].stdout is search('[<,]UP[,>]')
+          - _live_links.results[1].stdout is not search(' master ')
+          - _links_first.stdout is search(_target ~ ' +: ok=\d+ +changed=[1-9]')
+          - _links_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - _links_first.stderr == '' and _links_again.stderr == ''
+        fail_msg: >-
+          links={{ _live_links.results | map(attribute='stdout') | list }}
+          first={{ _links_first.stdout[-500:] }} again={{ _links_again.stdout[-500:] }}
+          stderr={{ _links_first.stderr }}{{ _links_again.stderr }}
 
     - name: Converge the retired network
       ansible.builtin.command: "{{ _converge }} -e @{{ playbook_dir }}/retired_networks_gone.yml"

@@ -1,0 +1,17 @@
+---
+# The converge that retired_networks.yml runs against its test host for the
+# live networks: one on a bridge, one with only its VLAN link. Not run by
+# hand: it needs the container that playbook starts.
+- name: Converge the incus role's VLAN link tasks
+  hosts: all
+  gather_facts: false
+  vars:
+    ansible_user: root
+    ansible_python_interpreter: /usr/bin/python3
+    incus_uplink_interface: up0
+    _incus_live_networks:
+      - {name: services, vlan: 30, bridge: br30}
+      - {name: runners, vlan: 60}
+  tasks:
+    - name: Run the role's VLAN link tasks
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/vlan_links.yml"
