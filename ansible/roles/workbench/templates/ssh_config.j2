@@ -1,0 +1,8 @@
+# Managed by Ansible (workbench role).
+{% for host in workbench_git_ssh_hosts %}
+Host {{ host }}
+  User git
+  IdentityFile ~/.ssh/id_ed25519
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+{% endfor %}

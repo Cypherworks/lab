@@ -1,0 +1,4 @@
+# Managed by Ansible (workbench role).
+{% for entry in workbench_authorized_keys %}
+from="{{ entry['from'] | join(',') }}" {{ entry.key }}
+{% endfor %}

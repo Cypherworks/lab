@@ -1,0 +1,52 @@
+---
+- name: Create the version's directory for {{ archive.name }}
+  become: true
+  ansible.builtin.file:
+    path: "/opt/workbench/{{ archive.name }}/{{ archive.version }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Look for this version of {{ archive.name }}
+  ansible.builtin.stat:
+    path: "/opt/workbench/{{ archive.name }}/{{ archive.version }}/{{ archive.commands[0] }}"
+  register: _workbench_archive
+
+- name: Download and unpack this version of {{ archive.name }}
+  when: not _workbench_archive.stat.exists
+  become: true
+  block:
+    - name: Make a root-only download directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: _workbench_download
+
+    - name: Download {{ archive.name }}
+      ansible.builtin.get_url:
+        url: "{{ archive.url }}"
+        dest: "{{ _workbench_download.path }}/{{ archive.url | basename }}"
+        checksum: "sha256:{{ archive.sums }}"
+        mode: "0644"
+
+    - name: Unpack {{ archive.name }}
+      ansible.builtin.unarchive:
+        src: "{{ _workbench_download.path }}/{{ archive.url | basename }}"
+        dest: "/opt/workbench/{{ archive.name }}/{{ archive.version }}"
+        remote_src: true
+        owner: root
+        group: root
+  always:
+    - name: Remove the download
+      ansible.builtin.file:
+        path: "{{ _workbench_download.path }}"
+        state: absent
+      when: _workbench_download.path is defined
+
+- name: Put on PATH the commands of {{ archive.name }}
+  become: true
+  ansible.builtin.file:
+    src: "/opt/workbench/{{ archive.name }}/{{ archive.version }}/{{ item }}"
+    dest: "/usr/local/bin/{{ item | basename }}"
+    state: link
+  loop: "{{ archive.commands }}"

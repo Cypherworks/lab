@@ -108,6 +108,7 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`incus_client`](ansible/roles/incus_client) | An incus CLI config directory for one TLS remote: a client key generated on the host that never leaves, a self-signed certificate fetched back for the cluster to trust, and the server certificate pinned. |
 | [`runner_supervisor`](ansible/roles/runner_supervisor) | One systemd instance per Incus VM that restores it to its golden snapshot, registers an ephemeral Forgejo runner and hands its runner file in, so the Forgejo token never enters the VM; the binary is built from `automation/` on the control node. |
 | [`infra_runner`](ansible/roles/infra_runner) | x86_64 Linux control host an operator SSHes into to run Terraform and Ansible plays by hand; also the native host for the VCSA deploy. |
+| [`workbench`](ansible/roles/workbench) | A machine an AI coding agent works on over SSH: the build and test toolchain, Docker, Claude Code and Playwright's Chromium, with key-only sign-in from listed addresses. |
 
 ### Backup
 

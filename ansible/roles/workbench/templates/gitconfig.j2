@@ -1,0 +1,15 @@
+# Managed by Ansible (workbench role).
+[user]
+	name = {{ workbench_git_name }}
+	email = {{ workbench_git_email }}
+	signingkey = ~/.ssh/id_ed25519.pub
+[gpg]
+	format = ssh
+[commit]
+	gpgsign = true
+[tag]
+	gpgsign = true
+[init]
+	defaultBranch = main
+[push]
+	autoSetupRemote = true

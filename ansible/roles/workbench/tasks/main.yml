@@ -1,0 +1,36 @@
+---
+- name: Check the settings with no safe default
+  ansible.builtin.assert:
+    that:
+      - workbench_authorized_keys | length > 0
+      - workbench_authorized_keys | rejectattr('from', 'defined') | list | length == 0
+      - workbench_authorized_keys | selectattr('from', 'equalto', []) | list | length == 0
+      - workbench_git_name | length > 0
+      - workbench_git_email | length > 0
+    fail_msg: >-
+      Set workbench_git_name, workbench_git_email and workbench_authorized_keys,
+      and give every key the addresses it may come from.
+
+- name: Install the toolchain
+  ansible.builtin.include_tasks: tools.yml
+
+- name: Set up the user and its sign-in
+  ansible.builtin.include_tasks: user.yml
+
+- name: Create the managed settings directory
+  become: true
+  ansible.builtin.file:
+    path: /etc/claude-code
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install Claude Code's managed settings
+  become: true
+  ansible.builtin.copy:
+    content: "{{ workbench_managed_settings | to_nice_json }}\n"
+    dest: /etc/claude-code/managed-settings.json
+    owner: root
+    group: root
+    mode: "0644"

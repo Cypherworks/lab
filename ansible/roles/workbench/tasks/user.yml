@@ -1,0 +1,107 @@
+---
+- name: Create the user
+  become: true
+  ansible.builtin.user:
+    name: "{{ workbench_user }}"
+    shell: /bin/bash
+    create_home: true
+    groups: [docker]
+    append: true
+    password_lock: true
+  register: _workbench_account
+
+- name: Give the user sudo
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/workbench
+    content: "{{ workbench_user }} ALL=(ALL) NOPASSWD: ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Create the user's .ssh directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ _workbench_account.home }}/.ssh"
+    state: directory
+    owner: "{{ workbench_user }}"
+    group: "{{ workbench_user }}"
+    mode: "0700"
+
+- name: Install the keys that may sign in
+  become: true
+  ansible.builtin.template:
+    src: authorized_keys.j2
+    dest: "{{ _workbench_account.home }}/.ssh/authorized_keys"
+    owner: "{{ workbench_user }}"
+    group: "{{ workbench_user }}"
+    mode: "0600"
+
+# Running, it has made /run/sshd, which the check below needs.
+- name: Enable and start sshd
+  become: true
+  ansible.builtin.systemd_service:
+    name: ssh
+    enabled: true
+    state: started
+
+# A drop-in, so the package's own file stays, with its SFTP line.
+- name: Accept only the user, and only by key
+  become: true
+  ansible.builtin.template:
+    src: sshd.conf.j2
+    dest: /etc/ssh/sshd_config.d/10-workbench.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: sshd -t -f %s
+  notify: Restart sshd
+
+- name: Make the key the user signs commits and git sign-ins with
+  become: true
+  ansible.builtin.command:
+    argv:
+      - runuser
+      - -u
+      - "{{ workbench_user }}"
+      - --
+      - ssh-keygen
+      - -q
+      - -t
+      - ed25519
+      - -N
+      - ""
+      - -C
+      - "{{ workbench_user }}@{{ inventory_hostname }}"
+      - -f
+      - "{{ _workbench_account.home }}/.ssh/id_ed25519"
+    creates: "{{ _workbench_account.home }}/.ssh/id_ed25519"
+
+- name: Set up ssh for the git hosts
+  become: true
+  ansible.builtin.template:
+    src: ssh_config.j2
+    dest: "{{ _workbench_account.home }}/.ssh/config"
+    owner: "{{ workbench_user }}"
+    group: "{{ workbench_user }}"
+    mode: "0600"
+
+- name: Set the git identity and sign every commit
+  become: true
+  ansible.builtin.template:
+    src: gitconfig.j2
+    dest: "{{ _workbench_account.home }}/.gitconfig"
+    owner: "{{ workbench_user }}"
+    group: "{{ workbench_user }}"
+    mode: "0644"
+
+- name: Read the public key
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ _workbench_account.home }}/.ssh/id_ed25519.pub"
+  register: _workbench_public_key
+
+- name: Show the public key, to add to the git host's account
+  ansible.builtin.debug:
+    msg: "{{ _workbench_public_key.content | b64decode | trim }}"

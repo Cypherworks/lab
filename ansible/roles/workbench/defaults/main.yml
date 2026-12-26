@@ -1,0 +1,55 @@
+---
+# A machine an AI coding agent works on, driven over SSH from someone else's
+# desktop. It gets the tools to build and test the code, and one local user
+# with full sudo: Docker makes that user root anyway, so what it may reach has
+# to be limited outside the machine. No secret is set here.
+
+workbench_user: claude
+
+# Required. Who may sign in: [{key, from: [addresses]}]. The role owns the
+# user's authorized_keys, so dropping an entry revokes it.
+workbench_authorized_keys: []
+
+# Required. The identity on the user's commits, which are signed with an SSH
+# key made on the machine. Git hosts it signs in to with that same key.
+workbench_git_name: ""
+workbench_git_email: ""
+workbench_git_ssh_hosts: []
+
+# Claude Code's managed settings, which override the user's and a project's.
+workbench_managed_settings: {}
+
+workbench_apt_packages:
+  - openssh-server
+  - git
+  - jq
+  - curl
+  - ca-certificates
+  - unzip
+  - build-essential
+  - python3
+  - python3-pip
+  - python3-venv
+  - python3-yaml
+  - python3-debian
+  - shellcheck
+
+# Match these to the versions the projects' CI uses.
+workbench_go_version: "1.27.5"
+workbench_terraform_version: "1.11.4"
+workbench_actionlint_version: "1.7.12"
+workbench_node_major: 24
+workbench_playwright_version: "1.65.1"
+workbench_claude_code_version: "2.1.358"
+
+# Each in a virtual environment of its own, with its commands on PATH.
+workbench_python_tools:
+  - name: ansible
+    packages: [ansible-core, ansible-lint, molecule, "molecule-plugins[docker]", yamllint]
+    commands: [ansible, ansible-galaxy, ansible-playbook, ansible-lint, molecule, yamllint]
+  - name: pre-commit
+    packages: [pre-commit]
+    commands: [pre-commit]
+  - name: checkov
+    packages: [checkov]
+    commands: [checkov]

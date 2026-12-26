@@ -1,0 +1,115 @@
+---
+- name: Install the distro packages
+  become: true
+  ansible.builtin.apt:
+    name: "{{ workbench_apt_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Add NodeSource's repository for Node {{ workbench_node_major }}
+  become: true
+  ansible.builtin.deb822_repository:
+    name: nodesource
+    types: [deb]
+    uris: "https://deb.nodesource.com/node_{{ workbench_node_major }}.x"
+    suites: nodistro
+    components: [main]
+    architectures: [amd64]
+    signed_by: https://deb.nodesource.com/gpgkey/nodesource.gpg.key
+  register: _workbench_node_repo
+
+- name: Install Node
+  become: true
+  ansible.builtin.apt:
+    name: nodejs
+    state: present
+    update_cache: "{{ _workbench_node_repo is changed }}"
+
+# Release archives, each checked against its publisher's own sums. A version
+# has its own directory, so changing a version installs the new one.
+- name: Install the release archives
+  ansible.builtin.include_tasks: archive.yml
+  loop:
+    - name: go
+      version: "{{ workbench_go_version }}"
+      url: "https://dl.google.com/go/go{{ workbench_go_version }}.linux-amd64.tar.gz"
+      sums: "https://dl.google.com/go/go{{ workbench_go_version }}.linux-amd64.tar.gz.sha256"
+      commands: [go/bin/go, go/bin/gofmt]
+    - name: terraform
+      version: "{{ workbench_terraform_version }}"
+      url: "https://releases.hashicorp.com/terraform/{{ workbench_terraform_version }}/terraform_{{ workbench_terraform_version }}_linux_amd64.zip"
+      sums: "https://releases.hashicorp.com/terraform/{{ workbench_terraform_version }}/terraform_{{ workbench_terraform_version }}_SHA256SUMS"
+      commands: [terraform]
+    - name: actionlint
+      version: "{{ workbench_actionlint_version }}"
+      url: "https://github.com/rhysd/actionlint/releases/download/v{{ workbench_actionlint_version }}/actionlint_{{ workbench_actionlint_version }}_linux_amd64.tar.gz"
+      sums: "https://github.com/rhysd/actionlint/releases/download/v{{ workbench_actionlint_version }}/actionlint_{{ workbench_actionlint_version }}_checksums.txt"
+      commands: [actionlint]
+  loop_control:
+    loop_var: archive
+    label: "{{ archive.name }} {{ archive.version }}"
+
+- name: Install the Python tools
+  become: true
+  ansible.builtin.pip:
+    name: "{{ item.packages }}"
+    virtualenv: "/opt/workbench/python/{{ item.name }}"
+    virtualenv_command: python3 -m venv
+  loop: "{{ workbench_python_tools }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Put the Python tools on PATH
+  become: true
+  ansible.builtin.file:
+    src: "/opt/workbench/python/{{ item.0.name }}/bin/{{ item.1 }}"
+    dest: "/usr/local/bin/{{ item.1 }}"
+    state: link
+  loop: "{{ workbench_python_tools | subelements('commands') }}"
+  loop_control:
+    label: "{{ item.1 }}"
+
+# Root's install, so the user can't update it in place: change the version.
+- name: Install Claude Code {{ workbench_claude_code_version }}
+  become: true
+  community.general.npm:
+    name: "@anthropic-ai/claude-code"
+    version: "{{ workbench_claude_code_version }}"
+    global: true
+
+- name: Install Playwright {{ workbench_playwright_version }}
+  become: true
+  community.general.npm:
+    name: playwright
+    version: "{{ workbench_playwright_version }}"
+    global: true
+  register: _workbench_playwright
+
+- name: Look for Playwright's Chromium
+  ansible.builtin.find:
+    paths: /opt/playwright
+    patterns: "chromium-*"
+    file_type: directory
+  register: _workbench_chromium
+
+- name: Install Playwright's Chromium and the libraries it needs
+  become: true
+  ansible.builtin.command:
+    cmd: playwright install --with-deps chromium
+  environment:
+    PLAYWRIGHT_BROWSERS_PATH: /opt/playwright
+  when: _workbench_playwright is changed or _workbench_chromium.matched == 0
+  changed_when: true
+
+# PAM reads this for every SSH session, login shell or not.
+- name: Point Playwright at the shared browser
+  become: true
+  ansible.builtin.lineinfile:
+    path: /etc/environment
+    regexp: '^PLAYWRIGHT_BROWSERS_PATH='
+    line: PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+    create: true
+    owner: root
+    group: root
+    mode: "0644"

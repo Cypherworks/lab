@@ -1,0 +1,97 @@
+---
+# Checks what a session on the workbench relies on: the tools answer as the
+# user, only the listed key signs in and only from its addresses, SFTP is on,
+# commits are signed with a key made here, and the managed settings are in place.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    workbench_user: claude
+  tasks:
+    # A plain, non-login shell, as an SSH session's commands get.
+    - name: Run each tool as the user
+      ansible.builtin.command:
+        argv: [sudo, -H, -u, "{{ workbench_user }}", /bin/sh, -c, "{{ item }}"]
+      loop:
+        - docker info
+        - go version
+        - echo 'package a' | gofmt
+        - terraform version
+        - actionlint -version
+        - node --version
+        - npm --version
+        - claude --version
+        - ansible-playbook --version
+        - ansible-lint --version
+        - molecule --version
+        - yamllint --version
+        - pre-commit --version
+        - checkov --version
+        - shellcheck --version
+        - jq --version
+        - sudo -n true
+      changed_when: false
+
+    - name: Find the Chromium that Playwright drives
+      ansible.builtin.find:
+        paths: /opt/playwright
+        patterns: "chromium-*"
+        file_type: directory
+      register: _chromium
+
+    - name: Read sshd's effective settings
+      ansible.builtin.command: sshd -T
+      register: _sshd
+      changed_when: false
+
+    - name: Read the user's authorized keys
+      ansible.builtin.slurp:
+        src: "/home/{{ workbench_user }}/.ssh/authorized_keys"
+      register: _keys
+
+    - name: Read the managed settings
+      ansible.builtin.slurp:
+        src: /etc/claude-code/managed-settings.json
+      register: _managed
+
+    - name: Assert who signs in, and how
+      ansible.builtin.assert:
+        that:
+          - _chromium.matched > 0
+          - "'passwordauthentication no' in _sshd.stdout_lines"
+          - "'kbdinteractiveauthentication no' in _sshd.stdout_lines"
+          - "'permitrootlogin no' in _sshd.stdout_lines"
+          - "'allowusers ' ~ workbench_user in _sshd.stdout_lines"
+          - _sshd.stdout is search('(?m)^subsystem sftp ')
+          - (_keys.content | b64decode).splitlines() | reject('match', '#') | list | length == 1
+          - (_keys.content | b64decode) is search('(?m)^from="192.0.2.10,192.0.2.11" ssh-ed25519 ')
+          - (_managed.content | b64decode | from_json).permissions.deny == ['mcp__example']
+
+    - name: Make a repository and a commit as the user
+      ansible.builtin.command:
+        argv: [sudo, -H, -u, "{{ workbench_user }}", /bin/sh, -c, "{{ _script }}"]
+      vars:
+        _script: >-
+          cd "$(mktemp -d)" && git init -q . && git commit -q --allow-empty -m test
+          && git log -1 --format='%an <%ae>' && git cat-file commit HEAD
+      register: _commit
+      changed_when: false
+
+    - name: Assert the commit is the bot's, and signed
+      ansible.builtin.assert:
+        that:
+          - _commit.stdout_lines[0] == 'Example Bot <bot@example.com>'
+          - "'-----BEGIN SSH SIGNATURE-----' in _commit.stdout"
+
+    - name: Read what ssh would do for the git host
+      ansible.builtin.command:
+        argv: [sudo, -H, -u, "{{ workbench_user }}", ssh, -G, git.example.com]
+      register: _ssh
+      changed_when: false
+
+    - name: Assert it signs in with the key made here
+      ansible.builtin.assert:
+        that:
+          - "'identityfile ~/.ssh/id_ed25519' in _ssh.stdout_lines"
+          - "'identitiesonly yes' in _ssh.stdout_lines"
+          - "'stricthostkeychecking accept-new' in _ssh.stdout_lines"
