@@ -1,0 +1,21 @@
+---
+# The test image carries its own Ansible as files in /usr/local/bin, where the
+# role links the commands it installs. An Ubuntu cloud image has none there.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Find the test image's own Ansible commands
+      ansible.builtin.find:
+        paths: /usr/local/bin
+        patterns: "ansible*"
+        file_type: any
+      register: _image_ansible
+
+    - name: Remove them
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ _image_ansible.files }}"
+      loop_control:
+        label: "{{ item.path }}"
