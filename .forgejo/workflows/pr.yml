@@ -63,7 +63,7 @@ jobs:
       - run: yamllint -f github .
 
   go-tests:
-    # The programs in automation/: format, vet and their tests.
+    # The programs in automation/ and the wol role: format, vet and tests.
     runs-on: lab
     timeout-minutes: 15
     steps:
@@ -80,6 +80,12 @@ jobs:
         working-directory: automation
       - run: go test ./...
         working-directory: automation
+      - run: test -z "$(gofmt -l . | tee /dev/stderr)"
+        working-directory: ansible/roles/wol/files/app
+      - run: go vet ./...
+        working-directory: ansible/roles/wol/files/app
+      - run: go test ./...
+        working-directory: ansible/roles/wol/files/app
 
   molecule:
     # Applies the role in a systemd container, again to prove nothing changes,
