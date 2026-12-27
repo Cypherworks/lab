@@ -17,6 +17,14 @@
 - name: Set up the user and its sign-in
   ansible.builtin.include_tasks: user.yml
 
+# A privileged container running systemd shares tty1 and hangs up its prompt.
+- name: Mask tty1's login prompt
+  become: true
+  ansible.builtin.systemd_service:
+    name: getty@tty1.service
+    state: stopped
+    masked: true
+
 - name: Create the managed settings directory
   become: true
   ansible.builtin.file:

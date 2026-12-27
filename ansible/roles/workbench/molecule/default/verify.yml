@@ -1,8 +1,8 @@
 ---
 # Checks what a session on the workbench relies on: the tools answer as the
 # user, only the listed key signs in and only from its addresses, SFTP is on,
-# commits are signed with a key made here, and the managed settings, hooks,
-# instructions and skills are in place.
+# commits are signed with a key made here, the managed settings, hooks,
+# instructions and skills are in place, and tty1 has no login prompt.
 - name: Verify
   hosts: all
   gather_facts: false
@@ -39,6 +39,20 @@
         patterns: "chromium-*"
         file_type: directory
       register: _chromium
+
+    # Check mode changes nothing, and answers with the unit's state.
+    - name: Read the state of tty1's login prompt
+      ansible.builtin.systemd_service:
+        name: getty@tty1.service
+        masked: true
+      check_mode: true
+      register: _tty1
+
+    - name: Assert it's stopped, and can't start
+      ansible.builtin.assert:
+        that:
+          - _tty1.status.LoadState == 'masked'
+          - _tty1.status.ActiveState == 'inactive'
 
     - name: Read sshd's effective settings
       ansible.builtin.command: sshd -T
