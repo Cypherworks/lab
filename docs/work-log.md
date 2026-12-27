@@ -12,11 +12,13 @@ The check failed before the change and passes after it. The masking task was app
 
 ### Not tested yet
 
-The role's whole Molecule scenario hasn't finished with this change. Ansible Galaxy is down, so CI's Molecule job may fail at its install step.
+The role's whole Molecule scenario hasn't passed with this change. Three runs were stopped because the machine's disk was nearly full, not by a failed check. The furthest one installed the whole role, and its second run changed nothing. It was stopped on the first task of `verify`, so the full set of checks hasn't run against a finished machine.
+
+To check it, run `molecule test` in `ansible/roles/workbench` with about 5 GB of disk free. Ansible Galaxy is down, so CI's Molecule job may fail at its install step. Rerun that job once Galaxy is back.
 
 ### Waiting for Lloyd
 
-- Will you merge this and run the workbench playbook? I recommend it. Until then the alert can come back after any restart of the VM.
+- Will you merge this and run the workbench playbook? I recommend it once the Molecule scenario has passed. Until then the alert can come back after any restart of the VM.
 
 ### Decisions made for you
 
