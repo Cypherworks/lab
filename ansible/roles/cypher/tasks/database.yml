@@ -44,14 +44,16 @@
     group: root
     mode: "0755"
 
-- name: Never run it without the firewall
+# Without its address, Postgres would start on loopback alone and stay there.
+- name: Never run it without the firewall, or before the network is up
   become: true
   ansible.builtin.copy:
     content: |
       # Managed by Ansible (cypher).
       [Unit]
       Requires=nftables.service
-      After=nftables.service
+      Wants=network-online.target
+      After=nftables.service network-online.target
     dest: /etc/systemd/system/postgresql@.service.d/firewall.conf
     owner: root
     group: root

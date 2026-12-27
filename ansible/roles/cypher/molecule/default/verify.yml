@@ -334,7 +334,8 @@
       ansible.builtin.shell: >-
         systemctl show --value --property=MainPID {{ _unit }};
         nft list chain inet strict_firewall output | grep -cE '^\s*accept$';
-        systemctl show --value --property=Requires {{ _unit }} | grep -c nftables.service
+        systemctl show --value --property=Requires {{ _unit }} | grep -c nftables.service;
+        systemctl show --value --property=After {{ _unit }} | grep -c network-online.target
       register: _after
       changed_when: false
 
@@ -342,7 +343,7 @@
       ansible.builtin.assert:
         that:
           - _after.stdout_lines[0] != _before.stdout_lines[-1]
-          - _after.stdout_lines[1:] == ['0', '1']
+          - _after.stdout_lines[1:] == ['0', '1', '1']
         fail_msg: "Before: {{ _before.stdout_lines }}. After: {{ _after.stdout_lines }}"
 
     - name: Check the owner can't sign in and its folder is gone
