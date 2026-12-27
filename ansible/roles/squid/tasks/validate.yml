@@ -10,3 +10,14 @@
       squid needs squid_clients, squid_allowed_domains and
       squid_allowed_ports, each with at least one entry.
     quiet: true
+
+- name: Check each client rule says who and where to
+  ansible.builtin.assert:
+    that:
+      - item.clients | default([]) | length > 0
+      - item.domains | default([]) | length > 0
+    fail_msg: >-
+      Each entry in squid_client_rules needs clients and domains, each with at
+      least one entry.
+    quiet: true
+  loop: "{{ squid_client_rules }}"

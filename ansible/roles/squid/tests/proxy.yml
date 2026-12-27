@@ -2,9 +2,10 @@
 # Runs the role on systemd in a Debian 13 container, then proves the proxy
 # tunnels only CONNECT, only on an allowed port, only to an allowed name (never
 # an address, never one resolving to a special address), and only for an
-# allowed client, and logs
-# each request to the journal. Also that a second run changes nothing and that
-# an empty allowlist is refused. Needs Docker, community.docker, and internet
+# allowed client, and logs each request to the journal. A client in
+# squid_client_rules gets its own names, and only those. Also that a second run
+# changes nothing and that an empty allowlist, or a rule without clients or
+# names, is refused. Needs Docker, community.docker, and internet
 # for the image, apt and deb.debian.org. From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, -c local \
@@ -79,7 +80,19 @@
     squid_clients: [127.0.0.1/32]
     squid_allowed_domains: [deb.debian.org, localhost, unspec.test, mapped.test, nat64.test, sixtofour.test,
                             bench.test]
+    # curl picks its own address with --interface, so one host is two clients.
+    squid_client_rules:
+      - {clients: [127.0.0.2], domains: [example.com]}
   tasks:
+    - name: Refuse a client rule that names no clients or no domains
+      ansible.builtin.include_tasks: refused_rule.yml
+      loop:
+        - {clients: [], domains: [example.com]}
+        - {clients: [127.0.0.2], domains: []}
+        - {clients: [127.0.0.2]}
+      loop_control:
+        loop_var: _rule
+
     - name: Refuse an empty allowlist
       block:
         - name: Check the settings
@@ -130,6 +143,12 @@
       journalctl -q --no-pager SYSLOG_IDENTIFIER=squid | grep -c 'TCP_DENIED.*example.com';
       for name in unspec mapped nat64 sixtofour bench; do
       curl -s -o /dev/null -w '%{http_connect}\n' -x {{ _proxy }} https://$name.test/; done;
+      curl -s -o /dev/null -w '%{http_connect}\n' --interface 127.0.0.2 -x {{ _proxy }} https://example.com/;
+      curl -s -o /dev/null -w '%{http_connect}\n' --interface 127.0.0.2 -x {{ _proxy }} https://deb.debian.org/;
+      curl -s -o /dev/null -w '%{http_connect}\n' --interface 127.0.0.2 -x {{ _proxy }} https://example.com:8443/;
+      curl -s -o /dev/null -w '%{http_connect}\n' --interface 127.0.0.3 -x {{ _proxy }} https://example.com/;
+      grep -E '^http_access .*private_dst' /etc/squid/squid.conf
+      | grep -vcE '^http_access allow clients\S* \S*domains\S* !private_dst$';
       true
   tasks:
     - name: Ask the proxy for what it should tunnel and what it shouldn't
@@ -158,8 +177,13 @@
           - _lines[7] == '403'
           - _lines[8] | int >= 1
           - _lines[9:14] == ['403'] * 5
+          - _lines[14:18] == ['200', '403', '403', '403']
+          # Looking up a refused name would carry it out of the network.
+          - _lines[18] == '0'
         fail_msg: >-
           second run changed: {{ hostvars[_target]._second_run_changed }};
           active, allowed, other name, plain GET, other port, address, loopback,
           other client, logged denials, then names on ::, v4-mapped loopback,
-          NAT64, 6to4 and benchmarking addresses: {{ _lines }}
+          NAT64, 6to4 and benchmarking addresses, then a client with its own
+          rule: its name, the others' name, another port, and a client with
+          no rule, then lookups made before the name is allowed: {{ _lines }}

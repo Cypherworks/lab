@@ -9,3 +9,5 @@ squid_clients: []
 # Required: names a client may reach. A leading dot also allows subdomains.
 squid_allowed_domains: []
 squid_allowed_ports: [443]
+# More clients with names of their own: a list of {clients, domains}.
+squid_client_rules: []

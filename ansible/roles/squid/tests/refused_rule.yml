@@ -1,0 +1,18 @@
+---
+# One client rule that the role must refuse, in _rule. proxy.yml loops over it.
+- name: Refuse a client rule with a part missing
+  block:
+    - name: Check the settings
+      ansible.builtin.include_tasks: ../tasks/validate.yml
+      vars:
+        squid_allowed_ports: [443]
+        squid_client_rules: ["{{ _rule }}"]
+
+    - name: Fail, as the check let it through
+      ansible.builtin.fail:
+        msg: "Accepted a client rule with a part missing: {{ _rule }}"
+  rescue:
+    - name: Assert the check refused it for the right reason
+      ansible.builtin.assert:
+        that: "'squid_client_rules' in ansible_failed_result.results[0].msg"
+        fail_msg: "{{ ansible_failed_result | string }}"
