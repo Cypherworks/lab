@@ -10,15 +10,16 @@ The `workbench` role masks `getty@tty1`, which had failed and raised an alert. T
 
 The check failed before the change and passes after it. The masking task was applied twice in the scenario's container: it stopped a running prompt, the prompt couldn't be started again, and the second run changed nothing.
 
+The role's whole Molecule scenario passes: the role was applied twice, the second run changed nothing, and every check passed. To save disk, it ran on a copy of the role that kept `/opt`, npm's packages and apt's cache in memory. Nothing else differed. Three earlier runs were stopped because the disk was nearly full, not by a failed check.
+
 ### Not tested yet
 
-The role's whole Molecule scenario hasn't passed with this change. Three runs were stopped because the machine's disk was nearly full, not by a failed check. The furthest one installed the whole role, and its second run changed nothing. It was stopped on the first task of `verify`, so the full set of checks hasn't run against a finished machine.
-
-To check it, run `molecule test` in `ansible/roles/workbench` with about 5 GB of disk free. Ansible Galaxy is down, so CI's Molecule job may fail at its install step. Rerun that job once Galaxy is back.
+- CI's Molecule job. Ansible Galaxy is down, so it may fail at its install step. Rerun it once Galaxy is back.
+- The real machine. After the playbook, `systemctl is-enabled getty@tty1` should print `masked`.
 
 ### Waiting for Lloyd
 
-- Will you merge this and run the workbench playbook? I recommend it once the Molecule scenario has passed. Until then the alert can come back after any restart of the VM.
+- Will you merge this and run the workbench playbook? I recommend it. Until then the alert can come back after any restart of the VM.
 
 ### Decisions made for you
 
