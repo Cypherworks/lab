@@ -25,7 +25,8 @@ None.
 ## What it does
 
 It writes `/etc/nftables.conf`, checks it with `nft --check` before it replaces
-the old one, loads it at once and at every boot. Loopback and replies always
+the old one, and loads it at every boot. It loads it at once too if the rules in
+force differ, whoever changed them. Loopback and replies always
 pass. IPv6, UDP and anything else that isn't listed is refused, DNS included.
 
 A refused connection out fails at once. A refused connection in gets no answer.
@@ -44,6 +45,11 @@ A refused connection out fails at once. A refused connection in gets no answer.
 ```
 
 ## Notes
+
+A connection that's already open survives a change of rules. Restart its program
+to close it.
+
+apt can't get out afterwards unless a rule lists its user, `_apt`, and a proxy.
 
 Root in the container can change the rules, so run its programs as other users.
 The `cypher` role's Molecule scenario tests this role: every pair of user and

@@ -52,4 +52,3 @@
     group: root
     mode: "0755"
   loop: "{{ _cypher_programs }}"
-  notify: "{{ [] if cypher_part == 'database' else ['Restart the part'] }}"

@@ -2,13 +2,19 @@
 - name: Check the rules
   ansible.builtin.include_tasks: validate.yml
 
+# Only when it's missing: later on, these rules may not let apt look.
+- name: Look for nftables
+  ansible.builtin.stat:
+    path: /usr/sbin/nft
+  register: _strict_firewall_nft
+
 - name: Install nftables
   become: true
   ansible.builtin.apt:
     name: nftables
     state: present
     update_cache: true
-    cache_valid_time: 3600
+  when: not _strict_firewall_nft.stat.exists
 
 # nftables checks the whole file first, so a bad one never replaces a good one.
 - name: Write the rules
@@ -20,7 +26,6 @@
     group: root
     mode: "0644"
     validate: /usr/sbin/nft --check --file %s
-  register: _strict_firewall_rules
 
 - name: Load them at every boot, before the network is up
   become: true
@@ -29,10 +34,20 @@
     enabled: true
     state: started
 
+# Loads the file in an empty network of its own, to see what it should give.
+- name: Compare the rules in force with the file
+  become: true
+  ansible.builtin.shell: |
+    wanted=$(unshare --net sh -c 'nft --file /etc/nftables.conf && nft --stateless list table inet strict_firewall') || exit 2
+    test "$wanted" = "$(nft --stateless list table inet strict_firewall 2>&1)"
+  register: _strict_firewall_live
+  changed_when: false
+  failed_when: _strict_firewall_live.rc not in [0, 1]
+
 # Now and not in a handler, so nothing after this runs without the new rules.
-- name: Load the rules that changed
+- name: Load the rules if they differ
   become: true
   ansible.builtin.systemd_service:
     name: nftables
     state: reloaded
-  when: _strict_firewall_rules is changed
+  when: _strict_firewall_live.rc | default(0) == 1

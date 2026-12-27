@@ -16,6 +16,9 @@ rest.
 - A certificate and key for Postgres, already on the database's host, that name
   its IPv4 address. Postgres has to be able to read the key.
 - A proxy that signs people in, in front of Cypher's page.
+- Another way out for the host's own updates. The role installs packages before
+  it sets the firewall, and only when they're missing. After that apt gets out
+  only if `cypher_host_outbound` lists its user, `_apt`, and a proxy.
 
 ## Role variables
 
@@ -26,15 +29,15 @@ rest.
 | `cypher_source_version` | `""` | The full commit to build. Branches and tags are refused. |
 | `cypher_goarch` | `amd64` | The architecture to build for. |
 | `cypher_database_address` | `""` | The database's IPv4 address. |
-| `cypher_database_name` | `cypher` | The database's name. |
+| `cypher_database_name` | `cypher` | The database's name: lower case letters, digits and `_`. |
 | `cypher_postgres_version` | `"17"` | Debian's own Postgres version. |
 | `cypher_database_tls_cert` | `""` | On the database: the path of its certificate. |
 | `cypher_database_tls_key` | `""` | On the database: the path of its key. |
-| `cypher_database_clients` | `{}` | On the database: for `gate`, `collector` and `cypher`, the `address` it connects from and its `password`, of at least 20 characters. |
+| `cypher_database_clients` | `{}` | On the database: for each of `gate`, `collector` and `cypher`, the `address` it connects from and its `password`, of at least 20 characters. |
 | `cypher_database_ca_pem` | `""` | The PEM of the authority that signed the certificate. |
 | `cypher_database_password` | `""` | On the other parts: the password. |
 | `cypher_private_names` | `[]` | Names to take out of everything that's stored or sent to a model. Required for `collector` and `cypher`. |
-| `cypher_settings` | `{}` | The part's own settings, as in Cypher's `examples/`. |
+| `cypher_settings` | `{}` | The part's own settings, as in Cypher's `examples/`. The role adds the rest, and adds the private names to any `redact` patterns here. |
 | `cypher_secrets` | `{}` | Files to write in `/etc/cypher/secrets`, by name. |
 | `cypher_outbound` | `[]` | Where else the part may connect. Each entry has `to`, a list of IPv4 addresses, and `port`. |
 | `cypher_claude_api_key` | `""` | For `cypher`: its key for the Claude API. |
@@ -50,17 +53,30 @@ rest.
 ## What it does
 
 On the database it installs Postgres and allows each login from one address,
-over TLS 1.3, to Cypher's database only. It runs Cypher's `setup.sql`, sets the
+over TLS 1.3, to Cypher's database only. A login also works on the database's
+own host, where the role tries its password. It runs Cypher's `setup.sql`, sets the
 logins' passwords and applies the migrations. The login that owns the tables can
-sign in only while the migrations run, with a new password each time.
+sign in only while the migrations run, with a new password each time that runs
+out after 15 minutes, in case the run is cut off.
 
 On each other part it makes a user, sets the firewall, builds and installs the
 program, and writes its settings and secrets so that only that user can read
-them. The service doesn't start if the firewall isn't loaded.
+them. No service, Postgres included, starts if the firewall isn't loaded.
+
+A service is restarted if it's older than anything it reads, and the firewall is
+loaded again if the rules in force differ from the file. So a run that was cut
+off is put right by the next one.
 
 ## Example
 
 ```yaml
+# One bad setting stops them all, before anything changes.
+- hosts: cypher
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.include_role: {name: cypher, tasks_from: validate}
+
 - hosts: cypher_database
   roles: [cypher]
 
@@ -89,12 +105,16 @@ cypher_settings:
 
 - A private name is found in any case, inside a host name, and with any
   punctuation or none between its words. "Example & Sons" also covers
-  `example-sons-fw01`. Another spelling needs its own entry: initials, "and" for
-  "&", or a letter without its accent.
+  `example-sons-fw01`, and a name that's encoded for an address, HTML or JSON.
+  Another spelling needs its own entry: initials, "and" for "&", or a letter
+  without its accent.
 - A short name can match inside ordinary words, so list a longer form where
   there is one.
-- An empty or missing list stops the run before it changes anything. A refusal
-  says which setting is wrong and never shows its value.
+- An empty or missing list stops the run. The first play above is what makes
+  that happen before any host has changed. A refusal says which setting is wrong
+  and never shows its value.
+- A secret that's taken out of `cypher_secrets` stays on the host until you
+  delete it.
 - Ansible doesn't print the names or the secrets, even with `--diff -vvv`.
 - Restoring a backup isn't covered. The database holds the briefings, the
   conversation's jobs and what was spent.

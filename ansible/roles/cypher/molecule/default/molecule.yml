@@ -94,6 +94,7 @@ provisioner:
         cypher_access_proxies: ["{{ test_outside }}"]
         cypher_settings:
           timezone: UTC
+          redact: ['\bcorp\.example\b']
           access: {header: X-Test-User, owner: alex, origin: "https://cypher.example.com"}
 
 verifier:

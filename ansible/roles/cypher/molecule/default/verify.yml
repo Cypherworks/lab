@@ -78,7 +78,7 @@
       ansible.builtin.shell: >-
         runuser -u postgres -- psql -Atc
         "select rolcanlogin, rolpassword is null from pg_authid where rolname = 'cypher_owner'";
-        find / -xdev -name '*owner-password*' 2>/dev/null
+        ls -d /run/cypher-owner /tmp/cypher-owner* 2>/dev/null
       register: _owner
       changed_when: false
       failed_when: _owner.stdout != 'f|t'
@@ -112,6 +112,7 @@
       - {login: cypher_collector, database: cypher, tls: verify-full, password: "{{ _passwords.collector.password }}"}
       - {login: "{{ _mine }}", database: postgres, tls: verify-full, password: "{{ cypher_database_password }}"}
       - {login: "{{ _mine }}", database: cypher, tls: disable, password: "{{ cypher_database_password }}"}
+      - {login: "{{ _mine }}", database: cypher, tls: verify-full ssl_max_protocol_version=TLSv1.2, password: "{{ cypher_database_password }}"}
       - {login: "{{ _mine }}", database: cypher, tls: verify-full, password: wrong}
   tasks:
     # As the part's own user, since the firewall stops everybody else.
@@ -153,7 +154,16 @@
       - host-zz9-a
       - ZZ_9
       - café müller
-    _ordinary: [example.com, zz19, qux corporation tax, sons]
+      - EXAMPLE &amp; Sons (UK) Ltd
+      - Example \u0026 Sons\nUK\tLtd
+      - Example%2520Sons%2520UK%2520Ltd
+      - CAFÉ-MÜLLER
+      - caf%C3%A9%20m%C3%BCller
+      - caf\u00e9 m\u00fcller
+      - "cafe\u0301 mu\u0308ller"
+    _ordinary: [example.com, zz19, qux corporation tax, sons, café ölmüller, cafs muller]
+    # Only the page has this pattern, in its own settings.
+    _all: "{{ _names + (['db1.corp.example'] if cypher_part == 'cypher' else []) }}"
   tasks:
     # Ansible logs a command's input to the journal, which is checked above.
     - name: Match each text with the patterns in the settings file
@@ -165,17 +175,17 @@
           while IFS= read -r pattern; do
             printf '%s' "$text" | LC_ALL=C.UTF-8 grep -qP "$pattern" && found=yes
           done < /tmp/patterns
-          echo "$found $text"
+          printf '%s %s\n' "$found" "$text"
         done
       args:
-        stdin: "{{ (_names + _ordinary) | join('\n') }}"
+        stdin: "{{ (_all + _ordinary) | join('\n') }}"
       register: _matched
       changed_when: false
 
     - name: Check it finds each name, however it's written, and nothing else
       ansible.builtin.assert:
         that:
-          - _matched.stdout_lines == (_names | map('regex_replace', '^', 'yes ') | list) + (_ordinary | map('regex_replace', '^', 'no ') | list)
+          - _matched.stdout_lines == (['yes '] | product(_all) | map('join') | list) + (['no '] | product(_ordinary) | map('join') | list)
         fail_msg: "{{ _matched.stdout_lines }}"
 
 - name: Check bad settings are refused before anything changes
@@ -191,6 +201,11 @@
       - {says: cypher_private_names, change: {cypher_private_names: [Quxcorp, "&-!"]}}
       - {says: cypher_private_names, change: {cypher_private_names: [Quxcorp, "Q"]}}
       - {says: cypher_private_names, change: {cypher_private_names: [Quxcorp, 42]}}
+      - {says: cypher_private_names, change: {cypher_private_names: [Quxcorp, "Cafe\u0301 Quxcorp"]}}
+      - {says: cypher_private_names, change: {cypher_private_names: [Quxcorp, "{% raw %}{{ missing }}{% endraw %}"]}}
+      - {says: cypher_database_name, change: {cypher_database_name: all}}
+      - {says: cypher_database_name, change: {cypher_database_name: "x'; drop"}}
+      - {says: cypher_database_address, change: {cypher_database_address: "192.0.2.4\n"}}
       - {says: cypher_part, change: {cypher_part: nothing}}
       - {says: cypher_source_version, change: {cypher_source_version: main}}
       - {says: cypher_database_password, change: {cypher_database_password: ""}}
@@ -204,7 +219,6 @@
         argv:
           - ansible-playbook
           - --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}
-          - --limit=cypher-test-web
           - --extra-vars={{ item.change | to_json }}
           - "{{ playbook_dir }}/converge.yml"
       environment:
@@ -233,7 +247,7 @@
         that:
           - item.rc != 0
           - item.item.item.says in item.stderr
-          - item.stdout is search('changed=0 ')
+          - item.stdout is not search('changed=[1-9]')
           - (item.stdout ~ item.stderr) is not search('(?i)quxcorp')
         fail_msg: "{{ item.item.item.says }} wasn't refused as it should be"
         quiet: true
@@ -264,14 +278,14 @@
   hosts: localhost
   gather_facts: false
   tasks:
-    - name: Change the names, with everything Ansible can say turned on
+    - name: Change the names and a secret, with everything Ansible can say
       ansible.builtin.command:
         argv:
           - ansible-playbook
           - --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}
           - --diff
           - -vvv
-          - --extra-vars={"cypher_private_names":["Quxcorp","Another Quxcorp"]}
+          - --extra-vars={"cypher_private_names":["Quxcorp","Another Quxcorp"],"cypher_claude_api_key":"not-a-real-key-two"}
           - "{{ playbook_dir }}/converge.yml"
       environment:
         ANSIBLE_NOCOLOR: "1"
@@ -282,6 +296,67 @@
     - name: Check it changed the settings and printed neither
       ansible.builtin.assert:
         that:
-          - _loud.stdout is search('Restart the part')
+          - "_loud.stdout is search('cypher-test-web +: ok=\\d+ +changed=[1-9]')"
           - (_loud.stdout ~ _loud.stderr) is not search('(?i)quxcorp|not-a-real')
         fail_msg: A client's name or a secret is in Ansible's output, or nothing changed.
+
+# As if a run had stopped between writing a file and using it.
+- name: Leave the hosts as an interrupted run would
+  hosts: all
+  gather_facts: false
+  vars:
+    _unit: "{{ 'postgresql@17-main' if cypher_part == 'database' else 'cypher-' ~ cypher_part }}"
+  tasks:
+    - name: Write files that nothing has read, and open the firewall
+      ansible.builtin.shell: >-
+        touch {{ '/etc/postgresql/17/main/pg_hba.conf' if cypher_part == 'database' else '/etc/cypher/settings.yaml' }} &&
+        nft add rule inet strict_firewall output accept &&
+        find /var/lib/apt/lists /var/lib/apt/periodic -exec touch --date=yesterday {} + &&
+        {{ 'mkdir -p /run/cypher-owner && runuser -u postgres -- psql -qc "alter role cypher_owner login"'
+           if cypher_part == 'database' else 'true' }} &&
+        systemctl show --value --property=MainPID {{ _unit }}
+      register: _before
+      changed_when: true
+
+    - name: Deploy again
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}
+          - "{{ playbook_dir }}/converge.yml"
+      environment:
+        ANSIBLE_NOCOLOR: "1"
+      delegate_to: localhost
+      run_once: true
+      changed_when: true
+
+    - name: Read what's running and what's loaded  # noqa command-instead-of-module
+      ansible.builtin.shell: >-
+        systemctl show --value --property=MainPID {{ _unit }};
+        nft list chain inet strict_firewall output | grep -cE '^\s*accept$';
+        systemctl show --value --property=Requires {{ _unit }} | grep -c nftables.service
+      register: _after
+      changed_when: false
+
+    - name: Check it was restarted and shut again
+      ansible.builtin.assert:
+        that:
+          - _after.stdout_lines[0] != _before.stdout_lines[-1]
+          - _after.stdout_lines[1:] == ['0', '1']
+        fail_msg: "Before: {{ _before.stdout_lines }}. After: {{ _after.stdout_lines }}"
+
+    - name: Check the owner can't sign in and its folder is gone
+      ansible.builtin.shell: >-
+        ls -d /run/cypher-owner 2>/dev/null; runuser -u postgres -- psql -Atc
+        "select rolcanlogin from pg_authid where rolname = 'cypher_owner'"
+      register: _owner_after
+      changed_when: false
+      failed_when: _owner_after.stdout != 'f'
+      when: cypher_part == 'database'
+
+    # The brackets keep it from finding this command, which Ansible logs.
+    - name: Look for a secret or a client's name in the journal, after it all
+      ansible.builtin.shell: journalctl --no-pager | grep -ciE 'quxcor[p]|not-a-rea[l]' || true
+      register: _journal
+      changed_when: false
+      failed_when: _journal.stdout != '0'

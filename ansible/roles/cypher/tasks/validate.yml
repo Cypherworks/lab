@@ -8,10 +8,15 @@
   loop:
     - ok: "{{ cypher_part in ['database', 'gate', 'collector', 'cypher'] }}"
       says: cypher_part must be database, gate, collector or cypher.
-    - ok: "{{ cypher_source_repo | length > 0 and cypher_source_version is match('^[0-9a-f]{40}$') }}"
+    - ok: "{{ cypher_source_repo | length > 0 and cypher_source_version is match('^[0-9a-f]{40}\\Z') }}"
       says: Set cypher_source_repo, and cypher_source_version to a full commit.
     - ok: "{{ cypher_database_address is match(_cypher_address) }}"
       says: cypher_database_address must be an IPv4 address.
+    # Postgres reads some words in its access rules as more than one database.
+    - ok: >-
+        {{ cypher_database_name is match('^[a-z][a-z0-9_]{0,62}\Z')
+           and cypher_database_name not in ['all', 'sameuser', 'samerole', 'replication', 'postgres'] }}
+      says: cypher_database_name must be lower case letters, digits and _, and not a word Postgres keeps.
   loop_control:
     label: "{{ item.says }}"
 
@@ -28,10 +33,9 @@
         Set cypher_database_tls_cert, cypher_database_tls_key and
         cypher_database_ca_pem.
     - ok: >-
-        {{ cypher_database_clients | length > 0
-           and cypher_database_clients | list | difference(_cypher_logins | list) == []
+        {{ cypher_database_clients | list | sort == _cypher_logins | list | sort
            and cypher_database_clients.values() | map(attribute='address', default='') | reject('match', _cypher_address) | list == []
-           and cypher_database_clients.values() | map(attribute='password', default='') | reject('match', '^[!-~]{20,}$') | list == [] }}
+           and cypher_database_clients.values() | map(attribute='password', default='') | reject('match', '^[!-~]{20,}\Z') | list == [] }}
       says: >-
         cypher_database_clients needs an IPv4 address and a password of at
         least 20 characters, with no spaces, for each part, by its name.
@@ -47,16 +51,6 @@
   loop:
     - ok: "{{ cypher_database_password | length > 0 and cypher_database_ca_pem is search('BEGIN CERTIFICATE') }}"
       says: Set cypher_database_password and cypher_database_ca_pem.
-    - ok: >-
-        {{ cypher_part == 'gate'
-           or (cypher_private_names is sequence and cypher_private_names is not string
-               and cypher_private_names is not mapping and cypher_private_names | length > 0
-               and cypher_private_names | reject('string') | list == []
-               and cypher_private_names | map('string') | map('regex_replace', '[\W_]+', '')
-                   | map('length') | min >= 2) }}
-      says: >-
-        cypher_private_names must be a list of names, none of them empty, each
-        with at least two letters or digits. Without it, names would be sent.
     - ok: "{{ cypher_part != 'cypher' or cypher_claude_api_key | length > 0 }}"
       says: Set cypher_claude_api_key.
     - ok: "{{ cypher_part != 'cypher' or (_cypher_proxy | default([], true) | length == 2 and _cypher_proxy[0] is match(_cypher_address)) }}"
@@ -68,3 +62,30 @@
   loop_control:
     label: "{{ item.says }}"
   when: cypher_part != 'database'
+
+# On its own, because Ansible shows the line it was reading when that fails.
+- name: Check the private names
+  when: cypher_part in ['collector', 'cypher']
+  block:
+    - name: Look at them
+      no_log: true
+      ansible.builtin.set_fact:
+        _cypher_names_fit: >-
+          {{ cypher_private_names is sequence and cypher_private_names is not string
+             and cypher_private_names is not mapping and cypher_private_names | length > 0
+             and cypher_private_names | reject('string') | list == []
+             and cypher_private_names | select('search', '[\u0300-\u036f]') | list == []
+             and cypher_private_names | map('string') | map('regex_replace', '[\W_]+', '')
+                 | map('length') | min >= 2 }}
+
+    - name: Stop if they won't do
+      ansible.builtin.assert:
+        that: _cypher_names_fit
+        quiet: true
+  rescue:
+    - name: Say what they have to be
+      ansible.builtin.fail:
+        msg: >-
+          cypher_private_names must be a list of names, none of them empty,
+          each with at least two letters or digits, and an accent typed as part
+          of its letter. Without it, names would be sent.

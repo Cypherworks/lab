@@ -1,7 +1,7 @@
 ---
 - name: Check each rule for connections in
   vars: &rule
-    _address: '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!$)|$)){4}$'
+    _address: '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!\Z)|\Z)){4}\Z'
   ansible.builtin.assert:
     that:
       - item['from'] | default([]) | length > 0
@@ -18,7 +18,7 @@
   vars: *rule
   ansible.builtin.assert:
     that:
-      - item.user | default('') is match('^[a-z_][a-z0-9_-]*$')
+      - item.user | default('') is match('^[a-z_][a-z0-9_-]*\Z')
       - item.to | default([]) | length > 0
       - item.to | reject('match', _address) | list == []
       - item.port | default(0) is integer

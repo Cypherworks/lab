@@ -1,11 +1,17 @@
 ---
+# Only when it's missing: later on, the firewall may not let apt look.
+- name: Look for Postgres
+  ansible.builtin.stat:
+    path: /usr/lib/postgresql/{{ cypher_postgres_version }}/bin/postgres
+  register: _cypher_postgres
+
 - name: Install Postgres
   become: true
   ansible.builtin.apt:
     name: postgresql-{{ cypher_postgres_version }}
     state: present
     update_cache: true
-    cache_valid_time: 3600
+  when: not _cypher_postgres.stat.exists
 
 # It needs nobody, so nothing but the host's own rules may connect out.
 - name: Refuse every connection but the parts'
@@ -16,15 +22,6 @@
       {{ [{'from': cypher_database_clients.values() | map(attribute='address') | list, 'port': 5432}]
          + cypher_host_inbound }}
     strict_firewall_outbound: "{{ cypher_host_outbound }}"
-
-# The checksum is there so that a renewed certificate restarts Postgres.
-- name: Read the certificate's checksum
-  become: true
-  ansible.builtin.stat:
-    path: "{{ cypher_database_tls_cert }}"
-    checksum_algorithm: sha256
-  register: _cypher_cert
-  failed_when: not _cypher_cert.stat.exists
 
 - name: Require TLS and scram passwords
   become: true
@@ -37,10 +34,28 @@
   loop:
     - {src: postgresql.conf.j2, dest: conf.d/cypher.conf}
     - {src: pg_hba.conf.j2, dest: pg_hba.conf}
-  notify: Restart Postgres
 
-- name: Restart Postgres if any of it changed
-  ansible.builtin.meta: flush_handlers
+- name: Make a folder for what Postgres needs first
+  become: true
+  ansible.builtin.file:
+    path: /etc/systemd/system/postgresql@.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Never run it without the firewall
+  become: true
+  ansible.builtin.copy:
+    content: |
+      # Managed by Ansible (cypher).
+      [Unit]
+      Requires=nftables.service
+      After=nftables.service
+    dest: /etc/systemd/system/postgresql@.service.d/firewall.conf
+    owner: root
+    group: root
+    mode: "0644"
 
 - name: Keep Postgres running, now and at every boot
   become: true
@@ -48,6 +63,20 @@
     name: postgresql@{{ cypher_postgres_version }}-main
     enabled: true
     state: started
+    daemon_reload: true
+
+- name: Restart it if it's older than anything it reads
+  ansible.builtin.include_tasks: fresh.yml
+  vars:
+    _cypher_unit: postgresql@{{ cypher_postgres_version }}-main
+    _cypher_reads:
+      - /etc/postgresql/{{ cypher_postgres_version }}/main
+      - /etc/systemd/system/postgresql@.service.d
+      - "{{ cypher_database_tls_cert }}"
+      - "{{ cypher_database_tls_key }}"
+
+- name: Finish what a run that was cut off may have left
+  ansible.builtin.include_tasks: owner_off.yml
 
 - name: Look for the database
   become: true

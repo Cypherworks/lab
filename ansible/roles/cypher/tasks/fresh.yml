@@ -1,0 +1,17 @@
+---
+# Restarts _cypher_unit if a file in _cypher_reads is newer than it. A handler
+# would be lost if a run stopped before it, and nobody would know.
+- name: Look for a file that's newer
+  become: true
+  ansible.builtin.shell: |
+    started=$(systemctl show --value --timestamp=us+utc --property=ExecMainStartTimestamp {{ _cypher_unit }})
+    test -n "$started" && find {{ _cypher_reads | map('quote') | join(' ') }} -newerct "$started"
+  register: _cypher_newer
+  changed_when: false
+
+- name: Restart it
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ _cypher_unit }}"
+    state: restarted
+  when: _cypher_newer.stdout | default('') | length > 0

@@ -45,7 +45,6 @@
         group: cypher
         mode: "0640"
       when: cypher_part == 'gate'
-      notify: Restart the part
   always:
     - name: Remove the build folder
       delegate_to: localhost
@@ -64,7 +63,6 @@
     owner: root
     group: cypher
     mode: "0640"
-  notify: Restart the part
 
 - name: Install each secret in a file of its own
   become: true
@@ -79,7 +77,6 @@
        {'claude-api-key': cypher_claude_api_key} if cypher_part == 'cypher' else {}) | dict2items }}
   no_log: true
   diff: false
-  notify: Restart the part
 
 # JSON is YAML too, and needs no care over quoting. It holds clients' names.
 - name: Write the settings, which only the part's own user can read
@@ -94,7 +91,6 @@
     mode: "0400"
   no_log: true
   diff: false
-  notify: Restart the part
 
 - name: Install the service
   become: true
@@ -104,7 +100,6 @@
     owner: root
     group: root
     mode: "0644"
-  notify: Restart the part
 
 - name: Start the part, now and at every boot
   become: true
@@ -114,8 +109,14 @@
     state: started
     daemon_reload: true
 
-- name: Restart it if anything changed
-  ansible.builtin.meta: flush_handlers
+- name: Restart it if it's older than anything it reads
+  ansible.builtin.include_tasks: fresh.yml
+  vars:
+    _cypher_unit: cypher-{{ cypher_part }}
+    _cypher_reads:
+      - /etc/cypher
+      - /usr/local/bin/cypher-{{ cypher_part }}
+      - /etc/systemd/system/cypher-{{ cypher_part }}.service
 
 # Systemd calls a program that keeps crashing active for a moment each time.
 - name: Check it stays up

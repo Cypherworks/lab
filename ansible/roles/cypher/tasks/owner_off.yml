@@ -1,0 +1,17 @@
+---
+- name: Remove the owner's settings and password
+  become: true
+  ansible.builtin.file:
+    path: /run/cypher-owner
+    state: absent
+  changed_when: false
+
+# There's no such login before the first run.
+- name: Turn the owner's sign-in off
+  become: true
+  ansible.builtin.command:
+    argv: [runuser, -u, postgres, --, psql, --quiet, --no-psqlrc, --set=ON_ERROR_STOP=1]
+    stdin: |
+      select 'alter role cypher_owner nologin password null'
+        where exists (select 1 from pg_roles where rolname = 'cypher_owner') \gexec
+  changed_when: false

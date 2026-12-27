@@ -1,4 +1,15 @@
 ---
+# One bad host has to stop them all, before anything changes on any of them.
+- name: Check every part's settings
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Check them
+      ansible.builtin.include_role:
+        name: cypher
+        tasks_from: validate
+
 - name: Converge the database
   hosts: cypher-test-database
   tasks:

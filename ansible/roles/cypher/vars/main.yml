@@ -1,14 +1,18 @@
 ---
 # Between a name's words there may be anything but a letter or digit, or
 # nothing at all, so a name is also found inside a host name or an address.
-_cypher_gap: '(?:%[0-9a-f]{2}|[[:^alnum:]]){0,8}'
+_cypher_gap: '(?:%(?:25)*[0-9a-f]{2}|&#?\w{1,8};|\\u[0-9a-f]{4}|\\[nrt]|[^\pL\pN]){0,8}'
+# An accented letter, which a log can also hold encoded or as two characters.
+_cypher_accented: '(?:\1|[a-z][\\x{300}-\\x{36f}]|(?:%(?:25)*[0-9a-f]{2}){2,4}|\\\\u[0-9a-f]{4})'
 _cypher_redact: >-
-  {{ cypher_private_names
-     | map('regex_replace', '^[\W_]+|[\W_]+$', '')
-     | map('regex_replace', '[\W_]+', _cypher_gap)
-     | map('regex_replace', '^', '(?i)') | list }}
+  {{ (cypher_settings.redact | default([], true))
+     + (cypher_private_names
+        | map('regex_replace', '[\W_]+', ' ') | map('trim')
+        | map('regex_replace', '([^\x00-\x7f])', _cypher_accented)
+        | map('replace', ' ', _cypher_gap)
+        | map('regex_replace', '^', '(?i)') | list) }}
 
-_cypher_address: '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!$)|$)){4}$'
+_cypher_address: '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!\Z)|\Z)){4}\Z'
 _cypher_logins:
   cypher: cypher_app
   gate: cypher_gate
