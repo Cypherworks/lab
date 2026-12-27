@@ -1,0 +1,44 @@
+---
+# Between a name's words there may be anything but a letter or digit, or
+# nothing at all, so a name is also found inside a host name or an address.
+_cypher_gap: '(?:%[0-9a-f]{2}|[[:^alnum:]]){0,8}'
+_cypher_redact: >-
+  {{ cypher_private_names
+     | map('regex_replace', '^[\W_]+|[\W_]+$', '')
+     | map('regex_replace', '[\W_]+', _cypher_gap)
+     | map('regex_replace', '^', '(?i)') | list }}
+
+_cypher_address: '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!$)|$)){4}$'
+_cypher_logins:
+  cypher: cypher_app
+  gate: cypher_gate
+  collector: cypher_collector
+# Workers' logins are members of this group. The other two stand alone.
+_cypher_worker_group: cypher_worker
+_cypher_port: 8080
+
+# What each part's own user may reach, from Cypher's design.
+_cypher_proxy: "{{ cypher_claude_proxy | regex_search('^http://([0-9.]+):(\\d+)$', '\\1', '\\2') }}"
+_cypher_part_outbound: >-
+  {{ [{'to': [cypher_database_address], 'port': 5432}] + cypher_outbound
+     + ([{'to': [_cypher_proxy[0]], 'port': _cypher_proxy[1] | int}] if cypher_part == 'cypher' else []) }}
+
+_cypher_database_settings:
+  host: "{{ cypher_database_address }}"
+  name: "{{ cypher_database_name }}"
+  user: "{{ _cypher_logins[cypher_part] | default('cypher_owner') }}"
+  password_file: /etc/cypher/secrets/db-password
+  ca_file: /etc/cypher/database-ca.crt
+_cypher_added:
+  gate:
+    rules_file: /etc/cypher/rules.yaml
+  collector:
+    redact: "{{ _cypher_redact }}"
+  cypher:
+    redact: "{{ _cypher_redact }}"
+    listen: "0.0.0.0:{{ _cypher_port }}"
+    claude:
+      api_key_file: /etc/cypher/secrets/claude-api-key
+      proxy: "{{ cypher_claude_proxy }}"
+    access:
+      proxies: "{{ cypher_access_proxies }}"

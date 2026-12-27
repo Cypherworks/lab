@@ -1,0 +1,30 @@
+---
+- name: Check each rule for connections in
+  vars: &rule
+    _address: '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!$)|$)){4}$'
+  ansible.builtin.assert:
+    that:
+      - item['from'] | default([]) | length > 0
+      - item['from'] | reject('match', _address) | list == []
+      - item.port | default(0) is integer
+      - 0 < item.port < 65536
+    fail_msg: >-
+      Each entry in strict_firewall_inbound needs from, a list of IPv4
+      addresses, and port.
+    quiet: true
+  loop: "{{ strict_firewall_inbound }}"
+
+- name: Check each rule for connections out
+  vars: *rule
+  ansible.builtin.assert:
+    that:
+      - item.user | default('') is match('^[a-z_][a-z0-9_-]*$')
+      - item.to | default([]) | length > 0
+      - item.to | reject('match', _address) | list == []
+      - item.port | default(0) is integer
+      - 0 < item.port < 65536
+    fail_msg: >-
+      Each entry in strict_firewall_outbound needs user, to, a list of IPv4
+      addresses, and port.
+    quiet: true
+  loop: "{{ strict_firewall_outbound }}"

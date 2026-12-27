@@ -1,0 +1,36 @@
+# Managed by Ansible (cypher). Without the firewall, it doesn't run at all.
+[Unit]
+Description=Cypher: {{ cypher_part }}
+Wants=network-online.target
+After=network-online.target nftables.service
+Requires=nftables.service
+
+[Service]
+Type=exec
+User=cypher
+Group=cypher
+ExecStart=/usr/local/bin/cypher-{{ cypher_part }} --settings /etc/cypher/settings.yaml
+Restart=always
+RestartSec=5
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

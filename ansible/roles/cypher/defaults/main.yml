@@ -1,0 +1,47 @@
+---
+# cypher: one part of Cypher in a container of its own. Apply it to the
+# database first, then to the parts that use it. The programs are built from a
+# pinned commit on the control node. Addresses, names and secrets come from
+# the consuming inventory.
+
+# Which part this host is: database, gate, collector or cypher.
+cypher_part: ""
+
+# The repository and full commit to build. The control node needs Git and Go.
+cypher_source_repo: ""
+cypher_source_version: ""
+cypher_goarch: amd64
+
+# The database's IPv4 address, which its certificate has to name.
+cypher_database_address: ""
+cypher_database_name: cypher
+cypher_postgres_version: "17"
+
+# On the database: files that postgres can read, and who signs in, by part.
+cypher_database_tls_cert: ""
+cypher_database_tls_key: ""
+cypher_database_clients: {}
+
+# The PEM of the authority behind that certificate, on every part.
+cypher_database_ca_pem: ""
+# On the others: the password.
+cypher_database_password: ""
+
+# Names to take out of what's stored or sent, the same on collector and cypher.
+cypher_private_names: []
+
+# The part's own settings, as in Cypher's examples/. The role adds the rest.
+cypher_settings: {}
+# Files in /etc/cypher/secrets for those settings to name, by file name.
+cypher_secrets: {}
+# Where else the part may connect. Each rule: to (addresses) and port.
+cypher_outbound: []
+
+# For cypher: its key, its proxy (http://address:port) and who signs people in.
+cypher_claude_api_key: ""
+cypher_claude_proxy: ""
+cypher_access_proxies: []
+
+# What the host itself needs, as strict_firewall's rules: updates, metrics.
+cypher_host_inbound: []
+cypher_host_outbound: []

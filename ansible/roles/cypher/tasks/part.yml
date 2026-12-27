@@ -1,0 +1,144 @@
+---
+- name: Make the part's own user
+  become: true
+  ansible.builtin.user:
+    name: cypher
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+# Before anything is installed that could connect.
+- name: Refuse every connection the part doesn't need
+  ansible.builtin.include_role:
+    name: strict_firewall
+  vars:
+    strict_firewall_inbound: >-
+      {{ cypher_host_inbound
+         + ([{'from': cypher_access_proxies, 'port': _cypher_port}] if cypher_part == 'cypher' else []) }}
+    strict_firewall_outbound: >-
+      {{ _cypher_part_outbound | map('combine', {'user': 'cypher'}) | list + cypher_host_outbound }}
+
+- name: Install the program
+  vars:
+    _cypher_programs: ["{{ cypher_part }}"]
+  block:
+    - name: Build it
+      ansible.builtin.include_tasks: build.yml
+
+    - name: Make the settings' folder
+      become: true
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: cypher
+        mode: "0750"
+      loop: [/etc/cypher, /etc/cypher/secrets]
+
+    - name: Install the gate's rules
+      become: true
+      ansible.builtin.copy:
+        src: "{{ _cypher_build.path }}/source/rules/default.yaml"
+        dest: /etc/cypher/rules.yaml
+        owner: root
+        group: cypher
+        mode: "0640"
+      when: cypher_part == 'gate'
+      notify: Restart the part
+  always:
+    - name: Remove the build folder
+      delegate_to: localhost
+      become: false
+      ansible.builtin.file:
+        path: "{{ _cypher_build.path }}"
+        state: absent
+      changed_when: false
+      when: _cypher_build.path is defined
+
+- name: Install the authority that signed the database's certificate
+  become: true
+  ansible.builtin.copy:
+    content: "{{ cypher_database_ca_pem | trim }}\n"
+    dest: /etc/cypher/database-ca.crt
+    owner: root
+    group: cypher
+    mode: "0640"
+  notify: Restart the part
+
+- name: Install each secret in a file of its own
+  become: true
+  ansible.builtin.copy:
+    content: "{{ item.value }}\n"
+    dest: /etc/cypher/secrets/{{ item.key }}
+    owner: cypher
+    group: cypher
+    mode: "0400"
+  loop: >-
+    {{ cypher_secrets | combine({'db-password': cypher_database_password},
+       {'claude-api-key': cypher_claude_api_key} if cypher_part == 'cypher' else {}) | dict2items }}
+  no_log: true
+  diff: false
+  notify: Restart the part
+
+# JSON is YAML too, and needs no care over quoting. It holds clients' names.
+- name: Write the settings, which only the part's own user can read
+  become: true
+  ansible.builtin.copy:
+    content: >-
+      {{ cypher_settings | combine({'database': _cypher_database_settings}, _cypher_added[cypher_part], recursive=true)
+         | to_nice_json(ensure_ascii=false) }}
+    dest: /etc/cypher/settings.yaml
+    owner: cypher
+    group: cypher
+    mode: "0400"
+  no_log: true
+  diff: false
+  notify: Restart the part
+
+- name: Install the service
+  become: true
+  ansible.builtin.template:
+    src: cypher.service.j2
+    dest: /etc/systemd/system/cypher-{{ cypher_part }}.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the part
+
+- name: Start the part, now and at every boot
+  become: true
+  ansible.builtin.systemd_service:
+    name: cypher-{{ cypher_part }}
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Restart it if anything changed
+  ansible.builtin.meta: flush_handlers
+
+# Systemd calls a program that keeps crashing active for a moment each time.
+- name: Check it stays up
+  become: true
+  ansible.builtin.shell: |
+    before=$(systemctl show --property=MainPID --value {{ _unit }})
+    sleep 3
+    test "$before" != 0 && test "$before" = "$(systemctl show --property=MainPID --value {{ _unit }})"
+  vars:
+    _unit: cypher-{{ cypher_part }}
+  register: _cypher_up
+  changed_when: false
+  failed_when: false
+
+- name: Stop if it doesn't
+  ansible.builtin.assert:
+    that: _cypher_up.rc == 0
+    fail_msg: "cypher-{{ cypher_part }} doesn't stay up. Its journal on this host says why."
+    quiet: true
+
+- name: Wait for the page
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ _cypher_port }}"
+    timeout: 20
+  when: cypher_part == 'cypher'

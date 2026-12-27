@@ -1,0 +1,29 @@
+#!/usr/sbin/nft -f
+# Managed by Ansible (strict_firewall). Everything is refused unless it's here.
+table inet strict_firewall
+delete table inet strict_firewall
+table inet strict_firewall {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif lo accept
+    ct state established,related accept
+{% for rule in strict_firewall_inbound %}
+    ip saddr { {{ rule['from'] | join(', ') }} } tcp dport {{ rule.port }} ct state new accept
+{% endfor %}
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+
+  # Refused out loud, so a program that isn't allowed fails at once.
+  chain output {
+    type filter hook output priority filter; policy drop;
+    oif lo accept
+    ct state established,related accept
+{% for rule in strict_firewall_outbound %}
+    meta skuid "{{ rule.user }}" ip daddr { {{ rule.to | join(', ') }} } tcp dport {{ rule.port }} ct state new accept
+{% endfor %}
+    counter reject with icmpx admin-prohibited
+  }
+}

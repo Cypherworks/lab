@@ -1,0 +1,38 @@
+---
+- name: Check the rules
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Install nftables
+  become: true
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# nftables checks the whole file first, so a bad one never replaces a good one.
+- name: Write the rules
+  become: true
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/nft --check --file %s
+  register: _strict_firewall_rules
+
+- name: Load them at every boot, before the network is up
+  become: true
+  ansible.builtin.systemd_service:
+    name: nftables
+    enabled: true
+    state: started
+
+# Now and not in a handler, so nothing after this runs without the new rules.
+- name: Load the rules that changed
+  become: true
+  ansible.builtin.systemd_service:
+    name: nftables
+    state: reloaded
+  when: _strict_firewall_rules is changed

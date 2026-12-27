@@ -1,0 +1,55 @@
+---
+# Builds _cypher_programs from the pinned commit on the control node, installs
+# them here and leaves the checkout in _cypher_build.path/source. The caller
+# removes it. A private folder: a fixed name in /tmp could be swapped.
+- name: Make a private build folder on the control node
+  delegate_to: localhost
+  become: false
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: cypher-build-
+  register: _cypher_build
+  changed_when: false
+
+# The version is a full commit, so Git itself checks what it fetched.
+- name: Check out the pinned commit
+  delegate_to: localhost
+  become: false
+  ansible.builtin.git:
+    repo: "{{ cypher_source_repo }}"
+    dest: "{{ _cypher_build.path }}/source"
+    version: "{{ cypher_source_version }}"
+  changed_when: false
+
+- name: Build each program
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - go
+      - build
+      - -trimpath
+      - -buildvcs=false
+      - -o
+      - "{{ _cypher_build.path }}/{{ item }}"
+      - ./cmd/{{ item }}
+    chdir: "{{ _cypher_build.path }}/source"
+  environment:
+    CGO_ENABLED: "0"
+    GOOS: linux
+    GOARCH: "{{ cypher_goarch }}"
+    GOTOOLCHAIN: local
+    GOFLAGS: -mod=readonly
+  loop: "{{ _cypher_programs }}"
+  changed_when: false
+
+- name: Install each program
+  become: true
+  ansible.builtin.copy:
+    src: "{{ _cypher_build.path }}/{{ item }}"
+    dest: /usr/local/bin/cypher-{{ item }}
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ _cypher_programs }}"
+  notify: "{{ [] if cypher_part == 'database' else ['Restart the part'] }}"

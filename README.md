@@ -47,6 +47,7 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`caddy`](ansible/roles/caddy) | Manage the Caddy reverse-proxy configuration and trusted internal CAs; refuses requests whose Host doesn't match the TLS SNI (`strict_sni_host`). |
 | [`sni_router`](ansible/roles/sni_router) | L4 SNI passthrough router (nginx stream) that terminates no TLS. |
 | [`squid`](ansible/roles/squid) | Forward proxy that only tunnels CONNECT to allowlisted names, for hosts with no other way out. |
+| [`strict_firewall`](ansible/roles/strict_firewall) | Host firewall that refuses everything unlisted, both ways, and ties each connection out to a user. |
 | [`headscale`](ansible/roles/headscale) | Headscale control server from a pinned upstream package, with optional OIDC. |
 
 ### High-availability data tier
@@ -95,6 +96,7 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`forgejo`](ansible/roles/forgejo) | Forgejo git forge on SQLite, signing in through an OpenID Connect provider, with a dump script for backups. |
 | [`go2rtc`](ansible/roles/go2rtc) | go2rtc camera restream to browsers over MSE, with an optional H.264 transcode, frame rate limit and video filter per stream. |
 | [`kiosk`](ansible/roles/kiosk) | Turn a headless Ubuntu host into a wall-mounted fullscreen Chromium kiosk (X11), managed as a systemd service. |
+| [`cypher`](ansible/roles/cypher) | One part of Cypher, a home lab assistant, in a container that can reach only what the part needs. |
 | [`wol`](ansible/roles/wol) | Wake-on-LAN web app for powering on burst hosts, behind the ingress. |
 
 ### CI and control hosts

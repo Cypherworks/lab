@@ -1,0 +1,12 @@
+---
+# strict_firewall: a host firewall (nftables) that refuses everything in both
+# directions unless it's listed, and ties each outgoing connection to the user
+# that may make it. For a container with one job. Ansible has to reach the host
+# some other way than the network, such as through Incus, as no SSH is allowed.
+#
+# TCP over IPv4 only. Loopback and replies always pass.
+
+# Who may connect in. Each rule: from (a list of addresses) and port.
+strict_firewall_inbound: []
+# Who may connect out. Each rule: user, to (a list of addresses) and port.
+strict_firewall_outbound: []

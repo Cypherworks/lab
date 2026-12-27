@@ -1,0 +1,100 @@
+---
+# Four Debian 13 systemd containers, one per part of Cypher, converge the role
+# twice: the second run must change nothing. A fifth plays everything outside:
+# the access proxy, the outbound proxy, monitoring and a stranger. The default
+# driver, with create.yml here, because each needs an address of its own.
+#
+# files/source stands in for Cypher, whose repository CI can't read. To test
+# with the real programs, name a repository and a full commit:
+#
+#   CYPHER_TEST_REPO=~/cypher-ai CYPHER_TEST_VERSION=<commit> molecule test
+driver:
+  name: default
+  options:
+    managed: true
+    ansible_connection_options:
+      ansible_connection: community.docker.docker
+
+platforms:
+  - name: cypher-test-database
+  - name: cypher-test-gate
+  - name: cypher-test-collector
+  - name: cypher-test-web
+
+# The role is used by path from the lab checkout, not installed from Galaxy.
+prerun: false
+
+ansible:
+  env:
+    ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..
+
+provisioner:
+  name: ansible
+  inventory:
+    group_vars:
+      all:
+        ansible_connection: community.docker.docker
+        ansible_python_interpreter: /usr/bin/python3
+        test_network: 172.30.57.0/24
+        test_database: 172.30.57.11
+        test_gate: 172.30.57.12
+        test_collector: 172.30.57.13
+        test_web: 172.30.57.14
+        test_outside: 172.30.57.20
+        test_repo: ${CYPHER_TEST_REPO}
+        test_version: ${CYPHER_TEST_VERSION}
+        test_folder: ${MOLECULE_EPHEMERAL_DIRECTORY}
+
+        cypher_source_repo: "{{ test_repo or test_folder ~ '/source' }}"
+        cypher_source_version: "{{ test_version or lookup('ansible.builtin.file', test_folder ~ '/version') }}"
+        cypher_database_address: "{{ test_database }}"
+        cypher_database_ca_pem: "{{ lookup('ansible.builtin.file', test_folder ~ '/ca.crt') }}"
+        # Made up. Special characters, a short one and one in another script.
+        cypher_private_names: ["Example & Sons (UK) Ltd.", "Quxcorp", "Zz-9", "Café+Müller"]
+        cypher_host_inbound: [{from: ["{{ test_outside }}"], port: 9100}]
+    host_vars:
+      cypher-test-database:
+        cypher_part: database
+        cypher_database_tls_cert: /etc/postgres-tls/server.crt
+        cypher_database_tls_key: /etc/postgres-tls/server.key
+        cypher_database_clients:
+          cypher: {address: "{{ test_web }}", password: not-a-real-password-one}
+          gate: {address: "{{ test_gate }}", password: not-a-real-password-two}
+          collector: {address: "{{ test_collector }}", password: not-a-real-password-three}
+      cypher-test-gate:
+        cypher_part: gate
+        cypher_database_password: not-a-real-password-two
+        cypher_settings:
+          timezone: UTC
+          budget: {monthly_total_usd: 10, shares: {cypher: 50}}
+      cypher-test-collector:
+        cypher_part: collector
+        cypher_database_password: not-a-real-password-three
+        cypher_secrets:
+          metrics-password: not-a-real-password-four
+          alerts-password: not-a-real-password-five
+        cypher_outbound:
+          - {to: ["{{ test_outside }}"], port: 8428}
+          - {to: ["{{ test_outside }}"], port: 9093}
+        cypher_settings:
+          timezone: UTC
+          night_starts: "22:00"
+          top_severities: [critical]
+          monitoring:
+            metrics: {url: "http://{{ test_outside }}:8428", plain_http: true, username: cypher, password_file: /etc/cypher/secrets/metrics-password}
+            alerts: {url: "http://{{ test_outside }}:9093", plain_http: true, username: cypher, password_file: /etc/cypher/secrets/alerts-password}
+            queries:
+              firing: {query: 'ALERTS{alertstate="firing"}', title: Alerts overnight, system: Alerts, label: alertname}
+          overnight: {alerts: firing}
+      cypher-test-web:
+        cypher_part: cypher
+        cypher_database_password: not-a-real-password-one
+        cypher_claude_api_key: not-a-real-key
+        cypher_claude_proxy: "http://{{ test_outside }}:3128"
+        cypher_access_proxies: ["{{ test_outside }}"]
+        cypher_settings:
+          timezone: UTC
+          access: {header: X-Test-User, owner: alex, origin: "https://cypher.example.com"}
+
+verifier:
+  name: ansible

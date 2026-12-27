@@ -1,0 +1,14 @@
+---
+- name: Converge the database
+  hosts: cypher-test-database
+  tasks:
+    - name: Apply the cypher role
+      ansible.builtin.include_role:
+        name: cypher
+
+- name: Converge the parts that use it
+  hosts: all:!cypher-test-database
+  tasks:
+    - name: Apply the cypher role
+      ansible.builtin.include_role:
+        name: cypher

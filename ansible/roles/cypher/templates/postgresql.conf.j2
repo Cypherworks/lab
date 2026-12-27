@@ -1,0 +1,8 @@
+# Managed by Ansible (cypher).
+listen_addresses = '127.0.0.1,{{ cypher_database_address }}'
+password_encryption = 'scram-sha-256'
+ssl = on
+ssl_min_protocol_version = 'TLSv1.3'
+ssl_cert_file = '{{ cypher_database_tls_cert }}'
+ssl_key_file = '{{ cypher_database_tls_key }}'
+# The certificate's checksum: {{ _cypher_cert.stat.checksum }}

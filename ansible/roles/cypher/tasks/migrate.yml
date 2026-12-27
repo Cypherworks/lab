@@ -1,0 +1,94 @@
+---
+# The owner's sign-in lasts as long as this file: a new password each time, in
+# a folder only the migrator's user can open, and both gone at the end.
+- name: Make the migrator's user
+  become: true
+  ansible.builtin.user:
+    name: cypher-migrate
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+- name: Apply the migrations
+  vars:
+    _psql: [runuser, -u, postgres, --, psql, --quiet, --no-psqlrc, --set=ON_ERROR_STOP=1]
+  block:
+    - name: Make a private folder for its settings
+      become: true
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: cypher-owner-
+      register: _cypher_owner
+      changed_when: false
+
+    - name: Write its settings and a new password
+      become: true
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ _cypher_owner.path }}/{{ item.name }}"
+        owner: cypher-migrate
+        group: cypher-migrate
+        mode: "0400"
+      vars:
+        _agents: "{{ dict(cypher_database_clients | list | zip(cypher_database_clients | list | map('extract', _cypher_logins))) }}"
+      loop:
+        - name: password
+          content: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
+        - name: settings.yaml
+          content: >-
+            {{ {'database': _cypher_database_settings
+                | combine({'password_file': _cypher_owner.path ~ '/password', 'ca_file': _cypher_owner.path ~ '/ca.crt'}),
+                'agents': _agents} | to_nice_json }}
+        - name: ca.crt
+          content: "{{ cypher_database_ca_pem | trim }}\n"
+      no_log: true
+      diff: false
+      changed_when: false
+
+    - name: Let the migrator's user into its folder
+      become: true
+      ansible.builtin.file:
+        path: "{{ _cypher_owner.path }}"
+        state: directory
+        owner: cypher-migrate
+        group: cypher-migrate
+        mode: "0700"
+      changed_when: false
+
+    - name: Turn the owner's sign-in on
+      become: true
+      ansible.builtin.shell: >-
+        CYPHER_PASSWORD="$(cat "$FOLDER/password")" exec runuser -u postgres --
+        psql --quiet --no-psqlrc --set=ON_ERROR_STOP=1
+      args:
+        stdin: |
+          set log_min_error_statement = panic;
+          set log_statement = 'none';
+          \getenv password CYPHER_PASSWORD
+          select format('alter role cypher_owner login password %L', :'password') \gexec
+      environment:
+        FOLDER: "{{ _cypher_owner.path }}"
+      changed_when: false
+      no_log: true
+
+    - name: Run the migrator
+      become: true
+      ansible.builtin.command:
+        argv: [runuser, -u, cypher-migrate, --, /usr/local/bin/cypher-migrate, --settings, "{{ _cypher_owner.path }}/settings.yaml"]
+      register: _cypher_migrated
+      changed_when: "'nothing to do' not in _cypher_migrated.stdout"
+  always:
+    - name: Turn the owner's sign-in off
+      become: true
+      ansible.builtin.command:
+        argv: "{{ _psql + ['--command=alter role cypher_owner nologin password null'] }}"
+      changed_when: false
+
+    - name: Remove its settings and password
+      become: true
+      ansible.builtin.file:
+        path: "{{ _cypher_owner.path }}"
+        state: absent
+      changed_when: false
+      when: _cypher_owner.path is defined

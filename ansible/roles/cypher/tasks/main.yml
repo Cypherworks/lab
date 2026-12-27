@@ -1,0 +1,11 @@
+---
+- name: Check the settings
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Set up the database
+  ansible.builtin.include_tasks: database.yml
+  when: cypher_part == 'database'
+
+- name: Set up the part
+  ansible.builtin.include_tasks: part.yml
+  when: cypher_part != 'database'

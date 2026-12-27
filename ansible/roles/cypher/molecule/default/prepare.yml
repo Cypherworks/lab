@@ -1,0 +1,82 @@
+---
+# What a deployment brings with it: a commit to build, and the database's
+# certificate. The outside host answers on the ports the parts may use.
+- name: Prepare the control node
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _folder: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    _files: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/files"
+  tasks:
+    - name: Copy the stand-in
+      ansible.builtin.copy:
+        src: "{{ _files }}/source/"
+        dest: "{{ _folder }}/source/"
+        mode: preserve
+
+    - name: Commit it  # noqa command-instead-of-module
+      ansible.builtin.shell: >-
+        git init --quiet && git add . &&
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --allow-empty --message test &&
+        git rev-parse HEAD | tr -d '\n' > ../version
+      args:
+        chdir: "{{ _folder }}/source"
+      changed_when: true
+
+    - name: Make an authority and the database's certificate
+      ansible.builtin.shell: >-
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
+        -days 2 -subj "/CN=test authority" -keyout ca.key -out ca.crt &&
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
+        -days 2 -subj /CN=database -addext subjectAltName=IP:172.30.57.11
+        -addext basicConstraints=critical,CA:FALSE -CA ca.crt -CAkey ca.key
+        -keyout server.key -out server.crt
+      args:
+        chdir: "{{ _folder }}"
+      changed_when: true
+
+    - name: Answer on the ports outside
+      ansible.builtin.command: >-
+        docker exec --detach cypher-test-outside sh -c
+        'for port in 443 3128 8428 9093 9999; do
+        python3 -m http.server --directory /var/empty $port & done; wait'
+      changed_when: true
+
+- name: Prepare the database's container
+  hosts: cypher-test-database
+  gather_facts: false
+  tasks:
+    # The certificate comes first in a deployment too, so its owner must exist.
+    - name: Make the login that Postgres runs as
+      ansible.builtin.user:
+        name: postgres
+        system: true
+        home: /var/lib/postgresql
+        shell: /bin/bash
+
+    - name: Make the certificate's folder
+      ansible.builtin.file:
+        path: /etc/postgres-tls
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0750"
+
+    - name: Install the certificate and its key
+      ansible.builtin.copy:
+        src: "{{ test_folder }}/{{ item }}"
+        dest: /etc/postgres-tls/{{ item }}
+        owner: postgres
+        group: postgres
+        mode: "0600"
+      loop: [server.crt, server.key]
+
+- name: Prepare to try the logins from two of the parts
+  hosts: cypher-test-web:cypher-test-gate
+  gather_facts: false
+  tasks:
+    - name: Install psql
+      ansible.builtin.apt:
+        name: postgresql-client
+        state: present

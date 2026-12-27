@@ -1,0 +1,103 @@
+---
+- name: Install Postgres
+  become: true
+  ansible.builtin.apt:
+    name: postgresql-{{ cypher_postgres_version }}
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# It needs nobody, so nothing but the host's own rules may connect out.
+- name: Refuse every connection but the parts'
+  ansible.builtin.include_role:
+    name: strict_firewall
+  vars:
+    strict_firewall_inbound: >-
+      {{ [{'from': cypher_database_clients.values() | map(attribute='address') | list, 'port': 5432}]
+         + cypher_host_inbound }}
+    strict_firewall_outbound: "{{ cypher_host_outbound }}"
+
+# The checksum is there so that a renewed certificate restarts Postgres.
+- name: Read the certificate's checksum
+  become: true
+  ansible.builtin.stat:
+    path: "{{ cypher_database_tls_cert }}"
+    checksum_algorithm: sha256
+  register: _cypher_cert
+  failed_when: not _cypher_cert.stat.exists
+
+- name: Require TLS and scram passwords
+  become: true
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: /etc/postgresql/{{ cypher_postgres_version }}/main/{{ item.dest }}
+    owner: postgres
+    group: postgres
+    mode: "0640"
+  loop:
+    - {src: postgresql.conf.j2, dest: conf.d/cypher.conf}
+    - {src: pg_hba.conf.j2, dest: pg_hba.conf}
+  notify: Restart Postgres
+
+- name: Restart Postgres if any of it changed
+  ansible.builtin.meta: flush_handlers
+
+- name: Keep Postgres running, now and at every boot
+  become: true
+  ansible.builtin.systemd_service:
+    name: postgresql@{{ cypher_postgres_version }}-main
+    enabled: true
+    state: started
+
+- name: Look for the database
+  become: true
+  ansible.builtin.command:
+    argv: [runuser, -u, postgres, --, psql, -Atc, "select 1 from pg_database where datname = '{{ cypher_database_name }}'"]
+  register: _cypher_database
+  changed_when: false
+
+- name: Make the database
+  become: true
+  ansible.builtin.command:
+    argv: [runuser, -u, postgres, --, createdb, "{{ cypher_database_name }}"]
+  when: _cypher_database.stdout != '1'
+  changed_when: true
+
+- name: Bring the schema up to date
+  vars:
+    _cypher_programs: [migrate]
+  block:
+    - name: Build the migrator
+      ansible.builtin.include_tasks: build.yml
+
+    - name: Read the administrator's script
+      ansible.builtin.set_fact:
+        _cypher_setup: "{{ lookup('ansible.builtin.file', _cypher_build.path ~ '/source/migrations/setup.sql') }}"
+
+    # Safe to run again, and it says nothing about what it changed.
+    - name: Run it
+      become: true
+      ansible.builtin.command:
+        argv: [runuser, -u, postgres, --, psql, --quiet, --no-psqlrc, --set=ON_ERROR_STOP=1, "--dbname={{ cypher_database_name }}"]
+        stdin: "{{ _cypher_setup }}"
+      changed_when: false
+
+    - name: Set each part's login
+      ansible.builtin.include_tasks: login.yml
+      vars:
+        _cypher_login: "{{ _cypher_logins[_cypher_client] }}"
+      loop: "{{ cypher_database_clients | list }}"
+      loop_control:
+        loop_var: _cypher_client
+
+    - name: Apply the migrations as the owner
+      ansible.builtin.include_tasks: migrate.yml
+  always:
+    - name: Remove the build folder
+      delegate_to: localhost
+      become: false
+      ansible.builtin.file:
+        path: "{{ _cypher_build.path }}"
+        state: absent
+      changed_when: false
+      when: _cypher_build.path is defined

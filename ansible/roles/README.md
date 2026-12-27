@@ -22,6 +22,7 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `caddy` | Caddy reverse-proxy configuration and trusted internal CAs. |
 | `sni_router` | L4 SNI passthrough router (nginx stream). |
 | `squid` | Forward proxy that only tunnels CONNECT to allowlisted names, for hosts with no other way out. |
+| `strict_firewall` | Host firewall that refuses everything unlisted, both ways, and ties each connection out to a user. |
 | `headscale` | Headscale control server with optional OIDC. |
 | `etcd` | etcd cluster serving as the Patroni configuration store. |
 | `postgres_patroni` | PostgreSQL under Patroni with automatic failover. |
@@ -49,6 +50,7 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `snipe_it` | Snipe-IT asset register with a MariaDB sidecar, secrets as files, SAML-only sign-in once set up, with a backup script. |
 | `go2rtc` | go2rtc camera restream to browsers over MSE, with optional H.264 transcode. |
 | `kiosk` | Fullscreen Chromium kiosk (X11) on a headless Ubuntu host, as a systemd service. |
+| `cypher` | One part of Cypher, a home lab assistant, in a container that can reach only what the part needs. |
 | `wol` | Wake-on-LAN web app for powering on burst hosts. |
 | `github_runner` | Self-hosted, ephemeral GitHub Actions runner as a container on a Docker host. |
 | `github_jit_runner` | Native GitHub Actions runner that runs one job from a JIT config handed in at runtime, for hosts reset after every job. |

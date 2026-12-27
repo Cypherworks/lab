@@ -1,0 +1,8 @@
+# Managed by Ansible (cypher). Each login comes from one address, over TLS, to
+# Cypher's own database. Nobody else gets in, and no line here allows more.
+local   all  postgres  peer
+hostssl {{ cypher_database_name }}  cypher_owner  {{ cypher_database_address }}/32  scram-sha-256
+{% for part, client in cypher_database_clients.items() %}
+hostssl {{ cypher_database_name }}  {{ _cypher_logins[part] }}  {{ client.address }}/32  scram-sha-256
+hostssl {{ cypher_database_name }}  {{ _cypher_logins[part] }}  127.0.0.1/32  scram-sha-256
+{% endfor %}

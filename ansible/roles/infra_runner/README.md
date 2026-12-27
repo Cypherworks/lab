@@ -44,7 +44,7 @@ Installs the run toolchain, with every release binary checksum-verified:
 | `infra_runner_pipx_packages` | `[awscli]` | Python CLIs installed isolated on `PATH`. |
 | `infra_runner_pip_packages` | `mitogen==0.3.52`, `pyvmomi` | System-python libs Ansible imports. |
 | `infra_runner_lego_version` | `5.4.0` | lego release for the `vcsa` cert step. |
-| `infra_runner_go_version` | `go1.27.4` | Go release, as go.dev names it. |
+| `infra_runner_go_version` | `go1.27.5` | Go release, as go.dev names it. |
 | `infra_runner_user` | `runner` | User that owns the repos and runs the plays. |
 | `infra_runner_home` | `/home/runner` | That user's home; repos land in `~/git/cw`. |
 | `infra_runner_repos` | lab, lab-deploy | Repos cloned side-by-side (only when the App id and key are set). |

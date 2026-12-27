@@ -1,0 +1,33 @@
+---
+# One part's login, in _cypher_client. Its password goes in on standard input,
+# because sudo writes a task's environment and arguments to the journal.
+- name: Try the login {{ _cypher_login }}
+  become: true
+  ansible.builtin.shell: |
+    IFS= read -r PGPASSWORD && export PGPASSWORD
+    psql "host=127.0.0.1 user={{ _cypher_login }} dbname={{ cypher_database_name }} sslmode=require" \
+      -Atc 'select 1' < /dev/null
+  args:
+    stdin: "{{ cypher_database_clients[_cypher_client].password }}"
+  register: _cypher_tried
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Turn it on with its password
+  become: true
+  ansible.builtin.shell: |
+    IFS= read -r CYPHER_PASSWORD && export CYPHER_PASSWORD
+    runuser -u postgres -- psql --quiet --no-psqlrc --set=ON_ERROR_STOP=1 <<'SQL'
+    set log_min_error_statement = panic;
+    set log_statement = 'none';
+    \getenv password CYPHER_PASSWORD
+    select 'create role {{ _cypher_login }} in role {{ _cypher_worker_group }}'
+      where not exists (select 1 from pg_roles where rolname = '{{ _cypher_login }}') \gexec
+    select format('alter role {{ _cypher_login }} login password %L', :'password') \gexec
+    SQL
+  args:
+    stdin: "{{ cypher_database_clients[_cypher_client].password }}"
+  when: _cypher_tried.rc != 0
+  changed_when: true
+  no_log: true
