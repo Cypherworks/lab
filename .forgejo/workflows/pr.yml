@@ -105,9 +105,11 @@ jobs:
           cache: false
       - name: Install Molecule + the collections the roles and its driver use
         run: |
-          pip install ansible-core molecule 'molecule-plugins[docker]'
+          pip install ansible-core molecule 'molecule-plugins[docker]' uv==0.14.0
           ansible-galaxy collection install community.general community.docker ansible.posix
       - run: molecule test
         working-directory: ansible/roles/workbench
       - run: molecule test
         working-directory: ansible/roles/cypher
+      - run: molecule test
+        working-directory: ansible/roles/cypher_speech

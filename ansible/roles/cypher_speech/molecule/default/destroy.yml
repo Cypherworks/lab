@@ -1,0 +1,11 @@
+---
+- name: Remove the containers
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Remove the containers and their network
+      ansible.builtin.shell: >-
+        docker rm --force --volumes cypher-speech-test cypher-speech-page
+        cypher-speech-stranger 2>/dev/null;
+        docker network rm cypher-speech-test 2>/dev/null; true
+      changed_when: true

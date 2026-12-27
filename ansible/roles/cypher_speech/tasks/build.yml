@@ -1,0 +1,67 @@
+---
+# Puts the program together on the control node, and installs it and the files
+# of the model in _wanted. A private folder: a fixed name in /tmp could be
+# swapped. uv takes only what the lock file's checksums allow.
+- name: Put it together and install it
+  vars:
+    _build: "{{ _cypher_speech_build.path }}"
+  block:
+    - name: Make a private build folder on the control node
+      delegate_to: localhost
+      become: false
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: cypher-speech-build-
+      register: _cypher_speech_build
+      changed_when: false
+
+    - name: Fetch the model's files
+      delegate_to: localhost
+      become: false
+      ansible.builtin.get_url:
+        url: "{{ item.url }}"
+        dest: "{{ _build }}/{{ item.name | replace('/', '-') }}"
+        checksum: sha256:{{ item.sha256 }}
+        mode: "0644"
+        timeout: 60
+      loop: "{{ _wanted }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+
+    - name: Make the folders for the models
+      become: true
+      ansible.builtin.file:
+        path: "{{ ['/models', item] | path_join }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ [''] + cypher_speech_model | map(attribute='name') | map('dirname') | select | unique | list }}"
+      loop_control:
+        label: "{{ item or 'models' }}"
+
+    - name: Install the model's files
+      become: true
+      ansible.builtin.copy:
+        src: "{{ _build }}/{{ item.name | replace('/', '-') }}"
+        dest: /models/{{ item.name }}
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ _wanted }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Install the program
+      ansible.builtin.include_tasks: program.yml
+      when: not _cypher_speech_program.stat.exists
+  always:
+    - name: Remove the build folder
+      delegate_to: localhost
+      become: false
+      ansible.builtin.file:
+        path: "{{ _cypher_speech_build.path }}"
+        state: absent
+      changed_when: false
+      when: _cypher_speech_build.path is defined

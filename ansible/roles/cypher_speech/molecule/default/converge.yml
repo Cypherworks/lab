@@ -1,0 +1,7 @@
+---
+- name: Converge
+  hosts: cypher-speech-test
+  tasks:
+    - name: Apply the cypher_speech role
+      ansible.builtin.include_role:
+        name: cypher_speech

@@ -1,0 +1,90 @@
+---
+# The version is a full commit, so Git itself checks what it fetched.
+- name: Check out the pinned commit
+  delegate_to: localhost
+  become: false
+  ansible.builtin.git:
+    repo: "{{ cypher_speech_source_repo }}"
+    dest: "{{ _build }}/source"
+    version: "{{ cypher_speech_source_version }}"
+  changed_when: false
+
+# For the host's kind of machine, whatever kind the control node is.
+- name: Gather the packages that the lock file names
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - uv
+      - sync
+      - --quiet
+      - --frozen
+      - --no-dev
+      - --no-install-project
+      - --no-build
+      - --link-mode=copy
+      - --python={{ cypher_speech_python }}
+      - --python-platform={{ cypher_speech_platform }}
+    chdir: "{{ _build }}/source/speech"
+  environment:
+    UV_PROJECT_ENVIRONMENT: "{{ _build }}/environment"
+  changed_when: false
+
+# COPYFILE_DISABLE keeps a Mac from adding files of its own.
+- name: Pack the program with its packages
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - tar
+      - -czf
+      - "{{ _build }}/program.tar.gz"
+      - -C
+      - "{{ _build }}/source/speech"
+      - cypher_speech
+      - english.yaml
+      - -C
+      - "{{ _build }}/environment/lib/python{{ cypher_speech_python }}"
+      - site-packages
+  environment:
+    COPYFILE_DISABLE: "1"
+  changed_when: false
+
+- name: Make a folder for this version
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [/opt/cypher-speech, "{{ _cypher_speech_folder }}"]
+
+- name: Unpack it
+  become: true
+  ansible.builtin.unarchive:
+    src: "{{ _build }}/program.tar.gz"
+    dest: "{{ _cypher_speech_folder }}"
+    owner: root
+    group: root
+    mode: u=rwX,go=rX
+
+- name: Put the model's settings beside its files, where the program looks
+  become: true
+  ansible.builtin.copy:
+    src: "{{ _cypher_speech_folder }}/english.yaml"
+    dest: /models/english.yaml
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+
+# Last, so a run that was cut off starts this version again.
+- name: Say that it's complete
+  become: true
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ _cypher_speech_folder }}/complete"
+    owner: root
+    group: root
+    mode: "0644"
