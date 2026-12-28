@@ -3,7 +3,7 @@
 - name: Install what the Zabbly repository and the tools need
   become: true
   ansible.builtin.apt:
-    name: [python3-debian, python3-venv]
+    name: [git, python3-debian, python3-venv]
     state: present
     update_cache: true
     cache_valid_time: 3600
@@ -39,7 +39,7 @@
     - "{{ _deploy_box_tools }}"
     - "{{ _deploy_box_tools }}/downloads"
 
-- name: Download Ansible and the collections
+- name: Download Ansible
   become: true
   ansible.builtin.get_url:
     url: "{{ item.url }}"
@@ -48,7 +48,7 @@
     owner: root
     group: root
     mode: "0644"
-  loop: "{{ deploy_box_wheels + deploy_box_collections }}"
+  loop: "{{ deploy_box_wheels }}"
   loop_control:
     label: "{{ item.url | basename }}"
 
@@ -62,15 +62,17 @@
     chdir: "{{ _deploy_box_tools }}"
     creates: "{{ _deploy_box_tools }}/venv/.installed"
 
+# From git, since Ansible Galaxy's outages would stop a deployment.
 - name: Install the collections
   become: true
-  ansible.builtin.command:
-    argv: >-
-      {{ [_deploy_box_tools ~ '/venv/bin/ansible-galaxy', 'collection', 'install', '--offline', '--no-deps',
-          '--collections-path', _deploy_box_tools ~ '/collections']
-         + (deploy_box_collections | map(attribute='url') | map('basename')
-            | map('regex_replace', '^', _deploy_box_tools ~ '/downloads/') | list) }}
-    creates: "{{ _deploy_box_tools }}/collections/ansible_collections"
+  ansible.builtin.shell: >-
+    venv/bin/ansible-galaxy collection install --offline --no-deps --force
+    --collections-path collections
+    {% for item in deploy_box_collections %}{{ ('git+' ~ item.repo ~ ',' ~ item.commit) | quote }} {% endfor %}
+    && touch collections/.installed
+  args:
+    chdir: "{{ _deploy_box_tools }}"
+    creates: "{{ _deploy_box_tools }}/collections/.installed"
   when: deploy_box_collections | length > 0
 
 - name: Install the programs

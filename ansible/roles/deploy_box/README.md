@@ -31,7 +31,7 @@ give your own `deploy_box_wheels` for another.
 | `deploy_box_poll_seconds` | `15` | How often to ask for repairs. |
 | `deploy_box_play_seconds` | `600` | How long a repair may take. |
 | `deploy_box_wheels` | ansible-core 2.18.20 and its dependencies | Python wheels, `{url, sha256}`. |
-| `deploy_box_collections` | `[]` | Collection tarballs, `{url, sha256}`. |
+| `deploy_box_collections` | `[]` | Collections as git repositories, `{repo, commit}`, with a full commit. List the ones they depend on too: nothing is looked up on Ansible Galaxy. |
 | `deploy_box_binaries` | `[]` | Programs for `/usr/local/bin`, `{name, url, sha256}`. |
 | `deploy_box_source_dir` | this checkout's `automation` | The service's Go module. |
 
@@ -41,8 +41,8 @@ The `incus` role, for the Zabbly repository that the incus CLI comes from.
 
 ## What it does
 
-1. Refuses missing settings, a tracker without TLS, and a checkout whose `HEAD` isn't merged.
-2. Installs Ansible, the collections, the programs and the incus CLI. Everything but the CLI is checked against its SHA-256, and Ansible is installed with no access to a package index.
+1. Refuses missing settings, a tracker without TLS, a collection without a full commit, and a checkout whose `HEAD` isn't merged.
+2. Installs Ansible, the collections, the programs and the incus CLI. The collections come from git at fixed commits. Everything else but the CLI is checked against its SHA-256, and Ansible is installed with no access to a package index.
 3. Copies the `HEAD` commit to `/srv/deploy-box/<commit>` and points `current` at it. Files that aren't committed stay behind. Earlier commits are kept.
 4. Builds the service on the control node and starts it as the user `deploy-box`, which can change nothing that it runs.
 

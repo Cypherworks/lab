@@ -155,11 +155,15 @@ jobs:
         run: |
           pip install ansible-core molecule 'molecule-plugins[docker]' uv==0.14.0
           ansible-galaxy collection install --no-deps -r .forgejo/collections.yml
-      - run: molecule test
+      - name: Test the workbench role
+        run: molecule test
         working-directory: ansible/roles/workbench
-      - run: molecule test
+      - name: Test the cypher role
+        run: molecule test
         working-directory: ansible/roles/cypher
-      - run: molecule test
+      - name: Test the cypher_speech role
+        run: molecule test
         working-directory: ansible/roles/cypher_speech
-      - run: molecule test
+      - name: Test the deploy_box role
+        run: molecule test
         working-directory: ansible/roles/deploy_box
