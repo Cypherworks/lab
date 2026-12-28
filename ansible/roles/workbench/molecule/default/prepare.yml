@@ -1,7 +1,9 @@
 ---
 # Takes out what the test image has and an Ubuntu cloud image doesn't: its own
 # Ansible, as files in /usr/local/bin where the role links the commands it
-# installs, and a policy-rc.d that stops apt starting dockerd.
+# installs, and a policy-rc.d that stops apt starting dockerd. Then it runs
+# tty1's login prompt, as a VM does, with a stand-in that opens no terminal:
+# this container is privileged, so its tty1 is the Docker host's.
 - name: Prepare
   hosts: all
   gather_facts: false
@@ -25,3 +27,30 @@
       ansible.builtin.file:
         path: /usr/sbin/policy-rc.d
         state: absent
+
+    - name: Create the folder for the login prompt's stand-in
+      ansible.builtin.file:
+        path: /etc/systemd/system/getty@tty1.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Replace the login prompt with one that opens no terminal
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/getty@tty1.service.d/stand-in.conf
+        content: |
+          [Service]
+          Type=simple
+          ExecStart=
+          ExecStart=/bin/sleep infinity
+          StandardInput=null
+          StandardOutput=null
+          TTYReset=no
+          TTYVHangup=no
+          TTYVTDisallocate=no
+        mode: "0644"
+
+    - name: Start it
+      ansible.builtin.systemd_service:
+        name: getty@tty1.service
+        state: started
+        daemon_reload: true

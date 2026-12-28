@@ -33,6 +33,7 @@ The `docker` role.
 - Installs the toolchain, with every command in `/usr/local/bin` or `/usr/bin` so that a non-login SSH command finds it.
 - Accepts SSH only as the user, only by key, and only from each key's addresses. SFTP stays on, as the desktop app needs it.
 - Makes two keys on the machine: SSH for signing in to git hosts, and GPG for signing commits as `workbench_git_name <workbench_git_email>`. It prints the public halves. The private halves have no passphrase and never leave the machine.
+- Masks the login prompt on tty1, the VM's graphical console. A privileged test container running systemd shares that terminal and hangs it up, which leaves `getty@tty1` failed. The serial console's prompt stays.
 - Writes `/etc/claude-code/managed-settings.json`, the hook files it names, the instructions every session reads, and the user's skills.
 
 ## Example
