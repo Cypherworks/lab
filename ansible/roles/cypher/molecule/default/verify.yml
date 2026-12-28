@@ -162,10 +162,11 @@
   hosts: cypher-test-research
   gather_facts: false
   tasks:
+    # Ansible logs this command, so it holds only the key's end.
     - name: Read the settings and the key they name
       ansible.builtin.shell: >-
         python3 -c 'import json; s = json.load(open("/etc/cypher/settings.yaml"));
-        print(sorted(s), s["claude"]["proxy"], open(s["claude"]["api_key_file"]).read().strip() == "not-a-real-key-three")'
+        print(sorted(s), s["claude"]["proxy"], open(s["claude"]["api_key_file"]).read().strip().endswith("-key-three"))'
       register: _research
       changed_when: false
 
