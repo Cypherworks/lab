@@ -1,5 +1,32 @@
 # Work log
 
+## Shipped logs can be kept for days, not months (28 December 2026)
+
+Branch `feat/limit-local-logs`, on top of `feat/ship-all-logs`.
+
+### What's finished
+
+- `vector` can limit the host's own journal by time and size (`vector_journal_keep_time`, `vector_journal_keep_size`). It's in this role so that only a host that ships its logs can have them cut. No limit is set by default, and unsetting one lifts it.
+- `technitium_dns` holds how many days of log files the server keeps (`technitium_dns_log_file_days`). The default is the server's own, 365.
+
+### How it was tested
+
+- `vector`'s Molecule scenario: a line past its time goes from the host and stays in the store, a newer line stays on the host, and a host with no limit keeps both. Bad times and sizes are refused.
+- `technitium_dns/tests/blocking.yml` and `cluster.yml`.
+- Rerun on this branch after running out of time on the first: `monitoring/tests/alertmanager_api.yml` and `openbao/tests/restore.yml` pass.
+
+### Waiting for Lloyd
+
+Nothing on this branch but the merge. `lab-deploy`'s work log says what to check before deploying it, as it deletes logs.
+
+### Decisions made for you
+
+- Fixed `technitium_dns/tests/cluster.yml`, which failed on `main` too on a busy machine. The servers query each other and count as clients, so a wait for two clients could end early. It now waits for the client by name. Its checks are unchanged.
+
+### Not tested, or unsure
+
+- journald deletes whole files, one a day, so a line can last up to a day past its time.
+
 ## Every log reaches the log store (28 December 2026)
 
 Branch `feat/ship-all-logs`. Hosts can now send what only sat in files on them, so their local copies can be cut to a few days. That cut is the next branch, `feat/limit-local-logs`. This one deletes nothing.
