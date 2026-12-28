@@ -13,13 +13,17 @@ Branch `feat/quieter-outages`. Lloyd asked for every alert to be checked for oth
 ### How it was tested
 
 - Each change had a failing test first: `critical_wait.yml` on real Alertmanager, `filesystem_readonly.yml` in promtool, and `log_rules.yml` with a real vmsingle scraping vmalert-logs.
-- `warning_wait.yml`, `alert_timing.yml` and `not_logging.yml` pass, and `ansible-lint` passes on its `basic` profile.
-- Still running when this was written: `discord.yml`, `triage_intake.yml`, `replication.yml`, and `log_rules.yml` again after a tidy-up of its messages.
+- The role's `warning_wait`, `alert_timing`, `not_logging`, `discord`, `triage_intake` and `replication` tests pass, and `ansible-lint` passes on its `basic` profile.
+- Not tried on the live lab.
 
 ### Decisions made for you
 
 - The role's default wait didn't change, so another site sees no difference. `lab-deploy` has to set it to `60s`, the wait Lloyd agreed to.
 - `AlertDeliveryFailing` in `lab-deploy` counts the jobs `alertmanager` and `vmalert` and expects four. The new job has a name of its own so that count stays right.
+
+### Waiting for Lloyd
+
+1. Will you merge this? I recommend it. It's safe before the tracker's linking change, as the wait stays at 10 seconds until `lab-deploy` sets it.
 
 ## The deploy box installs without Ansible Galaxy (28 December 2026)
 
