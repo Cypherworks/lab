@@ -3,4 +3,4 @@ package main
 
 import "cypher/standin"
 
-func main() { standin.Run("") }
+func main() { standin.Run() }

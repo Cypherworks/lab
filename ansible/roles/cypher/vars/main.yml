@@ -17,9 +17,11 @@ _cypher_logins:
   cypher: cypher_app
   gate: cypher_gate
   collector: cypher_collector
+  notifier: cypher_notifier
 # Workers' logins are members of this group. The other two stand alone.
 _cypher_worker_group: cypher_worker
-_cypher_port: 8080
+# What each page listens on. The gate has one only if it has proxies.
+_cypher_ports: "{{ {'cypher': 8080} | combine({'gate': 8081} if cypher_access_proxies | length > 0 else {}) }}"
 
 # What each part's own user may reach, from Cypher's design.
 _cypher_proxy: "{{ cypher_claude_proxy | regex_search('^http://([0-9.]+):(\\d+)$', '\\1', '\\2') }}"
@@ -34,13 +36,17 @@ _cypher_database_settings:
   password_file: /etc/cypher/secrets/db-password
   ca_file: /etc/cypher/database-ca.crt
 _cypher_added:
-  gate:
-    rules_file: /etc/cypher/rules.yaml
+  gate: >-
+    {{ {'rules_file': '/etc/cypher/rules.yaml'}
+       | combine({'approvals': {'listen': '0.0.0.0:8081'}, 'access': {'proxies': cypher_access_proxies}}
+                 if cypher_access_proxies | length > 0 else {}) }}
   collector:
+    redact: "{{ _cypher_redact }}"
+  notifier:
     redact: "{{ _cypher_redact }}"
   cypher:
     redact: "{{ _cypher_redact }}"
-    listen: "0.0.0.0:{{ _cypher_port }}"
+    listen: 0.0.0.0:8080
     claude:
       api_key_file: /etc/cypher/secrets/claude-api-key
       proxy: "{{ cypher_claude_proxy }}"

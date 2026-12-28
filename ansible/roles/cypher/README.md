@@ -1,10 +1,11 @@
 # cypher
 
 One part of Cypher, an assistant that watches a home lab, in a container of its
-own. Cypher has four parts: the database, the gate that decides what may run,
-the collector that reads monitoring, and Cypher itself, which serves the page.
-Each one can reach only what it needs, so taking one over doesn't give you the
-rest.
+own. Cypher has five parts: the database, the gate that decides what may run,
+the collector that reads monitoring, Cypher itself, which serves the page, and
+the notifier, which sends a message when something needs you. Each one can reach
+only what it needs, so taking one over doesn't give you the rest. The notifier
+can be left out, and so can the gate's approval page.
 
 ## Requirements
 
@@ -15,7 +16,8 @@ rest.
   to match the one in Cypher's `go.mod`, as nothing is downloaded to fit it.
 - A certificate and key for Postgres, already on the database's host, that name
   its IPv4 address. Postgres has to be able to read the key.
-- A proxy that signs people in, in front of Cypher's page.
+- A proxy that signs people in, in front of Cypher's page, and of the approval
+  page if there is one. That page needs a host name of its own.
 - Another way out for the host's own updates. The role installs packages before
   it sets the firewall, and only when they're missing. After that apt gets out
   only if `cypher_host_outbound` lists its user, `_apt`, and a proxy.
@@ -24,7 +26,7 @@ rest.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `cypher_part` | `""` | `database`, `gate`, `collector` or `cypher`. |
+| `cypher_part` | `""` | `database`, `gate`, `collector`, `cypher` or `notifier`. |
 | `cypher_source_repo` | `""` | The Git repository to build from. |
 | `cypher_source_version` | `""` | The full commit to build. Branches and tags are refused. |
 | `cypher_goarch` | `amd64` | The architecture to build for. |
@@ -33,16 +35,16 @@ rest.
 | `cypher_postgres_version` | `"17"` | Debian's own Postgres version. |
 | `cypher_database_tls_cert` | `""` | On the database: the path of its certificate. |
 | `cypher_database_tls_key` | `""` | On the database: the path of its key. |
-| `cypher_database_clients` | `{}` | On the database: for each of `gate`, `collector` and `cypher`, the `address` it connects from and its `password`, of at least 20 characters. |
+| `cypher_database_clients` | `{}` | On the database: for each of `gate`, `collector`, `cypher` and, if there is one, `notifier`, the `address` it connects from and its `password`, of at least 20 characters. |
 | `cypher_database_ca_pem` | `""` | The PEM of the authority that signed the certificate. |
 | `cypher_database_password` | `""` | On the other parts: the password. |
-| `cypher_private_names` | `[]` | Names to take out of everything that's stored or sent to a model. Required for `collector` and `cypher`. |
+| `cypher_private_names` | `[]` | Names to take out of everything that's stored or sent to a model. Required for `collector`, `cypher` and `notifier`. |
 | `cypher_settings` | `{}` | The part's own settings, as in Cypher's `examples/`. The role adds the rest, and adds the private names to any `redact` patterns here. |
 | `cypher_secrets` | `{}` | Files to write in `/etc/cypher/secrets`, by name. |
 | `cypher_outbound` | `[]` | Where else the part may connect. Each entry has `to`, a list of IPv4 addresses, and `port`. |
 | `cypher_claude_api_key` | `""` | For `cypher`: its key for the Claude API. |
 | `cypher_claude_proxy` | `""` | For `cypher`: the proxy to the Claude API, as `http://address:port`. |
-| `cypher_access_proxies` | `[]` | For `cypher`: each address that signs people in. Nobody else reaches the page. |
+| `cypher_access_proxies` | `[]` | For `cypher`, and for a `gate` with an approval page: each address that signs people in. Nobody else reaches the page. |
 | `cypher_host_inbound` | `[]` | Who else may connect to the host, as in `strict_firewall`. |
 | `cypher_host_outbound` | `[]` | What the host's own users may connect to, as in `strict_firewall`. |
 
@@ -80,7 +82,7 @@ off is put right by the next one.
 - hosts: cypher_database
   roles: [cypher]
 
-- hosts: cypher_gate:cypher_collector:cypher_web
+- hosts: cypher_gate:cypher_collector:cypher_web:cypher_notifier
   roles: [cypher]
 ```
 
@@ -101,8 +103,36 @@ cypher_settings:
   access: {header: X-Forwarded-User, owner: alex, origin: "https://cypher.example.com"}
 ```
 
+The gate has an approval page only if both of these are set, and the run stops if
+just one is. So don't set `cypher_access_proxies` for every host if the gate has
+no page. It listens on port 8081, and Cypher's own page on 8080.
+
+```yaml
+# host_vars for the gate
+cypher_access_proxies: [192.0.2.21, 192.0.2.22]
+cypher_settings:
+  approvals: {origin: "https://approve.example.com"}
+  access: {header: X-Forwarded-User, owner: alex}
+```
+
+```yaml
+# host_vars for the notifier
+cypher_part: notifier
+cypher_secrets: {discord-webhook: "{{ vault_discord_webhook }}"}
+cypher_outbound: [{to: [192.0.2.30], port: 3128}]
+cypher_settings:
+  discord: {url_file: /etc/cypher/secrets/discord-webhook, proxy: "http://192.0.2.30:3128"}
+  page_url: https://cypher.example.com
+  approve_url: https://approve.example.com
+```
+
 ## Notes
 
+- Nothing can be approved until you add a passkey. Run this on the gate, and open
+  the address it prints within ten minutes:
+  `runuser -u cypher -- cypher-gate passkey-code --settings /etc/cypher/settings.yaml`
+- To add the notifier later, apply the role to the database again first, which
+  makes its login.
 - A private name is found in any case, inside a host name, and with any
   punctuation or none between its words. "Example & Sons" also covers
   `example-sons-fw01`, and a name that's encoded for an address, HTML or JSON.

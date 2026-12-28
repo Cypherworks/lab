@@ -15,7 +15,7 @@
   vars:
     strict_firewall_inbound: >-
       {{ cypher_host_inbound
-         + ([{'from': cypher_access_proxies, 'port': _cypher_port}] if cypher_part == 'cypher' else []) }}
+         + ([{'from': cypher_access_proxies, 'port': _cypher_ports[cypher_part]}] if cypher_part in _cypher_ports else []) }}
     strict_firewall_outbound: >-
       {{ _cypher_part_outbound | map('combine', {'user': 'cypher'}) | list + cypher_host_outbound }}
 
@@ -137,9 +137,9 @@
     fail_msg: "cypher-{{ cypher_part }} doesn't stay up. Its journal on this host says why."
     quiet: true
 
-- name: Wait for the page
+- name: Wait for its page, if it has one
   ansible.builtin.wait_for:
     host: 127.0.0.1
-    port: "{{ _cypher_port }}"
+    port: "{{ _cypher_ports[cypher_part] }}"
     timeout: 20
-  when: cypher_part == 'cypher'
+  when: cypher_part in _cypher_ports

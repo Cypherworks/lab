@@ -6,8 +6,8 @@
     fail_msg: "{{ item.says }}"
     quiet: true
   loop:
-    - ok: "{{ cypher_part in ['database', 'gate', 'collector', 'cypher'] }}"
-      says: cypher_part must be database, gate, collector or cypher.
+    - ok: "{{ cypher_part in ['database', 'gate', 'collector', 'cypher', 'notifier'] }}"
+      says: cypher_part must be database, gate, collector, cypher or notifier.
     - ok: "{{ cypher_source_repo | length > 0 and cypher_source_version is match('^[0-9a-f]{40}\\Z') }}"
       says: Set cypher_source_repo, and cypher_source_version to a full commit.
     - ok: "{{ cypher_database_address is match(_cypher_address) }}"
@@ -33,12 +33,13 @@
         Set cypher_database_tls_cert, cypher_database_tls_key and
         cypher_database_ca_pem.
     - ok: >-
-        {{ cypher_database_clients | list | sort == _cypher_logins | list | sort
+        {{ cypher_database_clients | list | union(['notifier']) | sort == _cypher_logins | list | sort
            and cypher_database_clients.values() | map(attribute='address', default='') | reject('match', _cypher_address) | list == []
            and cypher_database_clients.values() | map(attribute='password', default='') | reject('match', '^[!-~]{20,}\Z') | list == [] }}
       says: >-
         cypher_database_clients needs an IPv4 address and a password of at
-        least 20 characters, with no spaces, for each part, by its name.
+        least 20 characters, with no spaces, for each part, by its name. Only
+        notifier may be left out.
   loop_control:
     label: "{{ item.says }}"
   when: cypher_part == 'database'
@@ -55,9 +56,11 @@
       says: Set cypher_claude_api_key.
     - ok: "{{ cypher_part != 'cypher' or (_cypher_proxy | default([], true) | length == 2 and _cypher_proxy[0] is match(_cypher_address)) }}"
       says: cypher_claude_proxy must be http://, an IPv4 address and a port.
+    - ok: "{{ cypher_part != 'gate' or (cypher_settings.approvals is defined) == (cypher_access_proxies | length > 0) }}"
+      says: The gate needs both cypher_settings.approvals and cypher_access_proxies, or neither.
     - ok: >-
-        {{ cypher_part != 'cypher' or (cypher_access_proxies | length > 0
-           and cypher_access_proxies | reject('match', _cypher_address) | list == []) }}
+        {{ (cypher_part != 'cypher' or cypher_access_proxies | length > 0)
+           and cypher_access_proxies | reject('match', _cypher_address) | list == [] }}
       says: cypher_access_proxies must list each address in full, with no ranges.
   loop_control:
     label: "{{ item.says }}"
@@ -65,7 +68,7 @@
 
 # On its own, because Ansible shows the line it was reading when that fails.
 - name: Check the private names
-  when: cypher_part in ['collector', 'cypher']
+  when: cypher_part in ['collector', 'cypher', 'notifier']
   block:
     - name: Look at them
       no_log: true
