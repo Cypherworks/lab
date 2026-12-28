@@ -1,5 +1,41 @@
 # Work log
 
+## Every log reaches the log store (28 December 2026)
+
+Branch `feat/ship-all-logs`. Hosts can now send what only sat in files on them, so their local copies can be cut to a few days. That cut is the next branch, `feat/limit-local-logs`. This one deletes nothing.
+
+### What's finished
+
+- `vector` can open journald's audit socket (`vector_audit_to_journal`) and copy chosen files under `/var/log` into the journal (`vector_journal_files`). Each file has its own copier, which isn't root, can't write and has no network. Vector gains no access.
+- `openbao` writes its audit records to the journal as well as its file. On by default.
+- `sssd` logs to the journal rather than its own files.
+- `technitium_dns` can log to the journal (`technitium_dns_logging_type`). The default stays the file. Client queries aren't logged.
+- `monitoring`, `speedtest` and `go2rtc` containers log to journald by default.
+- A log reader in `monitoring` can have a `filter`, which hides lines from it whatever it asks.
+
+### How it was tested
+
+- `vector` has its first Molecule scenario: Ubuntu 24.04 and Debian 13 shipping to a real VictoriaLogs, applied twice. Lines from a file only root can read arrive, before and after it's rotated. It's in CI.
+- `openbao/tests/upgrade.yml` takes a server with only the file device onto both. The records arrive in the journal, and the secret it reads isn't in them.
+- `sssd/tests/responder_sockets.yml`, `technitium_dns/tests/blocking.yml`, `monitoring/tests/victorialogs_auth.yml`, and two new ones, `go2rtc/tests/logs.yml` and `speedtest/tests/compose_logging.yml`.
+- `go2rtc` logs a camera's whole address, password included, when the connection drops. It hides values that come from the env, as the role's do, and the new test holds it to that.
+
+### Waiting for Lloyd
+
+Nothing on this branch but the merge. Deploying is in `lab-deploy`'s work log.
+
+### Decisions made for you
+
+- OpenBao's second audit device is the journal, not a file reader, so nothing new can read the audit file. To undo it, set `openbao_audit_to_journal: false`.
+- SSSD's setting is a drop-in for its service. Editing `/etc/default/sssd` would hold back its unattended upgrades.
+- Fixed an unquoted condition in `go2rtc/tests/converge.yml` that current Ansible refuses.
+
+### Not tested, or unsure
+
+- No audit event was seen to arrive. The kernel only hands them to the machine's own network namespace, so a container can't show it. Check it after deploying.
+- Lines that Vector hadn't sent when a host went down stay in that host's journal. Vector 0.56 can't read an earlier boot's journal on these systemd versions.
+- A copier doesn't send what's written to its file while it's stopped.
+
 ## The workbench's tty1 login prompt (27 December 2026)
 
 Branch `fix/workbench-tty1-getty`.
