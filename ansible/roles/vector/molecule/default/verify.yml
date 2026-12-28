@@ -1,0 +1,124 @@
+---
+- name: Check what the audited host ships
+  hosts: vector-audited
+  gather_facts: false
+  vars:
+    _query: http://vector-logs:9428/select/logsql/query
+    _lines: >-
+      _msg:in(molecule-dpkg-{{ _run }}, molecule-private-{{ _run }}, molecule-rotated-{{ _run }})
+      | fields SYSLOG_IDENTIFIER, _msg, host
+  tasks:
+    - name: Mark this run's lines, so a second verify can't find the first's
+      ansible.builtin.set_fact:
+        _run: "{{ now(utc=true).strftime('%Y%m%d%H%M%S') }}"
+
+    - name: Write to both files, then rotate one and write to it again
+      ansible.builtin.shell: |
+        set -e
+        echo "molecule-dpkg-{{ _run }}" >> /var/log/dpkg.log
+        echo "molecule-private-{{ _run }}" >> /var/log/example-app/private.log
+        sleep 2
+        mv /var/log/example-app/private.log /var/log/example-app/private.log.1
+        install -m 0600 /dev/null /var/log/example-app/private.log
+        sleep 2
+        echo "molecule-rotated-{{ _run }}" >> /var/log/example-app/private.log
+      changed_when: true
+
+    - name: Ask the store for them
+      ansible.builtin.uri:
+        url: "{{ _query }}?query={{ _lines | urlencode }}"
+        return_content: true
+      register: _stored
+      until: _stored.content.splitlines() | length >= 3
+      retries: 20
+      delay: 3
+
+    - name: Check each arrived once, naming its file
+      vars:
+        _rows: "{{ _stored.content.splitlines() | map('from_json') | list }}"
+        _seen: "{{ dict(_rows | map(attribute='_msg') | zip(_rows | map(attribute='SYSLOG_IDENTIFIER'))) }}"
+      ansible.builtin.assert:
+        that:
+          - _rows | length == 3
+          - _seen['molecule-dpkg-' ~ _run] == '/var/log/dpkg.log'
+          - _seen['molecule-private-' ~ _run] == '/var/log/example-app/private.log'
+          - _seen['molecule-rotated-' ~ _run] == '/var/log/example-app/private.log'
+        fail_msg: "{{ _stored.content }}"
+
+    - name: Ask for the line from before the role ran
+      ansible.builtin.uri:
+        url: "{{ _query }}?query=_msg:=molecule-old-line"
+        return_content: true
+      register: _old
+      failed_when: _old.content | trim | length > 0
+
+    - name: Read who copies the files, and who can't
+      ansible.builtin.shell: |
+        pid=$(systemctl show --value -p MainPID 'journal-file@var-log-dpkg.log.service')
+        stat -c %u /proc/$pid
+        awk '/^CapEff/ {print $2}' /proc/$pid/status
+        runuser -u vector -- cat /var/log/example-app/private.log 2>&1 || true
+        systemctl is-enabled systemd-journald-audit.socket
+        systemctl is-active systemd-journald-audit.socket
+        ls /etc/systemd/system/multi-user.target.wants | grep -c dropped
+      register: _copier
+      changed_when: false
+      failed_when: false
+
+    # 4 is CAP_DAC_READ_SEARCH alone: read any file, write none.
+    - name: Check the copier isn't root and Vector can't read the file itself
+      ansible.builtin.assert:
+        that:
+          - _copier.stdout_lines[0] | int > 60000
+          - _copier.stdout_lines[1] == '0000000000000004'
+          - _copier.stdout_lines[2] is search('Permission denied')
+          - _copier.stdout_lines[3] == 'enabled'
+          - _copier.stdout_lines[4] == 'active'
+          - _copier.stdout_lines[5] == '0'
+        fail_msg: "{{ _copier.stdout_lines }}"
+
+    - name: Try paths the role must refuse
+      ansible.builtin.include_tasks: tasks/refused.yml
+      loop:
+        - var/log/relative.log
+        - /var/log/../../etc/shadow
+        - /etc/shadow
+        - /var/log/two words.log
+        - /var/log/*.log
+      loop_control:
+        loop_var: _path
+
+- name: Check the host on the role's defaults
+  hosts: vector-plain
+  gather_facts: false
+  tasks:
+    - name: Log a line while Vector is stopped, then start it
+      ansible.builtin.shell: |
+        set -e
+        systemctl stop vector
+        logger -t molecule molecule-while-stopped
+        systemctl start vector
+      changed_when: true
+
+    - name: Ask the store for it
+      ansible.builtin.uri:
+        url: http://vector-logs:9428/select/logsql/query?query=_msg:=molecule-while-stopped
+        return_content: true
+      register: _late
+      until: _late.content | trim | length > 0
+      retries: 20
+      delay: 3
+
+    - name: Read what the role left off
+      ansible.builtin.shell: |
+        ls /etc/systemd/system/multi-user.target.wants | grep -c '^journal-file@'
+        ls /etc/systemd/system/sockets.target.wants | grep -c journald-audit
+        pgrep -c tail
+      register: _plain
+      changed_when: false
+      failed_when: false
+
+    - name: Check it copies no file and no audit event
+      ansible.builtin.assert:
+        that: _plain.stdout_lines == ['0', '0', '0']
+        fail_msg: "{{ _plain.stdout_lines }}"

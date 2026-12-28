@@ -18,6 +18,17 @@ adds the `vector` user to
 packaged default config can't also load). Logs are grouped into VictoriaLogs streams by
 `host` + systemd unit.
 
+Some logs never reach the journal. `vector_audit_to_journal` brings in the kernel's audit
+events. `vector_journal_files` runs one `journal-file@` unit per file, which follows it
+across rotations with `tail`. That unit may read any file but isn't root, can't write and
+has no network, so Vector, which does have a network, needs no more access than the journal.
+A copier starts at the end of its file: what was there before isn't shipped, nor is what's
+written while it's stopped.
+
+After a restart of the host, Vector reads only the new boot's journal, so lines it hadn't
+sent when the host went down stay on the host. Vector 0.56 can't read earlier boots on
+systemd 250 to 257, which covers Ubuntu 24.04 and Debian 13.
+
 ## Requirements
 
 - Debian/Ubuntu with systemd; `amd64` or `arm64`.
@@ -37,7 +48,9 @@ packaged default config can't also load). Logs are grouped into VictoriaLogs str
 | `vector_victorialogs_user` | `""` | Who the agent signs in as, with basic auth, to a vmauth in front of VictoriaLogs (the monitoring role's VictoriaLogs writers). Empty sends no credentials. |
 | `vector_victorialogs_password` | `""` | Secret. Its password, required with a user; kept in the `0640` `root:vector` config. A `$` in it reaches vmauth as written. |
 | `vector_stream_fields` | `host,_SYSTEMD_UNIT` | Fields VictoriaLogs groups streams by. |
-| `vector_file_sources` | `[]` | Extra file sources: `{ id, path }` (glob). |
+| `vector_audit_to_journal` | `false` | Open journald's audit socket, so the kernel's audit events reach the journal and ship. auditd keeps its own log as well. For the machine itself: a container gets no audit events. |
+| `vector_journal_files` | `[]` | Log files under `/var/log` to copy into the journal, and so ship, each line under the file's path as `SYSLOG_IDENTIFIER`. Whole paths, no wildcards. For files Vector's user can't read. |
+| `vector_file_sources` | `[]` | Extra file sources: `{ id, path }` (glob). Vector's own user has to be able to read them. |
 
 ## Example
 
@@ -52,6 +65,10 @@ packaged default config can't also load). Logs are grouped into VictoriaLogs str
 ```
 
 ## Tests
+
+`molecule test` applies the role twice on Ubuntu 24.04 and Debian 13, shipping to a real
+VictoriaLogs, and checks what arrives. It can't check an audit event, as the kernel only
+hands those to the machine's own network namespace.
 
 `tests/signed_ingest.yml` and `tests/https_ingest.yml` ship through real
 VictoriaLogs behind vmauth. `tests/offline_install.yml` installs Vector on a

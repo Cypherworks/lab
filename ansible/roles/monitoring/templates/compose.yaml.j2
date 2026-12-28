@@ -23,10 +23,14 @@
       - '--pushmetrics.extraLabel=instance="{{ monitoring_replica_address }}"'
 {% endif %}
 {% endmacro %}
+x-logging: &logging
+  driver: {{ monitoring_logging_driver }}
+
 services:
   vmsingle:
     image: {{ monitoring_vmsingle_image }}
     restart: unless-stopped
+    logging: *logging
     command:
       - "--storageDataPath=/victoria-metrics-data"
       - "--retentionPeriod={{ monitoring_retention }}"
@@ -48,6 +52,7 @@ services:
   vmagent:
     image: {{ monitoring_vmagent_image }}
     restart: unless-stopped
+    logging: *logging
 {% if monitoring_hass_token or monitoring_incus_metrics_targets or monitoring_bearer_scrapes %}
     # Docker secrets scrape.yml reads, kept out of the on-disk config.
     secrets:
@@ -94,6 +99,7 @@ services:
   vmauth:
     image: {{ monitoring_vmauth_image }}
     restart: unless-stopped
+    logging: *logging
     command:
       - "--auth.config=/etc/vmauth/auth.yml"
       - "--httpListenAddr=:8427"
@@ -139,6 +145,7 @@ services:
   vmalert:
     image: {{ monitoring_vmalert_image }}
     restart: unless-stopped
+    logging: *logging
     command:
       - "--datasource.url=http://vmsingle:8428"
       - "--remoteWrite.url=http://vmsingle:8428"
@@ -163,6 +170,7 @@ services:
   vmalert-logs:
     image: {{ monitoring_vmalert_logs_image }}
     restart: unless-stopped
+    logging: *logging
     command:
       - "--datasource.url=http://victorialogs:9428"
       - "--remoteWrite.url=http://vmsingle:8428"
@@ -177,6 +185,7 @@ services:
   alertmanager:
     image: {{ monitoring_alertmanager_image }}
     restart: unless-stopped
+    logging: *logging
     command:
       - "--config.file=/etc/alertmanager/alertmanager.yml"
 {% if monitoring_alertmanager_api_users %}
@@ -217,6 +226,7 @@ services:
   redis_exporter:
     image: {{ monitoring_redis_exporter_image }}
     restart: unless-stopped
+    logging: *logging
     environment:
       REDIS_PASSWORD: "${REDIS_PASSWORD}"
     ports:
@@ -226,6 +236,7 @@ services:
   blackbox:
     image: {{ monitoring_blackbox_image }}
     restart: unless-stopped
+    logging: *logging
     command:
       - "--config.file=/etc/blackbox/blackbox.yml"
     volumes:
@@ -238,6 +249,7 @@ services:
   snmp_exporter:
     image: {{ monitoring_snmp_exporter_image }}
     restart: unless-stopped
+    logging: *logging
     command:
       - "--config.file=/etc/snmp_exporter/snmp.yml"
       - "--config.expand-environment-variables"
@@ -252,6 +264,7 @@ services:
   unpoller:
     image: {{ monitoring_unpoller_image }}
     restart: unless-stopped
+    logging: *logging
     command: ["--config", "/etc/unpoller/up.yaml"]
     # The image's own check reads its example up.conf, which has InfluxDB on.
     healthcheck:
@@ -271,6 +284,7 @@ services:
   victorialogs:
     image: {{ monitoring_victorialogs_image }}
     restart: unless-stopped
+    logging: *logging
     command:
       - "--storageDataPath=/victoria-logs-data"
       - "--retentionPeriod={{ monitoring_logs_retention }}"
@@ -292,6 +306,7 @@ services:
   vlagent:
     image: {{ monitoring_vlagent_image }}
     restart: unless-stopped
+    logging: *logging
     command:
       - "--httpListenAddr=:9429"
 {% if monitoring_victorialogs_syslog_port %}

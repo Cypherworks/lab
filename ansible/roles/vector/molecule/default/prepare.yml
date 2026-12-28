@@ -1,0 +1,32 @@
+---
+- name: Prepare
+  hosts: shippers
+  gather_facts: false
+  tasks:
+    - name: Refresh the package lists
+      ansible.builtin.apt:
+        update_cache: true
+
+- name: Prepare the audited host
+  hosts: vector-audited
+  gather_facts: false
+  tasks:
+    - name: Make a directory only root can enter
+      ansible.builtin.file:
+        path: /var/log/example-app
+        state: directory
+        mode: "0700"
+
+    - name: Put a line in its log from before the role ran
+      ansible.builtin.copy:
+        content: "molecule-old-line\n"
+        dest: /var/log/example-app/private.log
+        mode: "0600"
+
+    # A copier for a file outside the role's list, which it has to stop.
+    - name: Leave a copier behind for a file that isn't on the list
+      ansible.builtin.file:
+        src: /etc/systemd/system/journal-file@.service
+        dest: /etc/systemd/system/multi-user.target.wants/journal-file@var-log-dropped.log.service
+        state: link
+        force: true

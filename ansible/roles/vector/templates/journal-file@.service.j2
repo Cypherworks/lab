@@ -1,0 +1,31 @@
+# Managed by the vector role. Copies the log file named after the @ into the
+# journal, line by line and across rotations. It may read any file, as its
+# file may be root's alone, but it isn't root, writes nothing and has no
+# network.
+[Unit]
+Description=Copy %f to the journal
+
+[Service]
+ExecStart=/usr/bin/tail --lines=0 --follow=name --retry %f
+SyslogIdentifier=%f
+Restart=always
+RestartSec=5
+DynamicUser=yes
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=none
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

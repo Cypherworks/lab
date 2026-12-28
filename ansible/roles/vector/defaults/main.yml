@@ -29,6 +29,11 @@ vector_victorialogs_password: ""
 # service per host.
 vector_stream_fields: "host,_SYSTEMD_UNIT"
 
+# Send the kernel's audit events to the journal too, so they ship.
+vector_audit_to_journal: false
+# Files under /var/log to copy into the journal, so they ship.
+vector_journal_files: []
+
 # Optional extra file log sources. Each: { id: <name>, path: <glob> }. journald is always
 # shipped; these are for services that log to files instead of the journal.
 vector_file_sources: []

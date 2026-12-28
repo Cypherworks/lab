@@ -13,6 +13,13 @@
     that: vector_victorialogs_endpoints | length > 0
     fail_msg: vector_victorialogs_endpoints needs at least one VictoriaLogs host:port.
 
+- name: Require plain paths under /var/log
+  ansible.builtin.assert:
+    that: vector_journal_files | reject('match', '^/var/log(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$') | list | length == 0
+    fail_msg: >-
+      vector_journal_files takes whole paths under /var/log, with no spaces,
+      wildcards or dot directories.
+
 - name: Download the pinned Vector package
   become: true
   ansible.builtin.get_url:
@@ -135,3 +142,6 @@
     enabled: true
     state: started
     daemon_reload: true
+
+- name: Send other logs to the journal
+  ansible.builtin.include_tasks: journal.yml
