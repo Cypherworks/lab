@@ -1,0 +1,26 @@
+---
+- name: Expect a refusal because it {{ bad.why }}
+  vars:
+    _tracker: "{{ bad.vars.deploy_box_tracker_url | default('http://127.0.0.1:8099') }}"
+    _token: "{{ bad.vars.deploy_box_tracker_token | default('not-a-real-token') }}"
+  block:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: deploy_box
+        tasks_from: validate
+      vars:
+        deploy_box_tracker_url: "{{ _tracker }}"
+        deploy_box_tracker_token: "{{ _token }}"
+
+    - name: Note that it was accepted
+      ansible.builtin.set_fact:
+        _refusal: accepted
+  rescue:
+    - name: Keep the reason
+      ansible.builtin.set_fact:
+        _refusal: "{{ ansible_failed_result.msg }}"
+  always:
+    - name: Check the reason
+      ansible.builtin.assert:
+        that: bad.why in _refusal
+        fail_msg: "{{ _refusal }}"

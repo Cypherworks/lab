@@ -1,5 +1,35 @@
 # Work log
 
+## The role that installs the deploy box (28 December 2026)
+
+Branch `feat/deploy-box-role`, on top of `feat/box-asks-tracker`.
+
+### What's finished
+
+- `ansible/roles/deploy_box` installs the service, Ansible and its tools, and a merged commit of the code it runs.
+- The service runs as its own user, which can't read the original credentials and can't change anything it runs.
+- CI runs its Molecule scenario.
+
+### How it was tested
+
+- The Molecule scenario, from scratch, on Debian 13. The second run changes nothing. The real service runs a real play, reports one success and one failure, picks up a renewed credential, and the role refuses unmerged code, a missing token and a tracker without TLS.
+- ansible-lint and yamllint.
+
+### Not tested yet
+
+- An unprivileged Incus container. The scenario's container is privileged, as the other roles' are.
+- The real tools and collections. The scenario installs stand-ins for those, because Ansible Galaxy was down.
+
+### Waiting for Lloyd
+
+1. Will you merge this after `feat/box-asks-tracker`, once pull requests can be opened again? I recommend it. Nothing changes in the lab until the deployment uses the role.
+
+### Decisions made for you
+
+- Ansible is 2.18.20, the newest 2.18, because 2.18.6 has a known vulnerability (CVE-2026-11332). To change it, set `deploy_box_wheels`.
+- The service has no metrics. If it stops, each repair fails after 30 minutes and pages, but nothing says so before a repair is needed, unless the service has failed outright.
+- Commits it deployed before stay in `/srv/deploy-box`. They're small, and removing one could break a repair that's running.
+
 ## The deploy box asks the tracker for repairs (28 December 2026)
 
 Branch `feat/box-asks-tracker`. The box no longer reads Forgejo for repairs. That changes the decision of 24 December, and was agreed on 28 December.
@@ -22,11 +52,6 @@ Branch `feat/box-asks-tracker`. The box no longer reads Forgejo for repairs. Tha
 ### Waiting for Lloyd
 
 1. Will you merge this once pull requests can be opened again? I recommend it, in either order with `feat/box-repairs`. Nothing in the lab runs the box yet.
-
-### Still to build for part one
-
-- The role that installs the service, with a Molecule scenario and an alert for a box that can't reach the tracker.
-- In `lab-deploy`: the play that uses it, and a Caddy route for `/api/box/` that skips the sign-in for the box's address alone.
 
 ### Decisions made for you
 

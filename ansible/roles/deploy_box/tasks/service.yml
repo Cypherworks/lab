@@ -1,0 +1,104 @@
+---
+# A private build directory: a fixed name in a shared /tmp could be swapped.
+- name: Make a private build directory on the control node
+  delegate_to: localhost
+  become: false
+  ansible.builtin.tempfile:
+    state: directory
+  register: _deploy_box_build
+  changed_when: false
+
+- name: Build and install the service
+  block:
+    - name: Build it for the target on the control node
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv: [go, build, -trimpath, -buildvcs=false, -o, "{{ _deploy_box_build.path }}/deploy-box", ./cmd/deploy-box]
+        chdir: "{{ deploy_box_source_dir }}"
+      environment:
+        CGO_ENABLED: "0"
+        GOOS: linux
+        GOARCH: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_architecture] }}"
+        GOTOOLCHAIN: local
+      changed_when: false
+
+    - name: Install it
+      become: true
+      ansible.builtin.copy:
+        src: "{{ _deploy_box_build.path }}/deploy-box"
+        dest: /usr/local/bin/deploy-box
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart deploy box
+  always:
+    - name: Remove the build directory
+      delegate_to: localhost
+      become: false
+      ansible.builtin.file:
+        path: "{{ _deploy_box_build.path }}"
+        state: absent
+      changed_when: false
+
+- name: Make the settings directory
+  become: true
+  ansible.builtin.file:
+    path: /etc/deploy-box
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Install the tracker's token
+  become: true
+  ansible.builtin.copy:
+    content: "{{ deploy_box_tracker_token }}\n"
+    dest: /etc/deploy-box/tracker-token
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart deploy box
+
+- name: Find the credentials that the service copies when it starts
+  become: true
+  ansible.builtin.find:
+    paths: "{{ [deploy_box_incus_dir] + deploy_box_credential_dirs.values() | list }}"
+    recurse: true
+    hidden: true
+    get_checksum: true
+  register: _deploy_box_credentials
+
+# Checksums, so that a renewed certificate restarts the service.
+- name: Record which ones it has
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/deploy-box/credentials.sha1
+    content: |
+      {% for file in _deploy_box_credentials.files | sort(attribute='path') %}
+      {{ file.checksum }}  {{ file.path }}
+      {% endfor %}
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart deploy box
+
+- name: Install the unit
+  become: true
+  ansible.builtin.template:
+    src: deploy-box.service.j2
+    dest: /etc/systemd/system/deploy-box.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart deploy box
+
+- name: Enable and start the service
+  become: true
+  ansible.builtin.systemd_service:
+    name: deploy-box
+    enabled: true
+    state: started
+    daemon_reload: true

@@ -34,6 +34,8 @@ The incident tracker holds the repairs, and the box asks it for them every 15 se
 
 The box looks only between plays, so a repair that's already running when it looks was cut off by a crash. It reports that one as failed and doesn't repeat it. This means only one box may run.
 
+The `deploy_box` role installs it.
+
 The tracker's answers decide what runs, so `-tracker-url` must be HTTPS, and a redirect counts as an error. The calls are in the `kiosk-dashboard` README, under `/api/box/fixes`.
 
 What Forgejo 17.0.2 does, for part two, checked against a running instance on 2026-12-28 (`internal/dispatch/forgejo_integration_test.go` repeats it):

@@ -1,0 +1,42 @@
+---
+- name: Require every setting without a default
+  vars:
+    _missing: >-
+      {{ {'deploy_box_tracker_url': deploy_box_tracker_url,
+          'deploy_box_tracker_token': deploy_box_tracker_token,
+          'deploy_box_code_repo': deploy_box_code_repo,
+          'deploy_box_playbook': deploy_box_playbook,
+          'deploy_box_incus_dir': deploy_box_incus_dir}
+         | dict2items | selectattr('value', 'equalto', '') | map(attribute='key') | list }}
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: "Not set: {{ _missing | join(', ') }}."
+
+- name: Require TLS to a tracker on another host
+  ansible.builtin.assert:
+    that: deploy_box_tracker_url is match('https://[^/@]+/?$|http://127\.0\.0\.1(:[0-9]+)?/?$')
+    fail_msg: "deploy_box_tracker_url must use https: its answers decide what runs."
+
+- name: Read the commit to deploy  # noqa command-instead-of-module
+  ansible.builtin.command:
+    argv: [git, -C, "{{ deploy_box_code_repo }}", rev-parse, HEAD]
+  delegate_to: localhost
+  become: false
+  register: _deploy_box_commit
+  changed_when: false
+
+- name: Check that it's merged  # noqa command-instead-of-module
+  ansible.builtin.command:
+    argv: [git, -C, "{{ deploy_box_code_repo }}", merge-base, --is-ancestor, HEAD, "{{ deploy_box_code_merged_ref }}"]
+  delegate_to: localhost
+  become: false
+  register: _deploy_box_merged
+  changed_when: false
+  failed_when: false
+
+- name: Refuse code that isn't
+  ansible.builtin.assert:
+    that: _deploy_box_merged.rc == 0
+    fail_msg: >-
+      {{ _deploy_box_commit.stdout[:12] }} in {{ deploy_box_code_repo }} isn't merged
+      into {{ deploy_box_code_merged_ref }}, so it isn't deployed.

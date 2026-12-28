@@ -1,0 +1,54 @@
+---
+# The deploy box: one host that runs the repairs an incident tracker holds,
+# with ansible-playbook, from code that's been merged. It accepts no
+# connections. See README.md.
+
+# The tracker's root URL (https, or http to a loopback address) and the token.
+deploy_box_tracker_url: ""
+deploy_box_tracker_token: ""
+
+# The control node's checkout to deploy; its HEAD commit is what's installed.
+deploy_box_code_repo: ""
+# HEAD must already be part of this ref, so only merged code is installed.
+deploy_box_code_merged_ref: origin/main
+# Where to run the repair playbook from, and its path from there.
+deploy_box_playbook_dir: ansible
+deploy_box_playbook: ""
+
+# The host's incus CLI config directory (the incus_client role writes one).
+deploy_box_incus_dir: ""
+# Other credential directories, by name. Plays see /run/deploy-box/<name>.
+deploy_box_credential_dirs: {}
+# Environment variables for the plays. Not for secrets: the unit shows them.
+deploy_box_environment: {}
+
+deploy_box_poll_seconds: 15
+deploy_box_play_seconds: 600
+
+# What the plays need: {url, sha256}, and for a program its name too.
+deploy_box_collections: []
+deploy_box_binaries: []
+
+# Wheels for Debian 13's Python 3.13 on x86_64; SHA-256s from PyPI's JSON.
+deploy_box_wheels:
+  - url: https://files.pythonhosted.org/packages/f8/a6/e8dbc672927b0a382873cdff057d782302367d674e4c3b60bbe5783ab8a8/ansible_core-2.18.20-py3-none-any.whl
+    sha256: 24a5cf92012407d968dc26c4294393c697be224b6aae87fa1d5be1db478205f8
+  - url: https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl
+    sha256: 85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
+  - url: https://files.pythonhosted.org/packages/63/e0/cec6865dfe88cb48fedd4b20aed6af5158e41092adcbf3e028bcc6ec2108/markupsafe-3.0.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl  # noqa yaml[line-length]
+    sha256: 434139499bb20b502ed3baa1f169e618f924a97e7a777fea1a49446d80106cf6
+  - url: https://files.pythonhosted.org/packages/74/27/e5b8f34d02d9995b80abcef563ea1f8b56d20134d8f4e5e81733b1feceb2/pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl  # noqa yaml[line-length]
+    sha256: 0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6
+  - url: https://files.pythonhosted.org/packages/d3/69/2c833a049475e0a3444e94c7d0aca0aa51d166374a449b09e92ac98138de/cryptography-50.0.2-cp311-abi3-manylinux_2_34_x86_64.whl  # noqa yaml[line-length]
+    sha256: 9dab55f57c74c3cad24c323bacbbd04be4705ba6eb0d92e920b1fc4837ed5079
+  - url: https://files.pythonhosted.org/packages/95/95/86342356ff5953b3fb06f7ef7c5bee212d45e770abc7218d451b9148313c/cffi-2.1.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl  # noqa yaml[line-length]
+    sha256: a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2
+  - url: https://files.pythonhosted.org/packages/b6/ae/315bbeee126a769cbde43cf4908acb4b40408d8bf8bbf334dd7368d8dadf/pycparser-3.12-py3-none-any.whl
+    sha256: a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
+  - url: https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl
+    sha256: d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
+  - url: https://files.pythonhosted.org/packages/d2/fc/e9ccf0521607bcd244aa0b3fbd574f71b65e9ce6a112c83af988bbbe2e23/resolvelib-1.0.1-py2.py3-none-any.whl
+    sha256: d2da45d1a8dfee81bdd591647783e340ef3bcb104b54c383f70d422ef5cc7dbf
+
+# The service's Go module, in this checkout.
+deploy_box_source_dir: "{{ role_path }}/../../../automation"

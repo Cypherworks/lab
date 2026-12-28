@@ -1,0 +1,87 @@
+---
+# deb822_repository needs python3-debian, which Debian 13's image lacks.
+- name: Install what the Zabbly repository and the tools need
+  become: true
+  ansible.builtin.apt:
+    name: [python3-debian, python3-venv]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Add the Zabbly Incus repository and pin
+  ansible.builtin.include_role:
+    name: incus
+    tasks_from: repo.yml
+
+- name: Install the incus CLI
+  become: true
+  ansible.builtin.apt:
+    name: incus-client
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# Named after its contents, so a changed list builds a new one beside it.
+- name: Name this set of tools
+  ansible.builtin.set_fact:
+    _deploy_box_tools: "/opt/deploy-box/tools-{{ (deploy_box_wheels + deploy_box_collections) | to_json | hash('sha256') | truncate(12, true, '') }}"
+
+- name: Make its directories
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /opt/deploy-box
+    - "{{ _deploy_box_tools }}"
+    - "{{ _deploy_box_tools }}/downloads"
+
+- name: Download Ansible and the collections
+  become: true
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "{{ _deploy_box_tools }}/downloads/{{ item.url | basename }}"
+    checksum: "sha256:{{ item.sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ deploy_box_wheels + deploy_box_collections }}"
+  loop_control:
+    label: "{{ item.url | basename }}"
+
+- name: Install Ansible with no access to an index
+  become: true
+  ansible.builtin.shell: >-
+    python3 -m venv --clear venv &&
+    venv/bin/pip install --quiet --no-index --no-deps downloads/*.whl &&
+    venv/bin/pip check && touch venv/.installed
+  args:
+    chdir: "{{ _deploy_box_tools }}"
+    creates: "{{ _deploy_box_tools }}/venv/.installed"
+
+- name: Install the collections
+  become: true
+  ansible.builtin.command:
+    argv: >-
+      {{ [_deploy_box_tools ~ '/venv/bin/ansible-galaxy', 'collection', 'install', '--offline', '--no-deps',
+          '--collections-path', _deploy_box_tools ~ '/collections']
+         + (deploy_box_collections | map(attribute='url') | map('basename')
+            | map('regex_replace', '^', _deploy_box_tools ~ '/downloads/') | list) }}
+    creates: "{{ _deploy_box_tools }}/collections/ansible_collections"
+  when: deploy_box_collections | length > 0
+
+- name: Install the programs
+  become: true
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "/usr/local/bin/{{ item.name }}"
+    checksum: "sha256:{{ item.sha256 }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ deploy_box_binaries }}"
+  loop_control:
+    label: "{{ item.name }}"

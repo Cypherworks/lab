@@ -1,0 +1,69 @@
+# Managed by Ansible (deploy_box role). It runs as its own user, which can
+# change nothing that it runs. Root copies the credentials into a directory
+# only that user can read, gone when the service stops.
+{% set environment = {'ANSIBLE_CACHE_PLUGIN': 'memory',
+                      'ANSIBLE_COLLECTIONS_PATH': _deploy_box_tools ~ '/collections'} | combine(deploy_box_environment) %}
+[Unit]
+Description=Deploy box: runs the repairs the incident tracker holds
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=deploy-box
+Group=deploy-box
+UMask=0077
+RuntimeDirectory=deploy-box
+RuntimeDirectoryMode=0700
+# The user's home: Ansible keeps temporary files there.
+StateDirectory=deploy-box
+StateDirectoryMode=0700
+ExecStartPre=+/bin/cp -r --no-preserve=mode,ownership {{ deploy_box_incus_dir }} /run/deploy-box/incus
+{% for name, path in deploy_box_credential_dirs.items() %}
+ExecStartPre=+/bin/cp -r --no-preserve=mode,ownership {{ path }} /run/deploy-box/{{ name }}
+{% endfor %}
+ExecStartPre=+/bin/cp --no-preserve=mode,ownership /etc/deploy-box/tracker-token /run/deploy-box/tracker-token
+ExecStartPre=+/bin/chown -R deploy-box:deploy-box /run/deploy-box
+{% for name, value in environment.items() %}
+Environment="{{ name }}={{ value }}"
+{% endfor %}
+ExecStart=/usr/local/bin/deploy-box \
+  -tracker-url {{ deploy_box_tracker_url }} \
+  -tracker-token-file /run/deploy-box/tracker-token \
+  -ansible {{ _deploy_box_tools }}/venv/bin/ansible-playbook \
+  -dir /srv/deploy-box/current/{{ deploy_box_playbook_dir }} \
+  -playbook {{ deploy_box_playbook }} \
+  -incus-conf /run/deploy-box/incus \
+  -pass-env {{ environment | join(',') }} \
+  -poll {{ deploy_box_poll_seconds }}s \
+  -timeout {{ deploy_box_play_seconds }}s
+Restart=always
+RestartSec=30
+# Exit 2: a setting is wrong, so another try can't help.
+RestartPreventExitStatus=2
+# A stop lets the repair that's running finish and be reported.
+KillMode=mixed
+TimeoutStopSec={{ deploy_box_play_seconds + 60 }}
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
