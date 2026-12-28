@@ -9,31 +9,29 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-const (
-	forgeToken   = "forgejo-token-example"
-	trackerToken = "tracker-token-example"
-)
+const trackerToken = "tracker-token-example"
 
-// site is a Forgejo and a tracker on this machine, and the box's files.
+// site is a tracker on this machine, and the box's files.
 type site struct {
-	t        *testing.T
-	mu       sync.Mutex
-	runs     []map[string]any
-	down     bool
-	reported []string
-	srv      *httptest.Server
-	dir      string
+	t     *testing.T
+	mu    sync.Mutex
+	fixes []map[string]any
+	down  bool
+	told  []string
+	srv   *httptest.Server
+	dir   string
 }
 
 func newSite(t *testing.T, script string) *site {
 	t.Helper()
-	s := &site{t: t, dir: t.TempDir(), runs: []map[string]any{}}
+	s := &site{t: t, dir: t.TempDir(), fixes: []map[string]any{}}
 	s.srv = httptest.NewServer(s)
 	t.Cleanup(s.srv.Close)
 	t.Setenv("TMPDIR", t.TempDir())
@@ -43,7 +41,6 @@ func newSite(t *testing.T, script string) *site {
 		}
 	}
 	s.write("ansible-playbook", "#!/bin/sh\n"+script+"\n", 0o700)
-	s.write("forgejo-token", forgeToken+"\n", 0o600)
 	s.write("tracker-token", trackerToken+"\n", 0o600)
 	return s
 }
@@ -61,13 +58,17 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.down:
 		w.WriteHeader(http.StatusBadGateway)
-	case r.URL.Path == "/api/v1/repos/acme/deploy/actions/runs" && r.Header.Get("Authorization") == "token "+forgeToken:
-		_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": s.runs})
-	case strings.HasPrefix(r.URL.Path, "/api/repairs/") && r.Header.Get("Authorization") == "Bearer "+trackerToken:
-		body, _ := io.ReadAll(r.Body)
-		s.reported = append(s.reported, r.URL.Path+" "+string(body))
-	default:
+	case r.Header.Get("Authorization") != "Bearer "+trackerToken:
 		w.WriteHeader(http.StatusUnauthorized)
+	case r.Method == http.MethodGet && r.URL.Path == "/api/box/fixes":
+		_ = json.NewEncoder(w).Encode(s.fixes)
+	case r.Method == http.MethodPost:
+		body, _ := io.ReadAll(r.Body)
+		s.told = append(s.told, r.URL.Path+" "+string(body))
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			s.fixes = []map[string]any{}
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -79,19 +80,16 @@ func (s *site) set(change func()) {
 
 func (s *site) ask(id int) {
 	s.set(func() {
-		s.runs = append([]map[string]any{{"id": id, "workflow_id": "remediate.yml", "trigger_event": "workflow_dispatch",
-			"trigger_user": map[string]any{"id": 7}, "created": time.Now().UTC().Format(time.RFC3339),
-			"event_payload": `{"inputs":{"action":"start-apt-maintenance","host":"speedtest"}}`}}, s.runs...)
+		s.fixes = []map[string]any{{"id": id, "action": "start-apt-maintenance", "host": "speedtest",
+			"requested_at": time.Now().UTC().Format(time.RFC3339), "status": "requested"}}
 	})
 }
 
 func (s *site) args(change map[string]string) []string {
 	flags := map[string]string{
-		"forgejo-url": s.srv.URL, "repo": "acme/deploy", "requester": "7",
-		"forgejo-token-file": filepath.Join(s.dir, "forgejo-token"),
-		"tracker-url":        s.srv.URL, "tracker-token-file": filepath.Join(s.dir, "tracker-token"),
-		"record": filepath.Join(s.dir, "record.json"), "ansible": filepath.Join(s.dir, "ansible-playbook"),
-		"dir": filepath.Join(s.dir, "code"), "playbook": "playbooks/repair.yml",
+		"tracker-url": s.srv.URL, "tracker-token-file": filepath.Join(s.dir, "tracker-token"),
+		"ansible": filepath.Join(s.dir, "ansible-playbook"),
+		"dir":     filepath.Join(s.dir, "code"), "playbook": "playbooks/repair.yml",
 		"incus-conf": filepath.Join(s.dir, "incus"), "poll": "20ms",
 	}
 	for name, value := range change {
@@ -130,51 +128,36 @@ func (s *site) eventually(what string, ok func() bool) {
 	s.t.Errorf("never happened: %s", what)
 }
 
-func (s *site) recorded() bool {
-	_, err := os.Stat(filepath.Join(s.dir, "record.json"))
-	return err == nil
-}
-
 func TestARequestBecomesARepairAndAResult(t *testing.T) {
 	s := newSite(t, `echo "$AWS_PROFILE $@"`)
 	t.Setenv("AWS_PROFILE", "ansible-apply")
-	s.ask(3)
-	stop := s.start(map[string]string{"pass-env": "AWS_PROFILE"})
-	s.eventually("a record", s.recorded)
 	s.ask(4)
-	s.eventually("a result", func() bool { return len(s.reported) > 0 })
+	stop := s.start(map[string]string{"pass-env": "AWS_PROFILE"})
+	s.eventually("a result", func() bool { return len(s.told) > 1 })
 	code, log := stop()
-	if want := `/api/repairs/4/result {"succeeded":true,"detail":"the play finished"}`; len(s.reported) != 1 || s.reported[0] != want {
-		t.Errorf("reported %q, want only %q", s.reported, want)
+	want := []string{"/api/box/fixes/4/start {}",
+		`/api/box/fixes/4/result {"succeeded":true,"detail":"the play finished"}`}
+	if !slices.Equal(s.told, want) {
+		t.Errorf("told the tracker %q, want %q", s.told, want)
 	}
 	if want := "ansible-apply playbooks/repair.yml -e remediation_action=start-apt-maintenance -e remediation_host=speedtest"; !strings.Contains(log, want) {
 		t.Errorf("log lacks the play's output: %s", log)
 	}
-	if code != 0 || strings.Contains(log, forgeToken) || strings.Contains(log, trackerToken) {
+	if code != 0 || strings.Contains(log, trackerToken) {
 		t.Errorf("exit code %d, log: %s", code, log)
 	}
 }
 
-func TestTheBoxCarriesOnOnceForgejoIsBack(t *testing.T) {
-	s := newSite(t, "true")
-	stop := s.start(nil)
-	s.eventually("a record", s.recorded)
-	s.set(func() { s.down = true })
-	s.ask(4)
-	time.Sleep(100 * time.Millisecond)
-	s.set(func() { s.down = false })
-	s.eventually("a result", func() bool { return len(s.reported) == 1 })
-	if code, log := stop(); code != 0 || !strings.Contains(log, "HTTP 502") {
-		t.Errorf("exit code %d, log: %s", code, log)
-	}
-}
-
-func TestTheBoxDoesNotStartWithoutForgejo(t *testing.T) {
+func TestTheBoxWaitsForATrackerThatIsDown(t *testing.T) {
 	s := newSite(t, "true")
 	s.down = true
-	var log bytes.Buffer
-	if code := run(context.Background(), s.args(nil), &log); code != 1 {
-		t.Errorf("exit code %d, log: %s", code, log.String())
+	s.ask(4)
+	stop := s.start(nil)
+	time.Sleep(100 * time.Millisecond)
+	s.set(func() { s.down = false })
+	s.eventually("a result", func() bool { return len(s.told) == 2 })
+	if code, log := stop(); code != 0 || !strings.Contains(log, "HTTP 502") {
+		t.Errorf("exit code %d, log: %s", code, log)
 	}
 }
 
@@ -183,13 +166,10 @@ func TestSettingsThatAreMissingOrUnsafeAreRefused(t *testing.T) {
 		change map[string]string
 		want   string
 	}{
-		"no requester":          {map[string]string{"requester": "0"}, "-requester"},
-		"no repo":               {map[string]string{"repo": ""}, "-repo"},
-		"no record":             {map[string]string{"record": ""}, "-record"},
-		"plain Forgejo":         {map[string]string{"forgejo-url": "http://git.example.test"}, "-forgejo-url"},
+		"no tracker":            {map[string]string{"tracker-url": ""}, "-tracker-url"},
 		"plain tracker":         {map[string]string{"tracker-url": "http://tracker.example.test"}, "-tracker-url"},
-		"lookalike of loopback": {map[string]string{"forgejo-url": "http://localhost.example.test"}, "-forgejo-url"},
-		"a login in the URL":    {map[string]string{"forgejo-url": "https://a:b@git.example.test"}, "-forgejo-url"},
+		"lookalike of loopback": {map[string]string{"tracker-url": "http://localhost.example.test"}, "-tracker-url"},
+		"a login in the URL":    {map[string]string{"tracker-url": "https://a:b@tracker.example.test"}, "-tracker-url"},
 		"no token file":         {map[string]string{"tracker-token-file": "/nonexistent"}, "-tracker-token-file"},
 		"no such variable":      {map[string]string{"pass-env": "REPAIR_TEST_UNSET"}, "REPAIR_TEST_UNSET"},
 		"no time between polls": {map[string]string{"poll": "0s"}, "-poll"},
@@ -198,12 +178,13 @@ func TestSettingsThatAreMissingOrUnsafeAreRefused(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := newSite(t, "true")
+			s.ask(4)
 			var log bytes.Buffer
 			if code := run(context.Background(), s.args(c.change), &log); code != 2 || !strings.Contains(log.String(), c.want) {
 				t.Errorf("exit code %d, log: %s", code, log.String())
 			}
-			if s.recorded() {
-				t.Error("it began a record")
+			if len(s.told) != 0 {
+				t.Errorf("it told the tracker %q", s.told)
 			}
 		})
 	}
@@ -211,7 +192,7 @@ func TestSettingsThatAreMissingOrUnsafeAreRefused(t *testing.T) {
 
 func TestAnEmptyTokenIsRefused(t *testing.T) {
 	s := newSite(t, "true")
-	s.write("forgejo-token", "\n", 0o600)
+	s.write("tracker-token", "\n", 0o600)
 	var log bytes.Buffer
 	if code := run(context.Background(), s.args(nil), &log); code != 2 || !strings.Contains(log.String(), "empty") {
 		t.Errorf("exit code %d, log: %s", code, log.String())

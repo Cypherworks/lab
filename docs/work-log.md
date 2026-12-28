@@ -1,5 +1,38 @@
 # Work log
 
+## The deploy box asks the tracker for repairs (28 December 2026)
+
+Branch `feat/box-asks-tracker`. The box no longer reads Forgejo for repairs. That changes the decision of 24 December, and was agreed on 28 December.
+
+### What's finished
+
+- `deploy-box` collects repairs from the incident tracker, takes each one once, runs it and reports the result.
+- Its Forgejo settings, its Forgejo token and its record file are gone. The tracker's database now makes sure a repair runs once.
+- `internal/dispatch` stays, unused, for the deploy buttons in part two.
+
+### How it was tested
+
+- Unit tests with the race detector, for every refusal and for a crash, a stop, a tracker that's down and a redirect to a sign-in page.
+- The real `deploy-box` against the real tracker from `kiosk-dashboard`'s `feat/box-repairs`, on Postgres 16.15. One repair worked, one play failed, one was too old and one had been cut off. The tracker recorded all four correctly. `ansible-playbook` was a stand-in.
+
+### Not tested yet
+
+- A real repair in the lab. It needs the pieces below.
+
+### Waiting for Lloyd
+
+1. Will you merge this once pull requests can be opened again? I recommend it, in either order with `feat/box-repairs`. Nothing in the lab runs the box yet.
+
+### Still to build for part one
+
+- The role that installs the service, with a Molecule scenario and an alert for a box that can't reach the tracker.
+- In `lab-deploy`: the play that uses it, and a Caddy route for `/api/box/` that skips the sign-in for the box's address alone.
+
+### Decisions made for you
+
+- The box keeps nothing on disk. If it crashes in the middle of a repair, that repair is reported as failed when it returns, and isn't repeated.
+- While a result can't be delivered, no other repair starts.
+
 ## The deploy box's repair service (28 December 2026)
 
 Branch `feat/deploy-box`. It's the first piece of part one of lab-deploy's `docs/releases.md`: a service that takes the Forgejo runner's place on the host that holds the lab's credentials.
