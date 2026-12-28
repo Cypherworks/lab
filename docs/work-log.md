@@ -4,7 +4,7 @@
 
 Branch `fix/workbench-tty1-getty`.
 
-Its first pull request, [19](https://git.cypherworks.co.uk/Cypherworks/lab/pulls/19), was closed unmerged on 28 December and the branch was deleted. Lloyd asked for it again the same day, so the branch has the current `main` merged in and a new pull request.
+Its first pull request, 19, was closed unmerged on 28 December and the branch was deleted. It was asked for again the same day, as pull request 29.
 
 ### What's finished
 
@@ -18,7 +18,7 @@ The role's whole Molecule scenario passes with `main` of 28 December merged in, 
 
 - The real machine. After the playbook, `systemctl is-enabled getty@tty1` should print `masked`.
 
-### Waiting for Lloyd
+### Waiting for a decision
 
 - Will you merge this and run the workbench playbook? I recommend it. Until then the alert can come back after any restart of the VM.
 
