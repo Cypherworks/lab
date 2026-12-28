@@ -4,6 +4,8 @@ Go code for the AWS Lambdas that hold the lab automation's root of trust: the br
 
 It also holds `runner-supervisor`, a daemon that runs on a lab host rather than in AWS: it resets a Docker runner VM to its golden Incus snapshot after every job and registers the clean VM as an ephemeral (single-job) Forgejo runner, so the registration credential never enters the VM. Once a week, between jobs, it patches the golden snapshot. Design: lab-deploy `docs/docker-runner-reset.md` and `docs/forgejo-runners.md`.
 
+And it holds `deploy-box`, a service for the one host that has credentials for the lab. It runs the repairs that the incident tracker asks for, so that host needs no Forgejo runner and a pushed branch has no credentials to take. Design: lab-deploy `docs/releases.md`.
+
 Design: Cypherworks/lab-deploy#245.
 
 ## Layout
@@ -13,8 +15,27 @@ Design: Cypherworks/lab-deploy#245.
 - `internal/incus` drives instances in one Incus project through the `incus` CLI, so a client certificate restricted to that project is all it needs.
 - `internal/supervisor` is the per-VM loop: restore, boot, register, hand the runner file in on stdin, then watch Forgejo and Incus (never the VM) for the job's end. It writes node_exporter textfile metrics.
 - `cmd/runner-supervisor` runs one VM's loop. SIGTERM drains it; exit code 3 means the VM's reset kept failing and it's left stopped.
+- `internal/dispatch` reads the runs of one Forgejo workflow that were started by hand: who started each and with what inputs.
+- `internal/repairs` decides which of those runs count, uses each run ID once and keeps the record of both across a restart.
+- `internal/play` runs one repair with `ansible-playbook`, with a private copy of the Incus config and none of the service's own environment.
+- `internal/tracker` reports how a repair ended.
+- `cmd/deploy-box` joins the four. `deploy-box -help` lists its settings.
 
 More packages and the `cmd/<function>` entry points land in later PRs.
+
+## The deploy box
+
+What Forgejo 17.0.2 does, checked against a running instance on 2026-12-28 (`internal/dispatch/forgejo_integration_test.go` repeats it):
+
+- A dispatched run names the account that started it in `trigger_user`. Its `event` is empty, so read `trigger_event`.
+- Re-running a run keeps its ID and its first `trigger_user`, whoever pressed the button. An account with Actions write can re-run anyone's run. That's why an ID works once.
+- An account whose only access is Actions read, with a `read:repository` token, can see a run's inputs and can't start, re-run or cancel one. The service needs no more than that.
+
+A run is ignored unless the account given as `-requester` dispatched it from the right workflow. A request from that account is refused if its inputs aren't exactly an `action` and a `host` in lowercase letters, digits and hyphens, or if it's over 30 minutes old. The playbook checks both against the allowlist, in the code that was last deployed.
+
+The record is written before a repair starts, and says it failed until it has ended. A crash can therefore lose a repair but can't repeat one. With no record, the service counts every existing run as used. A damaged record stops it from starting: read it, then delete it to begin again from the newest run. With 200 or more new runs at once it runs nothing, until the record is deleted the same way.
+
+Results go to the tracker as `POST /api/repairs/<run ID>/result` with a bearer token and `{"succeeded": true, "detail": "the play finished"}`. A 200 or 204 means it has the result, and a 404 that it has no such run. After anything else, the service keeps the result and tries again at the next poll.
 
 ## Build and test
 
@@ -24,6 +45,7 @@ Go 1.25, standard library only so far.
 cd automation
 go vet ./...
 go test -race ./...
+go test -tags integration ./internal/dispatch   # starts Forgejo in Docker
 ```
 
 Tests run real logic: tokens are signed with RSA keys generated per test, and an `httptest` server stands in for GitHub's JWKS endpoint. The supervisor's tests drive the loop with a fake clock against in-memory Forgejo and Incus stand-ins, and the `incus` wrapper's tests run a stand-in `incus` script. `httptest` binds a local port, so the tests fail inside a sandbox that forbids local binding.

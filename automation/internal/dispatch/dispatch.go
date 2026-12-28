@@ -88,7 +88,7 @@ func (c *Client) Since(ctx context.Context, last int64) ([]Run, error) {
 			return inOrder(found), nil
 		}
 	}
-	return nil, fmt.Errorf("too many new runs: over %d since run %d", maxPages*pageSize, last)
+	return nil, fmt.Errorf("too many new runs: %d or more since run %d", maxPages*pageSize, last)
 }
 
 func inOrder(found map[int64]Run) []Run {
