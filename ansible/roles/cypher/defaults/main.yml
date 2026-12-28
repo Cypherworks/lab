@@ -36,6 +36,8 @@ cypher_settings: {}
 cypher_secrets: {}
 # Where else the part may connect. Each rule: to (addresses) and port.
 cypher_outbound: []
+# Names the part looks up, each with its IPv4 address, if it has no DNS.
+cypher_hosts: {}
 
 # For cypher: its key and its proxy (http://address:port).
 cypher_claude_api_key: ""

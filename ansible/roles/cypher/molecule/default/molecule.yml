@@ -82,6 +82,7 @@ provisioner:
         cypher_outbound:
           - {to: ["{{ test_outside }}"], port: 8428}
           - {to: ["{{ test_outside }}"], port: 9093}
+        cypher_hosts: {metrics.example.com: "{{ test_outside }}"}
         cypher_settings:
           timezone: UTC
           night_starts: "22:00"

@@ -1,4 +1,7 @@
 ---
+- name: Check the routes
+  ansible.builtin.import_tasks: validate.yml
+
 # Trust internal CAs (e.g. OpenBao's) via the system store, so reverse_proxy can
 # verify those HTTPS upstreams and a route can drop tls_skip_verify. A CA change
 # triggers a full RESTART, not a reload: Caddy caches the system trust pool at

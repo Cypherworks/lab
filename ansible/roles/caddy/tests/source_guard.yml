@@ -27,6 +27,10 @@
     caddy_bound_hosts: []
     caddy_routes:
       - { name: scoped, host: gatedopen.guard.test, upstream: "http://stub:8080", any_source: true, sources: ["{{ _outside }}/32"], paths: ["/api/*"] }
+      - { name: readonly, host: readonly.guard.test, upstream: "http://stub:8080", sources: ["{{ _inside }}/32"], paths: ["/api/read"], methods: [GET] }
+      - { name: readonlyrest, host: readonly.guard.test, upstream: "http://stub:8080", authentik_gated: true }
+      - { name: onlyget, host: onlyget.guard.test, upstream: "http://stub:8080", methods: [GET] }
+      - { name: onlygetrest, host: onlyget.guard.test, upstream: "http://stub:8080", authentik_gated: true }
       - { name: guardedpage, host: guarded.guard.test, paths: ["/page.html"], page: "{{ _page }}" }
       - { name: guarded, host: guarded.guard.test, upstream: "http://stub:8080" }
       - { name: gatedmoved, host: gated.guard.test, paths: ["/old"], redirect: "/new/", authentik_gated: true }
@@ -44,8 +48,10 @@
       import http.server
       class H(http.server.BaseHTTPRequestHandler):
           def do_GET(self):
-              self.send_response(401 if "outpost" in self.path else 200)
+              told = [name for name in self.headers if "method" in name.lower() and "outpost" not in self.path]
+              self.send_response(418 if told else 401 if "outpost" in self.path else 200)
               self.end_headers()
+          do_POST = do_DELETE = do_HEAD = do_GET
           def log_message(self, *args):
               pass
       for port in (8080, 9000):
@@ -145,6 +151,27 @@
       changed_when: false
       failed_when: false
 
+    - name: Ask a read-only route in its own way, then off its method and path
+      ansible.builtin.command: >-
+        docker run --rm --network {{ _net }} --ip {{ _inside }} curlimages/curl:8.11.1
+        -sk -o /dev/null -w '%{http_code}' -X {{ item.method }} {{ item.header | default('') }}
+        --resolve {{ _host }}:443:{{ _caddy_ip }} https://{{ _host }}{{ item.path }}
+      loop:
+        - { method: GET, path: "/api/read?query=up", status: "200" }
+        - { method: POST, path: /api/read, status: "401" }
+        - { method: DELETE, path: /api/read, status: "401" }
+        # The backend answers 418 if it's told to act on another method.
+        - { method: GET, path: /api/read, header: "-H X-HTTP-Method-Override:DELETE -H X-HTTP-Method:DELETE -H X-Method-Override:DELETE", status: "200" }
+        - { method: GET, path: /api/write, status: "401" }
+        - { host: onlyget, method: GET, path: /, status: "200" }
+        - { host: onlyget, method: POST, path: /, status: "401" }
+        - { host: onlyget, method: get, path: /, status: "401" }
+      vars:
+        _host: "{{ item.host | default('readonly') }}.guard.test"
+      register: _readonly
+      changed_when: false
+      failed_when: false
+
     - name: Fetch the fixed page from inside the allowed range
       ansible.builtin.command: >-
         docker run --rm --network {{ _net }} --ip {{ _inside }} curlimages/curl:8.11.1
@@ -217,6 +244,15 @@
       loop_control:
         label: "{{ item.item.ip }} {{ item.item.path }}"
 
+    - name: Assert only the named method skips the gate
+      ansible.builtin.assert:
+        that: item.stdout == item.item.status
+        fail_msg: "{{ item.item.method }} {{ item.item.path }}: {{ item.stdout }}"
+        quiet: true
+      loop: "{{ _readonly.results }}"
+      loop_control:
+        label: "{{ item.item.method }} {{ item.item.path }}"
+
     - name: Assert old paths redirect, the target serves, and guard and login hold
       ansible.builtin.assert:
         that: item.stdout == item.item.answer
@@ -245,3 +281,36 @@
     - name: Assert the guard is left out
       ansible.builtin.assert:
         that: "'remote_ip' not in _rendered"
+
+- name: Verify a route with a mistake in it is refused
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _route: { name: one, host: one.guard.test, upstream: "http://stub:8080" }
+    # A misspelt limit would leave the route open, with nothing to show for it.
+    _mistakes:
+      - { method: [GET] }
+      - { source: [192.0.2.4/32] }
+      - { methods: [] }
+      - { methods: GET }
+      - { methods: [get] }
+      - { methods: ["GET }"] }
+      - { paths: [] }
+      - { sources: 192.0.2.4/32 }
+  tasks:
+    - name: Check a route with every kind of limit
+      ansible.builtin.include_role:
+        name: caddy
+        tasks_from: validate
+      vars:
+        caddy_routes:
+          - "{{ _route | combine({'methods': ['GET', 'HEAD'], 'paths': ['/api/*'], 'sources': ['192.0.2.4/32']}) }}"
+          - "{{ _route }}"
+
+    - name: Check each mistake
+      ansible.builtin.include_tasks: refused.yml
+      loop: "{{ _mistakes }}"
+      loop_control:
+        loop_var: mistake

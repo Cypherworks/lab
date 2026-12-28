@@ -44,7 +44,7 @@
 	}
 {% endif %}
 {% for route in caddy_routes %}
-{% if route.sources is defined or route.paths is defined %}
+{% if route.sources is defined or route.paths is defined or route.methods is defined %}
 	{# Narrower than the host alone: list it before the host's main route. #}
 	@{{ route.name }} {
 		host {{ route.host }}
@@ -53,6 +53,9 @@
 {% endif %}
 {% if route.paths is defined %}
 		path {{ route.paths | join(' ') }}
+{% endif %}
+{% if route.methods is defined %}
+		method {{ route.methods | join(' ') }}
 {% endif %}
 	}
 {% else %}
@@ -108,6 +111,12 @@
 {% for header in (route.header_up_remove | default([])) %}
 			header_up -{{ header }}
 {% endfor %}
+{# Some backends act on the method that one of these names instead. #}
+{% if route.methods is defined %}
+			header_up -X-HTTP-Method-Override
+			header_up -X-HTTP-Method
+			header_up -X-Method-Override
+{% endif %}
 		}
 {% endif %}
 {% if route.authentik_gated | default(false) %}

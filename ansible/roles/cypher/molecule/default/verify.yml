@@ -51,6 +51,24 @@
         _services: "{{ ['nftables', 'postgresql@17-main' if cypher_part == 'database' else 'cypher-' ~ cypher_part] }}"
       changed_when: false
 
+    # What the service itself finds, from inside the files that it sees.
+    - name: Look up a name as each part
+      ansible.builtin.shell: >-
+        nsenter --mount --target "$(systemctl show --property=MainPID --value cypher-{{ cypher_part }})"
+        runuser -u cypher -- getent hosts metrics.example.com localhost
+      register: _named
+      changed_when: false
+      failed_when: false
+      when: cypher_part != 'database'
+
+    - name: Check only the collector knows it, and each still knows itself
+      ansible.builtin.assert:
+        that:
+          - _named.stdout is search('localhost')
+          - (_named.stdout is search('^' ~ (test_outside | regex_escape) ~ '\s+metrics.example.com', multiline=true)) == (cypher_part == 'collector')
+        fail_msg: "{{ _named.stdout }}"
+      when: cypher_part != 'database'
+
     - name: Read who can open the files with secrets and client names
       ansible.builtin.shell: >-
         stat -c '%n %U %a' /etc/cypher/settings.yaml /etc/cypher/secrets/*;
@@ -241,6 +259,13 @@
       - {says: cypher_claude_proxy, change: {cypher_claude_proxy: "http://proxy.example.com:3128"}}
       - {says: cypher_private_names, change: {cypher_private_names: []}, only: cypher-test-notifier}
       - {says: cypher_access_proxies, change: {cypher_access_proxies: [192.0.2.0/24]}, only: cypher-test-gate}
+      - {says: cypher_hosts, change: {cypher_hosts: {metrics.example.com: 192.0.2.0/24}}, only: cypher-test-collector}
+      - {says: cypher_hosts, change: {cypher_hosts: {metrics.example.com: "192.0.2.4\n192.0.2.5 localhost"}}, only: cypher-test-collector}
+      - {says: cypher_hosts, change: {cypher_hosts: {"localhost other.example.com": 192.0.2.4}}, only: cypher-test-collector}
+      - {says: cypher_hosts, change: {cypher_hosts: [metrics.example.com]}, only: cypher-test-collector}
+      - {says: cypher_hosts, change: {cypher_hosts: {localhost: 192.0.2.4}}, only: cypher-test-collector}
+      - {says: cypher_hosts, change: {cypher_hosts: {metrics..example.com: 192.0.2.4}}, only: cypher-test-collector}
+      - {says: cypher_hosts, change: {cypher_hosts: {192.0.2.5: 192.0.2.4}}, only: cypher-test-collector}
       # The approval page needs both, or it's open to nobody or to anybody.
       - {says: cypher_settings.approvals, change: {cypher_access_proxies: []}, only: cypher-test-gate}
       - {says: cypher_settings.approvals, change: {cypher_settings: {timezone: UTC}}, only: cypher-test-gate}

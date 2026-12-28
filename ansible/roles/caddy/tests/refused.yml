@@ -1,0 +1,24 @@
+---
+# Runs the role's checks on one route with a mistake in it, for source_guard.
+- name: Check that the mistake is refused
+  block:
+    - name: Check the route
+      ansible.builtin.include_role:
+        name: caddy
+        tasks_from: validate
+      vars:
+        caddy_routes: ["{{ _route | combine(mistake) }}"]
+
+    - name: Note that it was let through
+      ansible.builtin.set_fact:
+        _let_through: true
+  rescue:
+    - name: Check that it says which route it is
+      ansible.builtin.assert:
+        that: "ansible_failed_result.results | map(attribute='msg') | select('match', 'caddy_routes: one ') | length == 1"
+        fail_msg: "{{ ansible_failed_result.results | map(attribute='msg') | list }}"
+
+- name: Fail if it was let through
+  ansible.builtin.assert:
+    that: _let_through is not defined
+    fail_msg: "{{ mistake }} was let through"

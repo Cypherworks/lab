@@ -42,6 +42,7 @@ can be left out, and so can the gate's approval page.
 | `cypher_settings` | `{}` | The part's own settings, as in Cypher's `examples/`. The role adds the rest, and adds the private names to any `redact` patterns here. |
 | `cypher_secrets` | `{}` | Files to write in `/etc/cypher/secrets`, by name. |
 | `cypher_outbound` | `[]` | Where else the part may connect. Each entry has `to`, a list of IPv4 addresses, and `port`. |
+| `cypher_hosts` | `{}` | Names that the part looks up, each with its IPv4 address, for a host with no DNS. Only the part's own service sees them. Connecting to one also takes an entry in `cypher_outbound`. The database has no use for them. |
 | `cypher_claude_api_key` | `""` | For `cypher`: its key for the Claude API. |
 | `cypher_claude_proxy` | `""` | For `cypher`: the proxy to the Claude API, as `http://address:port`. |
 | `cypher_access_proxies` | `[]` | For `cypher`, and for a `gate` with an approval page: each address that signs people in. Nobody else reaches the page. |

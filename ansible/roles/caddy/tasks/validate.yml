@@ -1,0 +1,30 @@
+---
+# A misspelt limit would leave a route open, so nothing unknown is let through.
+- name: Check that each route has only settings that the role knows
+  ansible.builtin.assert:
+    that: item.keys() | difference(_caddy_route_keys) | length == 0
+    fail_msg: >-
+      caddy_routes: {{ item.name | default('a route with no name') }} has unknown
+      settings: {{ item.keys() | difference(_caddy_route_keys) | join(', ') }}.
+    quiet: true
+  loop: "{{ caddy_routes }}"
+  loop_control:
+    label: "{{ item.name | default('no name') }}"
+
+- name: Check the limits of each route
+  ansible.builtin.assert:
+    that:
+      - _limits | reject('sequence') | list == []
+      - _limits | select('string') | list == []
+      - _limits | select('equalto', []) | list == []
+      - item.methods | default([]) | map('string') | reject('match', '^[A-Z]+\Z') | list == []
+    fail_msg: >-
+      caddy_routes: {{ item.name | default('a route with no name') }} needs a list
+      with something in it for each of sources, paths and methods that it sets,
+      and its methods in upper case.
+    quiet: true
+  vars:
+    _limits: "{{ ['sources', 'paths', 'methods'] | select('in', item) | map('extract', item) | list }}"
+  loop: "{{ caddy_routes }}"
+  loop_control:
+    label: "{{ item.name | default('no name') }}"

@@ -1,0 +1,22 @@
+---
+# Everything that a route may set, as the README describes.
+_caddy_route_keys:
+  - any_source
+  - authentik_gated
+  - header_up
+  - header_up_remove
+  - health_interval
+  - health_uri
+  - host
+  - lb_policy
+  - lb_try_duration
+  - methods
+  - name
+  - page
+  - paths
+  - redirect
+  - sources
+  - stream_timeout
+  - tls_skip_verify
+  - upstream
+  - upstreams

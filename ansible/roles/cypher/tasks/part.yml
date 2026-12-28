@@ -92,6 +92,21 @@
   no_log: true
   diff: false
 
+- name: Write the names that it can look up
+  become: true
+  ansible.builtin.copy:
+    content: |
+      127.0.0.1 localhost
+      ::1 localhost
+      {% for name, address in cypher_hosts | dictsort %}
+      {{ address }} {{ name }}
+      {% endfor %}
+    dest: /etc/cypher/hosts
+    owner: root
+    group: cypher
+    mode: "0640"
+  when: cypher_hosts | length > 0
+
 - name: Install the service
   become: true
   ansible.builtin.template:

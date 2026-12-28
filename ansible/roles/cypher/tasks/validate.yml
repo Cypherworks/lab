@@ -62,6 +62,12 @@
         {{ (cypher_part != 'cypher' or cypher_access_proxies | length > 0)
            and cypher_access_proxies | reject('match', _cypher_address) | list == [] }}
       says: cypher_access_proxies must list each address in full, with no ranges.
+    - ok: >-
+        {{ cypher_hosts is mapping
+           and cypher_hosts | list | reject('match', _cypher_name) | list == []
+           and 'localhost' not in cypher_hosts
+           and cypher_hosts.values() | map('string') | reject('match', _cypher_address) | list == [] }}
+      says: cypher_hosts must give an IPv4 address for each name, in lower case, and not for localhost.
   loop_control:
     label: "{{ item.says }}"
   when: cypher_part != 'database'

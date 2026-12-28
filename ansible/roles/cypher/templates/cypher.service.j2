@@ -18,6 +18,9 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+{% if cypher_hosts | length > 0 %}
+BindReadOnlyPaths=/etc/cypher/hosts:/etc/hosts
+{% endif %}
 PrivateDevices=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
