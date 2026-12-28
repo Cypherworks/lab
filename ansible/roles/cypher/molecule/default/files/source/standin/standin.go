@@ -1,4 +1,4 @@
-// Package standin is what the five programs share.
+// Package standin is what the programs share.
 package standin
 
 import (

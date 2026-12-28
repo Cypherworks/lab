@@ -74,7 +74,7 @@
     mode: "0400"
   loop: >-
     {{ cypher_secrets | combine({'db-password': cypher_database_password},
-       {'claude-api-key': cypher_claude_api_key} if cypher_part == 'cypher' else {}) | dict2items }}
+       {'claude-api-key': cypher_claude_api_key} if cypher_part in _cypher_ask_claude else {}) | dict2items }}
   no_log: true
   diff: false
 

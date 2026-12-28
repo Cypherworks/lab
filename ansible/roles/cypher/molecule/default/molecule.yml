@@ -1,6 +1,6 @@
 ---
-# Five Debian 13 systemd containers, one per part of Cypher, converge the role
-# twice: the second run must change nothing. A sixth plays everything outside:
+# Six Debian 13 systemd containers, one per part of Cypher, run the role
+# twice: the second run must change nothing. A seventh plays all the rest:
 # the access proxy, the outbound proxy, monitoring and a stranger. The default
 # driver, with create.yml here, because each needs an address of its own.
 #
@@ -21,6 +21,7 @@ platforms:
   - name: cypher-test-collector
   - name: cypher-test-web
   - name: cypher-test-notifier
+  - name: cypher-test-research
 
 # The role is used by path from the lab checkout, not installed from Galaxy.
 prerun: false
@@ -42,6 +43,7 @@ provisioner:
         test_collector: 172.30.57.13
         test_web: 172.30.57.14
         test_notifier: 172.30.57.15
+        test_research: 172.30.57.16
         test_outside: 172.30.57.20
         test_repo: ${CYPHER_TEST_REPO}
         test_version: ${CYPHER_TEST_VERSION}
@@ -64,6 +66,7 @@ provisioner:
           gate: {address: "{{ test_gate }}", password: not-a-real-password-two}
           collector: {address: "{{ test_collector }}", password: not-a-real-password-three}
           notifier: {address: "{{ test_notifier }}", password: not-a-real-password-six}
+          research: {address: "{{ test_research }}", password: not-a-real-password-seven}
       cypher-test-gate:
         cypher_part: gate
         cypher_database_password: not-a-real-password-two
@@ -112,6 +115,11 @@ provisioner:
           discord: {url_file: /etc/cypher/secrets/discord-webhook, proxy: "http://{{ test_outside }}:3128"}
           page_url: https://cypher.example.com
           approve_url: https://approve.example.com
+      cypher-test-research:
+        cypher_part: research
+        cypher_database_password: not-a-real-password-seven
+        cypher_claude_api_key: not-a-real-key-three
+        cypher_claude_proxy: "http://{{ test_outside }}:3128"
 
 verifier:
   name: ansible
