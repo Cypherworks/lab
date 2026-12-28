@@ -165,7 +165,8 @@ monitoring_maintenance_overdue_days: 8
 # How often Alertmanager re-notifies an alert that is still firing. 24h so an ongoing
 # outage (e.g. a host down) reminds once a day rather than every few hours.
 monitoring_alertmanager_repeat_interval: "24h"
-# A new warning waits this long before it's sent; criticals go after 10s.
+# A new alert waits this long before it's sent to Discord, by severity.
+monitoring_alertmanager_critical_wait: "10s"
 monitoring_alertmanager_warning_wait: "10s"
 # The user the Alertmanager image runs as, so it can read its secret files.
 monitoring_alertmanager_uid: 65534

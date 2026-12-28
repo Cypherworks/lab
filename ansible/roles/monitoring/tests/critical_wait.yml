@@ -1,0 +1,178 @@
+---
+# Runs real Alertmanager on the role's rendered config with
+# monitoring_alertmanager_critical_wait set to 30s, and a stub standing in for
+# Discord and the incident tracker. The tracker hears of both criticals at
+# once. One silenced inside the wait, as the tracker does with an alarm whose
+# cause is known, never goes out; the other goes out after it. Needs Docker,
+# and internet to pull the images once. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/critical_wait.yml
+- name: Verify a critical can be silenced before it's posted
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: monitoring-critical-wait-test
+    _am: monitoring-critical-wait-alertmanager
+    _stub_name: monitoring-critical-wait-stub
+    _dir: "{{ playbook_dir }}/.critical_wait"
+    _stub: |
+      import http.server, json
+      class H(http.server.BaseHTTPRequestHandler):
+          def do_POST(self):
+              size = int(self.headers.get("Content-Length", 0))
+              body = self.rfile.read(size).decode()
+              with open("/tmp/hits", "a") as hits:
+                  hits.write(json.dumps({"path": self.path, "body": body}) + "\n")
+              self.send_response(204)
+              self.end_headers()
+          def log_message(self, *args):
+              pass
+      http.server.ThreadingHTTPServer(("0.0.0.0", 80), H).serve_forever()
+    _sender: |
+      import json, sys, time, urllib.request as u
+      alerts = [
+          {"labels": {"alertname": "TargetDown", "instance": "app-1", "severity": "critical"},
+           "annotations": {"summary": "Target down: node / app-1"}},
+          {"labels": {"alertname": "ServiceDown", "instance": "web", "severity": "critical"},
+           "annotations": {"summary": "Service down: web"}},
+      ]
+      body = json.dumps(alerts).encode()
+      for _ in range(30):
+          try:
+              u.urlopen(u.Request("http://alertmanager:9093/api/v2/alerts", body,
+                                  {"Content-Type": "application/json"}), timeout=3)
+              break
+          except OSError:
+              time.sleep(1)
+      else:
+          sys.exit(1)
+  tasks:
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _am }} {{ _stub_name }} 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Turn Discord and the tracker on and make criticals wait 30 seconds
+      ansible.builtin.set_fact:
+        monitoring_discord_critical_webhook_url: http://stub/discord-critical
+        monitoring_discord_warning_webhook_url: http://stub/discord-warning
+        monitoring_alertmanager_critical_wait: 30s
+        monitoring_alertmanager_intake_urls: [http://stub/intake]
+        monitoring_alertmanager_intake_token: not-a-real-token
+
+    - name: Create the working directories
+      ansible.builtin.file:
+        path: "{{ _dir }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [config, templates, secrets]
+
+    - name: Render the role's config
+      ansible.builtin.template:
+        src: "../templates/{{ item.src }}"
+        dest: "{{ _dir }}/{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - { src: alertmanager.yml.j2, dest: config/alertmanager.yml }
+        - { src: alert-text.tmpl.j2, dest: templates/alert-text.tmpl }
+
+    - name: Write the secret files as the role does
+      ansible.builtin.copy:
+        content: "{{ item.url }}"
+        dest: "{{ _dir }}/secrets/{{ item.name }}"
+        mode: "0644"
+      loop: "{{ monitoring_alert_secret_files }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Make the test network
+      ansible.builtin.command: docker network create {{ _net }}
+      changed_when: true
+
+    - name: Start the stub
+      ansible.builtin.command:
+        argv: [docker, run, -d, --name, "{{ _stub_name }}", --network, "{{ _net }}",
+               --network-alias, stub, python:3.13-alpine, python3, -c, "{{ _stub }}"]
+      changed_when: true
+
+    - name: Start Alertmanager
+      ansible.builtin.command: >-
+        docker run -d --name {{ _am }} --network {{ _net }} --network-alias alertmanager
+        -v {{ _dir }}/config/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+        -v {{ _dir }}/templates:/etc/alertmanager/templates:ro
+        -v {{ _dir }}/secrets:/etc/alertmanager/secrets:ro
+        {{ monitoring_alertmanager_image }}
+        --config.file=/etc/alertmanager/alertmanager.yml
+      changed_when: true
+
+    - name: Send two criticals
+      ansible.builtin.command:
+        argv: [docker, run, --rm, --network, "{{ _net }}", python:3.13-alpine, python3, -c, "{{ _sender }}"]
+      changed_when: true
+
+    - name: Wait past the tracker's 10 seconds, inside the criticals' 30
+      ansible.builtin.pause:
+        seconds: 15
+
+    - name: Read what left Alertmanager inside the wait
+      ansible.builtin.command: docker exec {{ _stub_name }} cat /tmp/hits
+      register: _early
+      changed_when: false
+      failed_when: false
+
+    - name: Silence one, as the tracker would
+      ansible.builtin.command: >-
+        docker exec {{ _am }} amtool --alertmanager.url=http://localhost:9093
+        silence add alertname=ServiceDown instance=web --duration=10m
+        --author=test --comment=linked
+      changed_when: true
+
+    - name: Wait past the criticals' 30 seconds
+      ansible.builtin.pause:
+        seconds: 30
+
+    - name: Read what left Alertmanager after the wait
+      ansible.builtin.command: docker exec {{ _stub_name }} cat /tmp/hits
+      register: _late
+      changed_when: false
+      failed_when: false
+
+    - name: Keep the logs for a failure
+      ansible.builtin.command: docker logs --tail 15 {{ _am }}
+      register: _am_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the containers
+      ansible.builtin.shell: >-
+        docker rm -f {{ _am }} {{ _stub_name }};
+        docker network rm {{ _net }}
+      changed_when: true
+
+    - name: Remove the working directory
+      ansible.builtin.file:
+        path: "{{ _dir }}"
+        state: absent
+
+    - name: Assert the tracker hears first and the silenced critical is never posted
+      vars:
+        _sent_early: "{{ _early.stdout_lines | map('from_json') | list }}"
+        _sent_late: "{{ _late.stdout_lines | map('from_json') | list }}"
+        _tracker_early: "sent: {{ _sent_early | selectattr('path', 'equalto', '/intake') | map(attribute='body') | join(' ') }}"
+        _critical_early: "{{ _sent_early | selectattr('path', 'equalto', '/discord-critical') | list }}"
+        _critical_late: "sent: {{ _sent_late | selectattr('path', 'equalto', '/discord-critical') | map(attribute='body') | join(' ') }}"
+      ansible.builtin.assert:
+        that:
+          - "'Target down: node / app-1' in _tracker_early"
+          - "'Service down: web' in _tracker_early"
+          - _critical_early | length == 0
+          - "'Target down: node / app-1' in _critical_late"
+          - "'Service down: web' not in _critical_late"
+        fail_msg: "early: {{ _early.stdout }} late: {{ _late.stdout }} {{ _am_logs.stderr }}"
