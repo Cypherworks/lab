@@ -1,0 +1,148 @@
+---
+- name: Check the settings
+  ansible.builtin.include_tasks: validate.yml
+
+# Only when it's missing: later on, the firewall may not let apt look.
+- name: Look for Python
+  ansible.builtin.stat:
+    path: /usr/bin/python{{ cypher_speech_python }}
+  register: _cypher_speech_interpreter
+
+- name: Install Python
+  become: true
+  ansible.builtin.apt:
+    name: python{{ cypher_speech_python }}
+    state: present
+    update_cache: true
+  when: not _cypher_speech_interpreter.stat.exists
+
+- name: Make the service's own user
+  become: true
+  ansible.builtin.user:
+    name: cypher-speech
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+
+# Before anything is installed that could connect.
+- name: Refuse every connection the service doesn't need
+  ansible.builtin.include_role:
+    name: strict_firewall
+  vars:
+    strict_firewall_inbound: "{{ cypher_speech_host_inbound + [{'from': cypher_speech_clients, 'port': cypher_speech_port}] }}"
+    strict_firewall_outbound: "{{ cypher_speech_host_outbound }}"
+
+- name: Look for this version
+  become: true
+  ansible.builtin.stat:
+    path: "{{ _cypher_speech_folder }}/complete"
+  register: _cypher_speech_program
+
+- name: Look for the model
+  become: true
+  ansible.builtin.stat:
+    path: /models/{{ item.name }}
+    checksum_algorithm: sha256
+  loop: "{{ cypher_speech_model }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _cypher_speech_weights
+
+- name: Put together what's missing
+  ansible.builtin.include_tasks: build.yml
+  vars:
+    _names: "{{ cypher_speech_model | map(attribute='name') | list }}"
+    _there: "{{ dict(_names | zip(_cypher_speech_weights.results | map(attribute='stat') | map(attribute='checksum', default=''))) }}"
+    _expected: "{{ dict(_names | zip(cypher_speech_model | map(attribute='sha256'))) }}"
+  when: not _cypher_speech_program.stat.exists or _there != _expected
+
+# Every time, as going back to an older version needs its own ones again.
+- name: Put the model's settings beside its files, where the program looks
+  become: true
+  ansible.builtin.copy:
+    src: "{{ _cypher_speech_folder }}/english.yaml"
+    dest: /models/english.yaml
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: _cypher_speech_program.stat.exists or not ansible_check_mode
+
+# The program would use a file of another model if it found one.
+- name: Look for files that aren't the model's
+  become: true
+  ansible.builtin.find:
+    paths: /models
+    recurse: true
+  register: _cypher_speech_strays
+
+- name: Remove them
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ _cypher_speech_strays.files | map(attribute='path') | difference(_ours) }}"
+  vars:
+    _ours: "{{ ['/models/english.yaml'] + cypher_speech_model | map(attribute='name') | map('regex_replace', '^', '/models/') | list }}"
+
+- name: Make the folders for his voice and the token
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: cypher-speech
+    mode: "0750"
+  loop: [/var/lib/cypher-speech, /var/lib/cypher-speech/voice, /etc/cypher-speech]
+
+- name: Install his voice
+  become: true
+  ansible.builtin.copy:
+    src: "{{ cypher_speech_voice }}/{{ item }}.safetensors"
+    dest: /var/lib/cypher-speech/voice/{{ item }}.safetensors
+    owner: root
+    group: cypher-speech
+    mode: "0640"
+  loop: "{{ _cypher_speech_moods }}"
+  when: cypher_speech_voice | length > 0
+
+- name: Install the token
+  become: true
+  ansible.builtin.copy:
+    content: "{{ cypher_speech_token }}\n"
+    dest: /etc/cypher-speech/token
+    owner: cypher-speech
+    group: cypher-speech
+    mode: "0400"
+  no_log: true
+  diff: false
+
+- name: Install the service
+  become: true
+  ansible.builtin.template:
+    src: cypher-speech.service.j2
+    dest: /etc/systemd/system/cypher-speech.service
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Run it
+  ansible.builtin.include_tasks: running.yml
+
+- name: Look for other versions
+  become: true
+  ansible.builtin.find:
+    paths: /opt/cypher-speech
+    file_type: directory
+    excludes: "{{ cypher_speech_source_version }}"
+  register: _cypher_speech_old
+
+- name: Remove those versions
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ _cypher_speech_old.files }}"
+  loop_control:
+    label: "{{ item.path }}"

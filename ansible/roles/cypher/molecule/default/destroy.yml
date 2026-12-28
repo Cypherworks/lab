@@ -6,6 +6,7 @@
     - name: Remove the containers and their network
       ansible.builtin.shell: >-
         docker rm --force --volumes cypher-test-database cypher-test-gate
-        cypher-test-collector cypher-test-web cypher-test-outside 2>/dev/null;
+        cypher-test-collector cypher-test-web cypher-test-notifier
+        cypher-test-outside 2>/dev/null;
         docker network rm cypher-test 2>/dev/null; true
       changed_when: true

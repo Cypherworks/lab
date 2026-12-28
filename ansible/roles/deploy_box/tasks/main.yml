@@ -1,0 +1,21 @@
+---
+- name: Check the settings and the code to deploy
+  ansible.builtin.import_tasks: validate.yml
+
+- name: Make the service's user
+  become: true
+  ansible.builtin.user:
+    name: deploy-box
+    system: true
+    home: /var/lib/deploy-box
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Install Ansible and what the plays need
+  ansible.builtin.import_tasks: tools.yml
+
+- name: Install the merged code
+  ansible.builtin.import_tasks: code.yml
+
+- name: Install the service
+  ansible.builtin.import_tasks: service.yml

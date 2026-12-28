@@ -1,0 +1,35 @@
+---
+- name: Create the container
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _boot: >-
+      apt-get update -qq && apt-get install -y -qq systemd systemd-sysv python3
+      python3-apt sudo curl procps && exec /lib/systemd/systemd
+  tasks:
+    - name: Boot it
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --detach
+          - --name=deploy-box-test
+          - --hostname=deploy-box-test
+          - --privileged
+          - --cgroupns=host
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          - debian:13
+          - sh
+          - -c
+          - "{{ _boot }}"
+      changed_when: true
+
+    - name: Wait for systemd
+      ansible.builtin.command: docker exec deploy-box-test systemctl is-system-running
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 100
+      delay: 3
+      changed_when: false
+      failed_when: false

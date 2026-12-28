@@ -51,12 +51,14 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `go2rtc` | go2rtc camera restream to browsers over MSE, with optional H.264 transcode. |
 | `kiosk` | Fullscreen Chromium kiosk (X11) on a headless Ubuntu host, as a systemd service. |
 | `cypher` | One part of Cypher, a home lab assistant, in a container that can reach only what the part needs. |
+| `cypher_speech` | Cypher's own voice: a speech service in a container that can reach nothing. |
 | `wol` | Wake-on-LAN web app for powering on burst hosts. |
 | `github_runner` | Self-hosted, ephemeral GitHub Actions runner as a container on a Docker host. |
 | `github_jit_runner` | Native GitHub Actions runner that runs one job from a JIT config handed in at runtime, for hosts reset after every job. |
 | `forgejo_ephemeral_runner` | Forgejo Actions runner that takes one job per boot on the host from a runner file handed in at runtime, for hosts reset after every job. |
 | `forgejo_runner` | Long-lived Forgejo Actions runner that runs each job in a fresh, socketless container from a job image built on the host. |
 | `incus_client` | incus CLI config directory for one TLS remote: host-generated key, fetched client certificate, pinned server certificate. |
+| `deploy_box` | Service that runs the repairs an incident tracker holds, with Ansible, from merged code alone. |
 | `runner_supervisor` | Per-VM service that resets an Incus VM to its golden snapshot after every job and registers it as an ephemeral Forgejo runner. |
 | `infra_runner` | x86_64 Linux control host an operator runs the estate's Terraform and Ansible from. |
 | `s3_backup` | Scheduled backup to S3 via a systemd oneshot and timer. |

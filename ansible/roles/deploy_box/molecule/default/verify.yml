@@ -1,0 +1,113 @@
+---
+- name: Verify
+  hosts: all
+  tasks:
+    - name: Wait for the box to finish both repairs
+      ansible.builtin.command: cat /root/told
+      register: _told
+      until: _told.stdout_lines | select('search', ' result ') | length == 2
+      retries: 30
+      delay: 2
+      changed_when: false
+
+    - name: Read the box's journal
+      ansible.builtin.command: journalctl --no-pager --unit deploy-box
+      register: _journal
+      changed_when: false
+
+    - name: Check it ran each once, as the deployed code allows
+      vars:
+        _expected:
+          - '1 start {}'
+          - '1 result {"succeeded":true,"detail":"the play finished"}'
+          - '2 start {}'
+          - '2 result {"succeeded":false,"detail":"the play failed: exit status 2"}'
+      ansible.builtin.assert:
+        that: _told.stdout_lines == _expected
+        fail_msg: "{{ _told.stdout_lines + _journal.stdout_lines[-60:] }}"
+
+    - name: Check no credential is in the journal
+      ansible.builtin.assert:
+        that: "'not-a-real-token' not in _journal.stdout"
+
+    - name: Read the service's state and who can open its files  # noqa command-instead-of-module
+      ansible.builtin.shell: |
+        systemctl is-active deploy-box
+        systemctl is-enabled deploy-box
+        systemctl show deploy-box -p User --value
+        systemctl show deploy-box -p KillMode --value
+        systemctl show deploy-box -p TimeoutStopUSec --value
+        systemd-analyze security deploy-box.service --no-pager | tail -1 | grep -oE '[0-9.]+ [A-Z]+'
+        for file in /etc/deploy-box/tracker-token /etc/test-credentials/incus/client.key; do
+        runuser -u deploy-box -- cat $file 2>&1 | grep -c 'Permission denied'; done
+        runuser -u nobody -- ls /run/deploy-box /srv/deploy-box 2>&1 | grep -c 'Permission denied'
+        find /srv/deploy-box /opt/deploy-box -not -user root | wc -l
+        find /srv/deploy-box /opt/deploy-box -not -type l -perm /022 | wc -l
+      register: _state
+      changed_when: false
+
+    - name: Check the service's own user can change nothing it runs
+      ansible.builtin.assert:
+        that:
+          - _state.stdout_lines[:5] == ['active', 'enabled', 'deploy-box', 'mixed', '11min']
+          - _state.stdout_lines[5].split()[0] | float < 4
+          - _state.stdout_lines[6:] == ['1', '1', '2', '0', '0']
+        fail_msg: "{{ _state.stdout_lines }}"
+
+    - name: Renew a credential, as another role would
+      ansible.builtin.copy:
+        dest: /etc/test-credentials/aws/config
+        content: renewed
+        mode: "0600"
+
+    - name: Apply the role again
+      ansible.builtin.include_role:
+        name: deploy_box
+
+    - name: Restart what changed
+      ansible.builtin.meta: flush_handlers
+
+    - name: Read the service's copy
+      ansible.builtin.command: cat /run/deploy-box/aws/config
+      register: _copy
+      changed_when: false
+
+    - name: Check it has the new one
+      ansible.builtin.assert:
+        that: _copy.stdout == 'renewed'
+
+- name: Check what the role refuses
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Commit something that isn't merged  # noqa command-instead-of-module
+      ansible.builtin.command: >-
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --allow-empty --message unmerged
+      args:
+        chdir: "{{ test_folder }}/repo"
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Leave the collections half installed, as a dropped connection would
+      ansible.builtin.shell: rm -r /opt/deploy-box/tools-*/collections/ansible_collections/example /opt/deploy-box/tools-*/collections/.installed
+      changed_when: true
+
+    - name: Install the tools again
+      ansible.builtin.include_role:
+        name: deploy_box
+        tasks_from: tools
+
+    - name: Check that the collection is whole
+      ansible.builtin.shell: test -f /opt/deploy-box/tools-*/collections/ansible_collections/example/tools/plugins/filter/shout.py
+      changed_when: false
+
+    - name: Try each bad setting
+      ansible.builtin.include_tasks: tasks/refused.yml
+      loop:
+        - {why: isn't merged, vars: {}}
+        - {why: deploy_box_tracker_token, vars: {deploy_box_tracker_token: ""}}
+        - {why: isn't a full commit, vars: {deploy_box_collections: [{repo: file:///root/tools.git, commit: main}]}}
+        - {why: must use https, vars: {deploy_box_tracker_url: http://tracker.example.com}}
+      loop_control:
+        loop_var: bad

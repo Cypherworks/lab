@@ -1,0 +1,51 @@
+---
+# The version is a full commit, so Git itself checks what it fetched.
+- name: Check out the pinned commit
+  delegate_to: localhost
+  become: false
+  ansible.builtin.git:
+    repo: "{{ cypher_speech_source_repo }}"
+    dest: "{{ _build }}/source"
+    version: "{{ cypher_speech_source_version }}"
+  changed_when: false
+
+# For the host's kind of machine, whatever kind the control node is.
+- name: Gather the packages that the lock file names
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - uv
+      - sync
+      - --quiet
+      - --frozen
+      - --no-dev
+      - --no-install-project
+      - --no-build
+      - --link-mode=copy
+      - --python={{ cypher_speech_python }}
+      - --python-platform={{ cypher_speech_platform }}
+    chdir: "{{ _build }}/source/speech"
+  environment:
+    UV_PROJECT_ENVIRONMENT: "{{ _build }}/environment"
+  changed_when: false
+
+# COPYFILE_DISABLE keeps a Mac from adding files of its own.
+- name: Pack the program with its packages
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - tar
+      - -czf
+      - "{{ _build }}/program.tar.gz"
+      - -C
+      - "{{ _build }}/source/speech"
+      - cypher_speech
+      - english.yaml
+      - -C
+      - "{{ _build }}/environment/lib/python{{ cypher_speech_python }}"
+      - site-packages
+  environment:
+    COPYFILE_DISABLE: "1"
+  changed_when: false

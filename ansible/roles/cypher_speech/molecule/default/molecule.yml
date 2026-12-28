@@ -1,0 +1,53 @@
+---
+# A Debian 13 systemd container converges the role twice: the second run must
+# change nothing. Two more play Cypher's page and a stranger. The default
+# driver, with create.yml here, because each needs an address of its own.
+#
+# files/source stands in for the speech service, whose repository CI can't
+# read. The real one needs its model, about 400 MB of packages and his voice:
+#
+#   CYPHER_TEST_REPO=~/cypher-ai CYPHER_TEST_VERSION=<commit> \
+#     CYPHER_TEST_VOICE=~/voice-files molecule test
+driver:
+  name: default
+  options:
+    managed: true
+    ansible_connection_options:
+      ansible_connection: community.docker.docker
+
+platforms:
+  - name: cypher-speech-test
+
+# The role is used by path from the lab checkout, not installed from Galaxy.
+prerun: false
+
+ansible:
+  env:
+    ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..
+
+provisioner:
+  name: ansible
+  inventory:
+    group_vars:
+      all:
+        ansible_connection: community.docker.docker
+        ansible_python_interpreter: /usr/bin/python3
+        test_page: 172.30.58.20
+        test_repo: ${CYPHER_TEST_REPO}
+        test_folder: ${MOLECULE_EPHEMERAL_DIRECTORY}
+        test_defaults: "{{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') ~ '/defaults/main.yml') | from_yaml }}"
+        test_model:
+          - {name: model.safetensors, url: "file://{{ test_folder }}/model", sha256: "{{ 'a model\n' | hash('sha256') }}"}
+          - {name: hearing/model.bin, url: "file://{{ test_folder }}/ears", sha256: "{{ 'ears\n' | hash('sha256') }}"}
+
+        cypher_speech_source_repo: "{{ test_repo or test_folder ~ '/source' }}"
+        cypher_speech_source_version: "{{ lookup('ansible.builtin.env', 'CYPHER_TEST_VERSION') or lookup('ansible.builtin.file', test_folder ~ '/version') }}"
+        cypher_speech_voice: "{{ lookup('ansible.builtin.env', 'CYPHER_TEST_VOICE') or test_folder ~ '/voice' }}"
+        cypher_speech_token: not-a-real-token-0123456789-0123456789
+        cypher_speech_clients: ["{{ test_page }}"]
+        cypher_speech_tls_cert: /etc/speech-tls/server.crt
+        cypher_speech_tls_key: /etc/speech-tls/server.key
+        cypher_speech_model: "{{ test_repo | ternary(test_defaults.cypher_speech_model, test_model) }}"
+
+verifier:
+  name: ansible

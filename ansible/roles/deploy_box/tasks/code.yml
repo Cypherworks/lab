@@ -1,0 +1,83 @@
+---
+- name: Make a place for the code that only the service can read
+  become: true
+  ansible.builtin.file:
+    path: /srv/deploy-box
+    state: directory
+    owner: root
+    group: deploy-box
+    mode: "0750"
+
+- name: Make this commit's directory
+  become: true
+  ansible.builtin.file:
+    path: "/srv/deploy-box/{{ _deploy_box_commit.stdout }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Look for this commit on the host
+  become: true
+  ansible.builtin.stat:
+    path: "/srv/deploy-box/{{ _deploy_box_commit.stdout }}/.installed"
+  register: _deploy_box_installed
+
+- name: Install the commit
+  when: not _deploy_box_installed.stat.exists
+  block:
+    - name: Make a private directory on the control node
+      ansible.builtin.tempfile:
+        state: directory
+      delegate_to: localhost
+      become: false
+      register: _deploy_box_archive
+
+    # An archive of the commit leaves out files that aren't committed.
+    - name: Archive the commit  # noqa command-instead-of-module
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - "{{ deploy_box_code_repo }}"
+          - archive
+          - --output={{ _deploy_box_archive.path }}/code.tar
+          - "{{ _deploy_box_commit.stdout }}"
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    - name: Unpack it on the host
+      become: true
+      ansible.builtin.unarchive:
+        src: "{{ _deploy_box_archive.path }}/code.tar"
+        dest: "/srv/deploy-box/{{ _deploy_box_commit.stdout }}"
+        owner: root
+        group: root
+        mode: u=rwX,go=rX
+
+    - name: Note that it's whole
+      become: true
+      ansible.builtin.copy:
+        dest: "/srv/deploy-box/{{ _deploy_box_commit.stdout }}/.installed"
+        content: ""
+        owner: root
+        group: root
+        mode: "0644"
+  always:
+    - name: Remove the private directory
+      ansible.builtin.file:
+        path: "{{ _deploy_box_archive.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      when: _deploy_box_archive.path is defined
+
+- name: Run repairs from it
+  become: true
+  ansible.builtin.file:
+    src: "/srv/deploy-box/{{ _deploy_box_commit.stdout }}"
+    dest: /srv/deploy-box/current
+    state: link
+    owner: root
+    group: root

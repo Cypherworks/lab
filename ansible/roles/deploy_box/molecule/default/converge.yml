@@ -1,0 +1,7 @@
+---
+- name: Converge
+  hosts: all
+  tasks:
+    - name: Apply the deploy_box role
+      ansible.builtin.include_role:
+        name: deploy_box

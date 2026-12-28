@@ -13,8 +13,26 @@ on:
     branches: [main]
 
 jobs:
+  already-passed:
+    # Says yes on main if the commit passed all this in its pull request.
+    if: github.event_name == 'push'
+    runs-on: lab
+    timeout-minutes: 5
+    outputs:
+      answer: ${{ steps.look.outputs.answer }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - id: look
+        run: scripts/already-passed.py security.yml >>"$GITHUB_OUTPUT"
+        env:
+          FORGE_TOKEN: ${{ github.token }}
+
   actionlint:
     # Validates the workflow files themselves (syntax, shell, deprecated patterns).
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -27,6 +45,8 @@ jobs:
 
   zizmor:
     # Security-audits the workflows (injection, unpinned actions, over-broad perms).
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -42,6 +62,8 @@ jobs:
 
   checkov:
     # IaC misconfiguration scan (Terraform/Ansible/Dockerfiles), mapped to CIS/NIST.
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -62,6 +84,8 @@ jobs:
 
   trivy:
     # Filesystem scan: dependency CVEs + secrets + IaC misconfig, in one pass.
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -81,6 +105,8 @@ jobs:
 
   sbom:
     # Software bill of materials — retained as an artifact (know-your-components).
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

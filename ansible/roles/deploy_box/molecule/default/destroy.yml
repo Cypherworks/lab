@@ -1,0 +1,8 @@
+---
+- name: Remove the container
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Remove it
+      ansible.builtin.shell: docker rm --force --volumes deploy-box-test 2>/dev/null; true
+      changed_when: true

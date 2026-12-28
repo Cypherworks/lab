@@ -1,0 +1,8 @@
+---
+# A repair that's running finishes first (the unit's stop timeout).
+- name: Restart deploy box
+  become: true
+  ansible.builtin.systemd_service:
+    name: deploy-box
+    state: restarted
+    daemon_reload: true

@@ -1,0 +1,84 @@
+---
+# What a deployment brings with it: a commit to build, his voice, and the
+# service's certificate.
+- name: Prepare the control node
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _folder: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    _files: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/files"
+  tasks:
+    - name: Copy the stand-in
+      ansible.builtin.copy:
+        src: "{{ _files }}/source/"
+        dest: "{{ _folder }}/source/"
+        mode: preserve
+
+    # The second commit is for a move to another version.
+    - name: Commit it  # noqa command-instead-of-module
+      ansible.builtin.shell: >-
+        git init --quiet && git add . &&
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --allow-empty --message test &&
+        git rev-parse HEAD | tr -d '\n' > ../version &&
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --allow-empty --message next &&
+        git rev-parse HEAD | tr -d '\n' > ../next
+      args:
+        chdir: "{{ _folder }}/source"
+      changed_when: true
+
+    - name: Make a voice and a model
+      ansible.builtin.shell: |
+        mkdir -p voice few
+        for mood in usual warm witty sarcastic dark irritated angry serious; do
+          echo $mood > voice/$mood.safetensors
+        done
+        cp voice/usual.safetensors few
+        cp -r voice spoiled
+        echo spoiled > spoiled/angry.safetensors
+        echo 'a model' > model
+        echo 'ears' > ears
+        echo 'another' > other-model
+      args:
+        chdir: "{{ _folder }}"
+      changed_when: true
+
+    - name: Make the service's certificate
+      ansible.builtin.command: >-
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
+        -days 2 -subj /CN=speech -addext subjectAltName=IP:172.30.58.11
+        -keyout server.key -out server.crt
+      args:
+        chdir: "{{ _folder }}"
+      changed_when: true
+
+- name: Prepare the container
+  hosts: cypher-speech-test
+  gather_facts: false
+  tasks:
+    # The certificate comes first in a deployment too, so its owner must exist.
+    - name: Make the service's user
+      ansible.builtin.user:
+        name: cypher-speech
+        system: true
+        create_home: false
+        home: /nonexistent
+        shell: /usr/sbin/nologin
+
+    - name: Make the certificate's folder
+      ansible.builtin.file:
+        path: /etc/speech-tls
+        state: directory
+        owner: cypher-speech
+        group: cypher-speech
+        mode: "0750"
+
+    - name: Install the certificate and its key
+      ansible.builtin.copy:
+        src: "{{ test_folder }}/{{ item }}"
+        dest: /etc/speech-tls/{{ item }}
+        owner: cypher-speech
+        group: cypher-speech
+        mode: "0600"
+      loop: [server.crt, server.key]

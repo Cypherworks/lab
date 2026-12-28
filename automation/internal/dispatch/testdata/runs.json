@@ -1,0 +1,95 @@
+{
+  "workflow_runs": [
+    {
+      "id": 4,
+      "title": ".forgejo/workflows/remediate.yml",
+      "repository": {
+        "id": 1,
+        "full_name": "acme/deploy"
+      },
+      "workflow_id": "remediate.yml",
+      "index_in_repo": 4,
+      "trigger_user": {
+        "id": 2,
+        "login": "triage"
+      },
+      "ScheduleID": 0,
+      "prettyref": "main",
+      "is_ref_deleted": false,
+      "commit_sha": "fd79dc6ee66f970aab344ec3d0946f008c405d76",
+      "is_fork_pull_request": false,
+      "need_approval": false,
+      "approved_by": 0,
+      "event": "",
+      "event_payload": "{\"inputs\": {\"action\": \"a\", \"host\": \"b\"}, \"ref\": \"refs/heads/main\", \"workflow\": \".forgejo/workflows/remediate.yml\"}",
+      "trigger_event": "workflow_dispatch",
+      "status": "waiting",
+      "started": null,
+      "stopped": null,
+      "created": "2026-12-28T09:36:30Z",
+      "updated": "2026-12-28T09:36:30Z",
+      "html_url": "https://git.example.test/acme/deploy/actions/runs/4"
+    },
+    {
+      "id": 3,
+      "title": "x",
+      "repository": {
+        "id": 1,
+        "full_name": "acme/deploy"
+      },
+      "workflow_id": "steal.yml",
+      "index_in_repo": 3,
+      "trigger_user": {
+        "id": 1,
+        "login": "owner"
+      },
+      "ScheduleID": 0,
+      "prettyref": "feat/steal",
+      "is_ref_deleted": false,
+      "commit_sha": "bb6335446cd6b0f786f1945b5a3776d3e219d4a9",
+      "is_fork_pull_request": false,
+      "need_approval": false,
+      "approved_by": 0,
+      "event": "push",
+      "event_payload": "{\"ref\": \"refs/heads/feat/steal\"}",
+      "trigger_event": "push",
+      "status": "cancelled",
+      "started": null,
+      "stopped": "2026-12-28T09:36:30Z",
+      "created": "2026-12-28T09:36:18Z",
+      "updated": "2026-12-28T09:36:30Z",
+      "html_url": "https://git.example.test/acme/deploy/actions/runs/3"
+    },
+    {
+      "id": 1,
+      "title": ".forgejo/workflows/remediate.yml",
+      "repository": {
+        "id": 1,
+        "full_name": "acme/deploy"
+      },
+      "workflow_id": "remediate.yml",
+      "index_in_repo": 1,
+      "trigger_user": {
+        "id": 1,
+        "login": "owner"
+      },
+      "ScheduleID": 0,
+      "prettyref": "main",
+      "is_ref_deleted": false,
+      "commit_sha": "fd79dc6ee66f970aab344ec3d0946f008c405d76",
+      "is_fork_pull_request": false,
+      "need_approval": false,
+      "approved_by": 0,
+      "event": "",
+      "event_payload": "{\"inputs\": {\"action\": \"start-x\", \"host\": \"host-owner\"}, \"ref\": \"refs/heads/main\", \"workflow\": \".forgejo/workflows/remediate.yml\"}",
+      "trigger_event": "workflow_dispatch",
+      "status": "waiting",
+      "started": null,
+      "stopped": null,
+      "created": "2026-12-28T09:36:18Z",
+      "updated": "2026-12-28T09:36:30Z",
+      "html_url": "https://git.example.test/acme/deploy/actions/runs/1"
+    }
+  ],
+  "total_count": 3
+}

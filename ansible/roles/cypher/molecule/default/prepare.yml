@@ -72,8 +72,8 @@
         mode: "0600"
       loop: [server.crt, server.key]
 
-- name: Prepare to try the logins from two of the parts
-  hosts: cypher-test-web:cypher-test-gate
+- name: Prepare to try the logins from three of the parts
+  hosts: cypher-test-web:cypher-test-gate:cypher-test-notifier
   gather_facts: false
   tasks:
     - name: Install psql

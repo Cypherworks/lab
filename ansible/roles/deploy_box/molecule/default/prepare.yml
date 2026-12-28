@@ -1,0 +1,79 @@
+---
+# What a deployment brings with it: a merged commit, the downloads, and the
+# credentials that other roles write.
+- name: Prepare the control node
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _folder: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    _files: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}/files"
+  tasks:
+    - name: Copy the stand-ins
+      ansible.builtin.copy:
+        src: "{{ _files }}/{{ item }}/"
+        dest: "{{ _folder }}/{{ item }}/"
+        mode: preserve
+      loop: [repo, collection]
+
+    - name: Commit the code and mark it as merged  # noqa command-instead-of-module
+      ansible.builtin.shell: >-
+        git init --quiet && git add . &&
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --allow-empty --message test &&
+        git update-ref refs/remotes/origin/main HEAD && touch uncommitted
+      args:
+        chdir: "{{ _folder }}/repo"
+      changed_when: true
+
+    # The later commit is one that the box must not install.
+    - name: Make the collection's repository and note the commit and checksum  # noqa command-instead-of-module
+      ansible.builtin.shell: >-
+        git init --quiet && git add . &&
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --allow-empty --message test &&
+        git rev-parse HEAD | tr -d '\n' > ../collection.commit &&
+        git rm --quiet -r plugins &&
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --message later &&
+        tar -czf ../tools.git.tar.gz --transform 's,^.git,tools.git,' .git &&
+        sha256sum {{ _files }}/example-helper | cut -d' ' -f1 | tr -d '\n' > ../helper.sha256
+      args:
+        chdir: "{{ _folder }}/collection"
+      changed_when: true
+
+- name: Prepare the container
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Bring the program
+      ansible.builtin.copy:
+        src: example-helper
+        dest: /root/
+        mode: "0644"
+
+    - name: Bring the collection's repository
+      ansible.builtin.unarchive:
+        src: "{{ test_folder }}/tools.git.tar.gz"
+        dest: /root/
+        owner: root
+        group: root
+
+    - name: Write the credentials as root's alone
+      ansible.builtin.shell: |
+        umask 077
+        mkdir -p /etc/test-credentials/incus/servercerts /etc/test-credentials/aws
+        echo 'default-remote: local' > /etc/test-credentials/incus/config.yml
+        echo not-a-real-key > /etc/test-credentials/incus/client.key
+        echo not-a-real-certificate > /etc/test-credentials/incus/servercerts/lab.crt
+        echo not-a-real-profile > /etc/test-credentials/aws/config
+      changed_when: true
+
+    - name: Install the stand-in tracker
+      ansible.builtin.copy:
+        src: tracker.py
+        dest: /root/tracker.py
+        mode: "0644"
+
+    - name: Start it
+      ansible.builtin.command: systemd-run --unit=test-tracker /usr/bin/python3 /root/tracker.py
+      changed_when: true

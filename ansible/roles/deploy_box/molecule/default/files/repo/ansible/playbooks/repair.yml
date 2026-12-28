@@ -1,0 +1,23 @@
+---
+# Fails unless it runs as the box should run it.
+- name: Repair
+  hosts: localhost
+  tasks:
+    - name: Look at where this runs
+      ansible.builtin.shell: >-
+        id -un; example-helper; incus --version >/dev/null && echo incus;
+        cat "$INCUS_CONF/client.key" /run/deploy-box/aws/config; echo "$EXAMPLE_PROFILE";
+        cat /etc/test-credentials/aws/config /etc/deploy-box/tracker-token 2>/dev/null;
+        touch /opt/x /etc/x 2>/dev/null; test -e ../uncommitted && echo uncommitted
+      register: _seen
+      changed_when: false
+      failed_when: false
+
+    - name: Check it
+      ansible.builtin.assert:
+        that:
+          - remediation_action == 'restart-example'
+          - remediation_host == 'good'
+          - "'hello' | example.tools.shout == 'HELLO'"
+          - _seen.stdout_lines == ['deploy-box', 'helped', 'incus', 'not-a-real-key', 'not-a-real-profile', 'example']
+        fail_msg: "{{ _seen.stdout_lines }} {{ _seen.stderr }}"

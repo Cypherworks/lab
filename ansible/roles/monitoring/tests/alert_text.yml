@@ -1,0 +1,130 @@
+---
+# Renders the role's Discord text with the Alertmanager image's own amtool, and
+# checks each message whole: what a person has to act on, a group of alerts
+# with some already clear, and a resolve. discord.yml checks what's redacted.
+# Needs Docker. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/alert_text.yml
+- name: Verify how the alerts read in Discord
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _dir: "{{ playbook_dir }}/.alert_text"
+    _redis: {summary: "Redis unreachable: redis-1", description: "redis_exporter cannot reach the instance."}
+    _node1: {status: firing, annotations: {summary: "Target down: node / node-tc1", description: "No metrics."}}
+    _node2: {status: firing, annotations: {summary: "Target down: node / node-tc2 at 198.51.100.7", description: "No metrics."}}
+    _node3: {status: resolved, annotations: {summary: "Target down: node / node-tc3", description: "No metrics."}}
+    _cases:
+      - name: one alert
+        data:
+          status: firing
+          commonLabels: {alertname: RedisDown, severity: critical}
+          commonAnnotations: "{{ _redis }}"
+          alerts: [{status: firing, annotations: "{{ _redis }}"}]
+        title: "Needs you: Redis unreachable: redis-1"
+        message: "RedisDown · critical\n\nredis_exporter cannot reach the instance."
+      - name: one alert with no description
+        data:
+          status: firing
+          commonLabels: {alertname: InstanceNotRunning, severity: critical}
+          commonAnnotations: {summary: "Instance not running: pg-1"}
+          alerts: [{status: firing, annotations: {summary: "Instance not running: pg-1"}}]
+        title: "Needs you: Instance not running: pg-1"
+        message: "InstanceNotRunning · critical"
+      - name: a group with one already clear
+        data:
+          status: firing
+          commonLabels: {alertname: TargetDown, severity: critical}
+          commonAnnotations: {}
+          alerts: ["{{ _node1 }}", "{{ _node2 }}", "{{ _node3 }}"]
+        title: "Needs you: TargetDown (2)"
+        message: "TargetDown · critical\n\n- Target down: node / node-tc1\n- Target down: node / node-tc2 at [address]"
+      - name: a group with one left
+        data:
+          status: firing
+          commonLabels: {alertname: TargetDown, severity: critical}
+          commonAnnotations: {}
+          alerts: ["{{ _node1 }}", "{{ _node3 }}"]
+        title: "Needs you: Target down: node / node-tc1"
+        message: "TargetDown · critical\n\nNo metrics."
+      - name: a resolve
+        data:
+          status: resolved
+          commonLabels: {alertname: RedisDown, severity: critical}
+          commonAnnotations: "{{ _redis }}"
+          alerts: [{status: resolved, annotations: "{{ _redis }}"}]
+        title: "Resolved: Redis unreachable: redis-1"
+        message: "RedisDown · critical"
+      - name: a group's resolve
+        data:
+          status: resolved
+          commonLabels: {alertname: TargetDown, severity: critical}
+          commonAnnotations: {}
+          alerts: ["{{ _node3 }}", "{{ _node3 }}"]
+        title: "Resolved: TargetDown (2)"
+        message: "TargetDown · critical\n\n- Target down: node / node-tc3\n- Target down: node / node-tc3"
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Check the messages
+      block:
+        - name: Make the working directory
+          ansible.builtin.file:
+            path: "{{ _dir }}"
+            state: directory
+            mode: "0755"
+
+        - name: Render the role's text
+          ansible.builtin.template:
+            src: ../templates/alert-text.tmpl.j2
+            dest: "{{ _dir }}/alert-text.tmpl"
+            mode: "0644"
+
+        - name: Write what Alertmanager would hand it
+          ansible.builtin.copy:
+            content: "{{ item.data | to_json }}"
+            dest: "{{ _dir }}/{{ item.name | replace(' ', '-') }}.json"
+            mode: "0644"
+          loop: "{{ _cases }}"
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Render each title and message
+          ansible.builtin.command:
+            argv:
+              - docker
+              - run
+              - --rm
+              - --network=none
+              - --entrypoint=amtool
+              - "--volume={{ _dir }}:/work:ro"
+              - "{{ monitoring_alertmanager_image }}"
+              - template
+              - render
+              - --template.glob=/work/*.tmpl
+              - "--template.data=/work/{{ item.0.name | replace(' ', '-') }}.json"
+              - --template.type=text
+              - "--template.text={% raw %}{{ template \"lab.{% endraw %}{{ item.1 }}{% raw %}\" . }}{% endraw %}"
+          loop: "{{ _cases | product(['title', 'message']) | list }}"
+          loop_control:
+            label: "{{ item.0.name }}: {{ item.1 }}"
+          register: _rendered
+          changed_when: false
+
+        - name: Compare them with what a person should read
+          ansible.builtin.assert:
+            that: item.stdout | trim == item.item.0[item.item.1]
+            fail_msg: "got {{ item.stdout | trim | to_json }}, want {{ item.item.0[item.item.1] | to_json }}"
+            quiet: true
+          loop: "{{ _rendered.results }}"
+          loop_control:
+            label: "{{ item.item.0.name }}: {{ item.item.1 }}"
+      always:
+        - name: Remove the working directory
+          ansible.builtin.file:
+            path: "{{ _dir }}"
+            state: absent

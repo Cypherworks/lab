@@ -1,0 +1,50 @@
+---
+- name: Create the containers
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _net: cypher-speech-test
+    _boot: >-
+      apt-get update -qq && apt-get install -y -qq systemd systemd-sysv python3
+      python3-apt sudo curl netcat-openbsd procps && exec /lib/systemd/systemd
+    _hosts:
+      cypher-speech-test: 172.30.58.11
+      cypher-speech-page: 172.30.58.20
+      cypher-speech-stranger: 172.30.58.21
+  tasks:
+    - name: Make the private network
+      ansible.builtin.command: docker network create --subnet 172.30.58.0/24 {{ _net }}
+      register: _made
+      changed_when: _made.rc == 0
+      failed_when: _made.rc != 0 and 'already exists' not in _made.stderr
+
+    - name: Boot each container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --detach
+          - --name={{ item.key }}
+          - --hostname={{ item.key }}
+          - --network={{ _net }}
+          - --ip={{ item.value }}
+          - --privileged
+          - --cgroupns=host
+          - --tmpfs=/run
+          - --tmpfs=/run/lock
+          - debian:13
+          - sh
+          - -c
+          - "{{ _boot }}"
+      loop: "{{ _hosts | dict2items }}"
+      changed_when: true
+
+    - name: Wait for systemd in each
+      ansible.builtin.command: docker exec {{ item }} systemctl is-system-running
+      loop: "{{ _hosts | list }}"
+      register: _booted
+      until: _booted.stdout in ['running', 'degraded']
+      retries: 100
+      delay: 3
+      changed_when: false
+      failed_when: false

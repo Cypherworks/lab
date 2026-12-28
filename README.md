@@ -97,6 +97,7 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`go2rtc`](ansible/roles/go2rtc) | go2rtc camera restream to browsers over MSE, with an optional H.264 transcode, frame rate limit and video filter per stream. |
 | [`kiosk`](ansible/roles/kiosk) | Turn a headless Ubuntu host into a wall-mounted fullscreen Chromium kiosk (X11), managed as a systemd service. |
 | [`cypher`](ansible/roles/cypher) | One part of Cypher, a home lab assistant, in a container that can reach only what the part needs. |
+| [`cypher_speech`](ansible/roles/cypher_speech) | Cypher's own voice: a speech service in a container that can reach nothing. |
 | [`wol`](ansible/roles/wol) | Wake-on-LAN web app for powering on burst hosts, behind the ingress. |
 
 ### CI and control hosts
@@ -108,6 +109,7 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`forgejo_ephemeral_runner`](ansible/roles/forgejo_ephemeral_runner) | Forgejo Actions runner (pinned `forgejo-runner` and Node) that takes one job per boot on the host, holding no token: a supervisor hands in a single-job runner file at runtime, for VMs reset after every job. |
 | [`forgejo_runner`](ansible/roles/forgejo_runner) | Long-lived Forgejo Actions runner (pinned `forgejo-runner`) that runs each job in a fresh container from a job image built on the host, with no Docker socket in the job; registered once from the control node, so the API token never reaches the host. |
 | [`incus_client`](ansible/roles/incus_client) | An incus CLI config directory for one TLS remote: a client key generated on the host that never leaves, a self-signed certificate fetched back for the cluster to trust, and the server certificate pinned. |
+| [`deploy_box`](ansible/roles/deploy_box) | A service that asks an incident tracker for repairs and runs each once with `ansible-playbook`, from merged code alone, as a user that can change nothing it runs. |
 | [`runner_supervisor`](ansible/roles/runner_supervisor) | One systemd instance per Incus VM that restores it to its golden snapshot, registers an ephemeral Forgejo runner and hands its runner file in, so the Forgejo token never enters the VM; the binary is built from `automation/` on the control node. |
 | [`infra_runner`](ansible/roles/infra_runner) | x86_64 Linux control host an operator SSHes into to run Terraform and Ansible plays by hand; also the native host for the VCSA deploy. |
 | [`workbench`](ansible/roles/workbench) | A machine an AI coding agent works on over SSH: the build and test toolchain, Docker, Claude Code and Playwright's Chromium, with key-only sign-in from listed addresses. |
@@ -143,6 +145,7 @@ All modules require Terraform `>= 1.10` and provider `filipowm/unifi` `1.0.0`.
 
 | Script | Purpose |
 |--------|---------|
+| [`already-passed.py`](scripts/already-passed.py) | Say whether every CI job already passed on this commit in its pull request, so `main` doesn't run them again. |
 | [`flash-pi.sh`](scripts/flash-pi.sh) | Write an Ubuntu arm64 image to SD/USB and inject headless cloud-init for a Raspberry Pi. macOS only. |
 | [`flash-x86.sh`](scripts/flash-x86.sh) | Build an Ubuntu 24.04 autoinstall USB/ISO: one generic unattended image for the headless x86 nodes, or the `sheepdip` profile for the air-gapped scanning station. macOS only. |
 | [`provision-poller.sh`](scripts/provision-poller.sh) | Wait for freshly-flashed hosts to answer SSH and run a smoke check. |

@@ -3,4 +3,4 @@ package main
 
 import "cypher/standin"
 
-func main() { standin.Run(":8080") }
+func main() { standin.Run() }

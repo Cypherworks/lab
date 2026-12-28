@@ -1,0 +1,7 @@
+---
+namespace: example
+name: tools
+version: 1.0.0
+readme: README.md
+authors: [example]
+description: Proves that the box installs collections.

@@ -1,0 +1,49 @@
+---
+# One Debian 13 systemd container converges the role twice: the second run
+# must change nothing. A stand-in tracker in the container hands the box two
+# repairs, and files/repo stands in for the deployed code. Ansible, the incus
+# CLI and the service are the real ones, so it needs internet access and Go.
+driver:
+  name: default
+  options:
+    managed: true
+    ansible_connection_options:
+      ansible_connection: community.docker.docker
+
+platforms:
+  - name: deploy-box-test
+
+# The role is used by path from the lab checkout, not installed from Galaxy.
+prerun: false
+
+ansible:
+  env:
+    ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..
+
+provisioner:
+  name: ansible
+  inventory:
+    group_vars:
+      all:
+        ansible_connection: community.docker.docker
+        ansible_python_interpreter: /usr/bin/python3
+        test_folder: ${MOLECULE_EPHEMERAL_DIRECTORY}
+        deploy_box_tracker_url: http://127.0.0.1:8099
+        deploy_box_tracker_token: not-a-real-token
+        deploy_box_code_repo: "{{ test_folder }}/repo"
+        deploy_box_playbook_dir: ansible
+        deploy_box_playbook: playbooks/repair.yml
+        deploy_box_incus_dir: /etc/test-credentials/incus
+        deploy_box_credential_dirs: {aws: /etc/test-credentials/aws}
+        deploy_box_environment: {EXAMPLE_PROFILE: example}
+        deploy_box_poll_seconds: 1
+        deploy_box_collections:
+          - repo: file:///root/tools.git
+            commit: "{{ lookup('ansible.builtin.file', test_folder ~ '/collection.commit') }}"
+        deploy_box_binaries:
+          - name: example-helper
+            url: file:///root/example-helper
+            sha256: "{{ lookup('ansible.builtin.file', test_folder ~ '/helper.sha256') }}"
+
+verifier:
+  name: ansible

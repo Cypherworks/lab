@@ -1,0 +1,50 @@
+---
+# A refusal never shows a value, as one of them is secret.
+- name: Check the settings
+  ansible.builtin.assert:
+    that: item.ok
+    fail_msg: "{{ item.says }}"
+    quiet: true
+  loop:
+    - ok: "{{ cypher_speech_source_repo | length > 0 }}"
+      says: Set cypher_speech_source_repo.
+    - ok: "{{ cypher_speech_source_version is match('^[0-9a-f]{40}\\Z') }}"
+      says: cypher_speech_source_version must be a full commit.
+    - ok: "{{ cypher_speech_token is match('^[!-~]{32,}\\Z') }}"
+      says: cypher_speech_token needs at least 32 characters, with no spaces.
+    - ok: >-
+        {{ cypher_speech_clients | length > 0
+           and cypher_speech_clients | reject('match', _cypher_speech_address) | list == [] }}
+      says: cypher_speech_clients must list each address in full, with no ranges.
+    - ok: "{{ cypher_speech_tls_cert | length > 0 and cypher_speech_tls_key | length > 0 }}"
+      says: Set cypher_speech_tls_cert and cypher_speech_tls_key.
+  loop_control:
+    label: "{{ item.says }}"
+
+- name: Look for his voice on the control node
+  delegate_to: localhost
+  become: false
+  ansible.builtin.stat:
+    path: "{{ cypher_speech_voice | default('/nowhere', true) }}/{{ item }}.safetensors"
+    get_checksum: false
+  loop: "{{ _cypher_speech_moods }}"
+  register: _cypher_speech_here
+
+- name: Look for his voice on this host
+  become: true
+  ansible.builtin.stat:
+    path: /var/lib/cypher-speech/voice/{{ item }}.safetensors
+    get_checksum: false
+  loop: "{{ _cypher_speech_moods }}"
+  register: _cypher_speech_there
+
+- name: Stop if a mood is missing
+  vars:
+    _here: "{{ _cypher_speech_here.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+    _there: "{{ _cypher_speech_there.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+    _where: "{{ 'cypher_speech_voice' if cypher_speech_voice else 'cypher_speech_voice is empty, and this host' }}"
+    _missing: "{{ _here if cypher_speech_voice else _there }}"
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: "{{ _where }} has no {{ _missing | map('regex_replace', '$', '.safetensors') | join(', ') }}"
+    quiet: true
