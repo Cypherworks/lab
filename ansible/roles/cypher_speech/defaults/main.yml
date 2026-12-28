@@ -11,7 +11,7 @@ cypher_speech_platform: x86_64-manylinux_2_28
 # Debian 13's own, which the service's lock file is for.
 cypher_speech_python: "3.13"
 
-# Here, a folder with a file for each mood. Without it, the host keeps its own.
+# A folder on the control node. If it's empty, the host keeps the voice it has.
 cypher_speech_voice: ""
 
 # What Cypher signs in with, and the addresses it calls from.

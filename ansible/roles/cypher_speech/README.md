@@ -6,7 +6,7 @@ sound back. The `cypher` role installs the rest of Cypher.
 
 ## Requirements
 
-- Debian 13 on x86-64, with systemd and 2 GiB of memory. It uses about half.
+- Debian 13 on x86-64, with systemd and 2 GiB of memory. It uses about 1.3.
 - Ansible has to reach the host some other way than the network, such as
   through Incus. The firewall allows no SSH unless you list it.
 - Git, tar and [uv](https://docs.astral.sh/uv/) on the control node, which can
@@ -26,7 +26,7 @@ sound back. The `cypher` role installs the rest of Cypher.
 | `cypher_speech_source_version` | `""` | The full commit. Branches and tags are refused. |
 | `cypher_speech_platform` | `x86_64-manylinux_2_28` | The kind of machine to gather packages for, as uv names it. |
 | `cypher_speech_python` | `"3.13"` | Debian's own Python version. |
-| `cypher_speech_voice` | `""` | A folder on the control node with his eight files. Without it, those on the host stay. |
+| `cypher_speech_voice` | `""` | A folder on the control node with his eight files. If it's empty, those on the host stay. |
 | `cypher_speech_token` | `""` | What Cypher signs in with, of at least 32 characters. |
 | `cypher_speech_clients` | `[]` | Each IPv4 address that may ask. Nobody else reaches the port. |
 | `cypher_speech_port` | `8444` | The port. |
@@ -51,8 +51,11 @@ there isn't built again, and older ones are removed.
 
 The service runs as a user of its own that can't connect to anything. It says a
 word in each mood before it listens, so a run that ends well means that he can
-speak. It's restarted if it's older than anything it reads, a renewed
-certificate included.
+speak. The role restarts it if it's older than anything it reads, a renewed
+certificate included. It reads the certificate only when it starts, so whatever
+renews that in between has to restart `cypher-speech` too.
+
+With `--check` it doesn't build. It says if there's something to put together.
 
 ## Example
 

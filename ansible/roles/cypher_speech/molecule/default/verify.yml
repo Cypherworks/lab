@@ -22,6 +22,23 @@
       changed_when: false
       failed_when: _asked.stdout != item.says
 
+# Something has to listen there, or a connection would fail anyway.
+- name: Give the container somewhere to go
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Listen as the page
+      ansible.builtin.command: docker exec --detach cypher-speech-page nc -l -k -p 8080
+      changed_when: true
+
+    - name: Reach it as the stranger
+      ansible.builtin.command: docker exec cypher-speech-stranger nc -z -w 2 172.30.58.20 8080
+      register: _reached
+      changed_when: false
+      until: _reached.rc == 0
+      retries: 5
+      delay: 1
+
 - name: Check the container
   hosts: cypher-speech-test
   gather_facts: false
@@ -29,10 +46,15 @@
     - name: Try to get out as the service, root and somebody else
       ansible.builtin.shell: >-
         for user in cypher-speech root nobody; do
-        runuser -u $user -- nc -z -w 2 172.30.58.20 22 2>&1 | grep -q refused && exit 1;
-        runuser -u $user -- nc -z -w 2 1.1.1.1 443 && exit 1;
+        runuser -u $user -- nc -z -w 2 172.30.58.20 8080 && exit 1;
         done; true
       changed_when: false
+
+    - name: Try to read his voice as somebody else
+      ansible.builtin.command: runuser -u nobody -- cat /var/lib/cypher-speech/voice/usual.safetensors
+      register: _read
+      changed_when: false
+      failed_when: _read.rc == 0 or 'Permission denied' not in _read.stderr
 
     - name: Check who can read the token, and who can change the program
       ansible.builtin.shell: |
@@ -63,6 +85,7 @@
       - {says: cypher_speech_clients, change: {cypher_speech_clients: [192.0.2.0/24]}}
       - {says: cypher_speech_tls_cert, change: {cypher_speech_tls_cert: ""}}
       - {says: warm.safetensors, change: {cypher_speech_voice: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/few"}}
+      - {says: usual.safetensors, change: {cypher_speech_voice: /nowhere}}
   tasks:
     - name: Deploy with each of them
       ansible.builtin.command:
@@ -91,10 +114,40 @@
     _play: ansible-playbook --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }} {{ playbook_dir }}/converge.yml
   tasks:
     - name: Deploy from a machine that doesn't have his voice
-      ansible.builtin.command: "{{ _play }} --extra-vars=cypher_speech_voice=/nowhere"
+      ansible.builtin.command: "{{ _play }} --extra-vars=cypher_speech_voice="
       register: _without
       changed_when: false
       failed_when: _without.rc != 0 or _without.stdout is search('changed=[1-9]')
+
+    - name: Age apt's lists and take away its way out, as on the next day
+      ansible.builtin.command: docker exec cypher-speech-test find /var/lib/apt -exec touch -d '3 days ago' {} +
+      changed_when: true
+
+    - name: Leave a file of an older model, and other settings
+      ansible.builtin.command: >-
+        docker exec cypher-speech-test sh -c 'echo old > /models/hearing/old.json; echo old > /models/english.yaml'
+      changed_when: true
+
+    - name: Try the same version without changing anything
+      ansible.builtin.command: "{{ _play }} --check"
+      changed_when: false
+
+    - name: Deploy it again
+      ansible.builtin.command: "{{ _play }}"
+      changed_when: true
+
+    - name: Look for what was left there
+      ansible.builtin.command: docker exec cypher-speech-test sh -c 'ls /models/hearing; cat /models/english.yaml'
+      register: _models
+      changed_when: false
+      failed_when: "'old' in _models.stdout"
+
+    - name: Try another version without changing anything
+      ansible.builtin.command: "{{ _play }} --check --extra-vars=cypher_speech_source_version={{ lookup('ansible.builtin.file', _folder ~ '/next') }}"
+      register: _tried
+      changed_when: false
+      failed_when: _tried.rc != 0 or 'would be put together' not in _tried.stdout
+      when: not lookup('ansible.builtin.env', 'CYPHER_TEST_REPO')
 
     - name: Deploy another version
       ansible.builtin.command: "{{ _play }} --extra-vars=cypher_speech_source_version={{ lookup('ansible.builtin.file', _folder ~ '/next') }}"

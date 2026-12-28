@@ -2,13 +2,19 @@
 - name: Check the settings
   ansible.builtin.include_tasks: validate.yml
 
+# Only when it's missing: later on, the firewall may not let apt look.
+- name: Look for Python
+  ansible.builtin.stat:
+    path: /usr/bin/python{{ cypher_speech_python }}
+  register: _cypher_speech_interpreter
+
 - name: Install Python
   become: true
   ansible.builtin.apt:
     name: python{{ cypher_speech_python }}
     state: present
     update_cache: true
-    cache_valid_time: 86400
+  when: not _cypher_speech_interpreter.stat.exists
 
 - name: Make the service's own user
   become: true
@@ -46,9 +52,39 @@
 - name: Put together what's missing
   ansible.builtin.include_tasks: build.yml
   vars:
-    _there: "{{ _cypher_speech_weights.results | map(attribute='stat') | map(attribute='checksum', default='') | list }}"
-    _wanted: "{{ cypher_speech_model | rejectattr('sha256', 'in', _there) | list }}"
-  when: not _cypher_speech_program.stat.exists or _wanted | length > 0
+    _names: "{{ cypher_speech_model | map(attribute='name') | list }}"
+    _there: "{{ dict(_names | zip(_cypher_speech_weights.results | map(attribute='stat') | map(attribute='checksum', default=''))) }}"
+    _expected: "{{ dict(_names | zip(cypher_speech_model | map(attribute='sha256'))) }}"
+  when: not _cypher_speech_program.stat.exists or _there != _expected
+
+# Every time, as going back to an older version needs its own ones again.
+- name: Put the model's settings beside its files, where the program looks
+  become: true
+  ansible.builtin.copy:
+    src: "{{ _cypher_speech_folder }}/english.yaml"
+    dest: /models/english.yaml
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+  when: _cypher_speech_program.stat.exists or not ansible_check_mode
+
+# The program would use a file of another model if it found one.
+- name: Look for files that aren't the model's
+  become: true
+  ansible.builtin.find:
+    paths: /models
+    recurse: true
+  register: _cypher_speech_strays
+
+- name: Remove them
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ _cypher_speech_strays.files | map(attribute='path') | difference(_ours) }}"
+  vars:
+    _ours: "{{ ['/models/english.yaml'] + cypher_speech_model | map(attribute='name') | map('regex_replace', '^', '/models/') | list }}"
 
 - name: Make the folders for his voice and the token
   become: true
@@ -69,7 +105,7 @@
     group: cypher-speech
     mode: "0640"
   loop: "{{ _cypher_speech_moods }}"
-  when: _cypher_speech_here.results | selectattr('stat.exists') | length > 0
+  when: cypher_speech_voice | length > 0
 
 - name: Install the token
   become: true
@@ -102,7 +138,7 @@
     excludes: "{{ cypher_speech_source_version }}"
   register: _cypher_speech_old
 
-- name: Remove them
+- name: Remove those versions
   become: true
   ansible.builtin.file:
     path: "{{ item.path }}"

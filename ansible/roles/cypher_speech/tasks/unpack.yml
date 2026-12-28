@@ -1,0 +1,29 @@
+---
+- name: Make a folder for this version
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [/opt/cypher-speech, "{{ _cypher_speech_folder }}"]
+
+- name: Unpack it
+  become: true
+  ansible.builtin.unarchive:
+    src: "{{ _build }}/program.tar.gz"
+    dest: "{{ _cypher_speech_folder }}"
+    owner: root
+    group: root
+    mode: u=rwX,go=rX
+
+# Last, so a run that was cut off starts this version again.
+- name: Say that it's complete
+  become: true
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ _cypher_speech_folder }}/complete"
+    owner: root
+    group: root
+    mode: "0644"

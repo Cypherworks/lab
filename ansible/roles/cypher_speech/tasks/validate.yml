@@ -42,8 +42,9 @@
   vars:
     _here: "{{ _cypher_speech_here.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
     _there: "{{ _cypher_speech_there.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
-    _missing: "{{ _there if _here | length == _cypher_speech_moods | length else _here }}"
+    _where: "{{ 'cypher_speech_voice' if cypher_speech_voice else 'cypher_speech_voice is empty, and this host' }}"
+    _missing: "{{ _here if cypher_speech_voice else _there }}"
   ansible.builtin.assert:
     that: _missing | length == 0
-    fail_msg: "cypher_speech_voice has no {{ _missing | map('regex_replace', '$', '.safetensors') | join(', ') }}"
+    fail_msg: "{{ _where }} has no {{ _missing | map('regex_replace', '$', '.safetensors') | join(', ') }}"
     quiet: true

@@ -1,8 +1,14 @@
 ---
-# Puts the program together on the control node, and installs it and the files
-# of the model in _wanted. A private folder: a fixed name in /tmp could be
-# swapped. uv takes only what the lock file's checksums allow.
+# Puts the program and the models together on the control node, and only then
+# changes the host. A private folder: a fixed name in /tmp could be swapped.
+# uv takes only what the lock file's checksums allow.
+- name: Say what a real run would do
+  ansible.builtin.debug:
+    msg: Version {{ cypher_speech_source_version }} or its models would be put together and installed.
+  when: ansible_check_mode
+
 - name: Put it together and install it
+  when: not ansible_check_mode
   vars:
     _build: "{{ _cypher_speech_build.path }}"
   block:
@@ -15,7 +21,7 @@
       register: _cypher_speech_build
       changed_when: false
 
-    - name: Fetch the model's files
+    - name: Fetch the models' files
       delegate_to: localhost
       become: false
       ansible.builtin.get_url:
@@ -24,10 +30,15 @@
         checksum: sha256:{{ item.sha256 }}
         mode: "0644"
         timeout: 60
-      loop: "{{ _wanted }}"
+      loop: "{{ cypher_speech_model }}"
       loop_control:
         label: "{{ item.name }}"
+      when: _there[item.name] != item.sha256
       changed_when: false
+
+    - name: Put the program together
+      ansible.builtin.include_tasks: program.yml
+      when: not _cypher_speech_program.stat.exists
 
     - name: Make the folders for the models
       become: true
@@ -37,11 +48,11 @@
         owner: root
         group: root
         mode: "0755"
-      loop: "{{ [''] + cypher_speech_model | map(attribute='name') | map('dirname') | select | unique | list }}"
+      loop: "{{ [''] + _names | map('dirname') | select | unique | list }}"
       loop_control:
         label: "{{ item or 'models' }}"
 
-    - name: Install the model's files
+    - name: Install the models' files
       become: true
       ansible.builtin.copy:
         src: "{{ _build }}/{{ item.name | replace('/', '-') }}"
@@ -49,12 +60,13 @@
         owner: root
         group: root
         mode: "0644"
-      loop: "{{ _wanted }}"
+      loop: "{{ cypher_speech_model }}"
       loop_control:
         label: "{{ item.name }}"
+      when: _there[item.name] != item.sha256
 
     - name: Install the program
-      ansible.builtin.include_tasks: program.yml
+      ansible.builtin.include_tasks: unpack.yml
       when: not _cypher_speech_program.stat.exists
   always:
     - name: Remove the build folder

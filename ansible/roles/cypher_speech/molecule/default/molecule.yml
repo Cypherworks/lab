@@ -35,6 +35,7 @@ provisioner:
         test_page: 172.30.58.20
         test_repo: ${CYPHER_TEST_REPO}
         test_folder: ${MOLECULE_EPHEMERAL_DIRECTORY}
+        test_defaults: "{{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') ~ '/defaults/main.yml') | from_yaml }}"
         test_model:
           - {name: model.safetensors, url: "file://{{ test_folder }}/model", sha256: "{{ 'a model\n' | hash('sha256') }}"}
           - {name: hearing/model.bin, url: "file://{{ test_folder }}/ears", sha256: "{{ 'ears\n' | hash('sha256') }}"}
@@ -46,7 +47,7 @@ provisioner:
         cypher_speech_clients: ["{{ test_page }}"]
         cypher_speech_tls_cert: /etc/speech-tls/server.crt
         cypher_speech_tls_key: /etc/speech-tls/server.key
-        cypher_speech_model: "{{ omit if test_repo else test_model }}"
+        cypher_speech_model: "{{ test_repo | ternary(test_defaults.cypher_speech_model, test_model) }}"
 
 verifier:
   name: ansible
