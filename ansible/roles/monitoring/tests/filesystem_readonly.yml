@@ -3,7 +3,8 @@
 # node_exporter filesystem metrics. A host filesystem gone read-only must
 # fire; the config mount Incus makes read-only on purpose for every VM
 # (/var/lib/incus/devices/<vm>/config.mount, btrfs on a btrfs pool) and a
-# read-only tmpfs must not. Needs Docker, and internet to pull the images
+# read-only tmpfs must not. Nor may that mount repeat its pool's DiskFilling.
+# Needs Docker, and internet to pull the images
 # once. From ansible/:
 #
 #   ansible-playbook -i localhost, \
@@ -75,6 +76,50 @@
                   exp_annotations:
                     summary: "Filesystem read-only on node-1 (/srv/config.mount)"
                     description: "The filesystem was remounted read-only — usually a storage or corruption error. Check dmesg and btrfs device stats now."
+        - name: a pool filling fires once, not again for each VM's config mount
+          interval: 1m
+          input_series:
+            - series: 'node_filesystem_avail_bytes{instance="node-1",mountpoint="/var/lib/incus/storage-pools/default",fstype="btrfs",device="/dev/sda3"}'
+              values: '5x20'
+            - series: 'node_filesystem_size_bytes{instance="node-1",mountpoint="/var/lib/incus/storage-pools/default",fstype="btrfs",device="/dev/sda3"}'
+              values: '100x20'
+            - series: 'node_filesystem_avail_bytes{instance="node-1",mountpoint="/var/lib/incus/devices/vm-1/config.mount",fstype="btrfs",device="/dev/sda3"}'
+              values: '5x20'
+            - series: 'node_filesystem_size_bytes{instance="node-1",mountpoint="/var/lib/incus/devices/vm-1/config.mount",fstype="btrfs",device="/dev/sda3"}'
+              values: '100x20'
+          alert_rule_test:
+            - eval_time: 15m
+              alertname: DiskFilling
+              exp_alerts:
+                - exp_labels:
+                    severity: warning
+                    instance: node-1
+                    mountpoint: /var/lib/incus/storage-pools/default
+                    fstype: btrfs
+                    device: /dev/sda3
+                  exp_annotations:
+                    summary: "Disk filling on node-1 (/var/lib/incus/storage-pools/default)"
+                    description: "Over 85% used."
+        - name: a config.mount outside Incus's devices directory still counts as a disk
+          interval: 1m
+          input_series:
+            - series: 'node_filesystem_avail_bytes{instance="node-1",mountpoint="/srv/config.mount",fstype="ext4",device="/dev/sdb1"}'
+              values: '5x20'
+            - series: 'node_filesystem_size_bytes{instance="node-1",mountpoint="/srv/config.mount",fstype="ext4",device="/dev/sdb1"}'
+              values: '100x20'
+          alert_rule_test:
+            - eval_time: 15m
+              alertname: DiskFilling
+              exp_alerts:
+                - exp_labels:
+                    severity: warning
+                    instance: node-1
+                    mountpoint: /srv/config.mount
+                    fstype: ext4
+                    device: /dev/sdb1
+                  exp_annotations:
+                    summary: "Disk filling on node-1 (/srv/config.mount)"
+                    description: "Over 85% used."
   tasks:
     - name: Read the role's defaults
       ansible.builtin.include_vars:

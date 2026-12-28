@@ -32,6 +32,32 @@ The role's whole Molecule scenario passes with `main` of 28 December merged in, 
 - The serial console keeps its login prompt.
 - Masking doesn't clear a failure already recorded. `systemctl reset-failed getty@tty1` does.
 
+## Fewer repeat alerts from one fault (28 December 2026)
+
+Branch `feat/quieter-outages`. Every alert was checked for others that the same fault sets off. The tracker will link those. These are the parts that belong in the generic monitoring role.
+
+### What's finished
+
+- `monitoring_alertmanager_critical_wait` sets how long a new critical waits before it's posted. The tracker still hears at once, so it can silence an alarm whose cause it knows. The default stays at 10 seconds.
+- `DiskFilling` leaves out each VM's config mount, as `FilesystemReadOnly` already does. That mount is the node's storage pool again, so one full pool raised an alarm for itself and for every VM.
+- vmalert-logs is scraped, as the job `vmalert-logs`. When it dies no logs are counted, `NotLogging` fires for every system, and until now nothing named the cause.
+
+### How it was tested
+
+- Each change had a failing test first: `critical_wait.yml` on real Alertmanager, `filesystem_readonly.yml` in promtool, and `log_rules.yml` with a real vmsingle scraping vmalert-logs.
+- The role's `warning_wait`, `alert_timing`, `not_logging`, `discord`, `triage_intake` and `replication` tests pass, and `ansible-lint` passes on its `basic` profile.
+- With the new Discord wording merged in, `critical_wait`, `warning_wait`, `alert_text`, `discord`, `triage_intake` and `filesystem_readonly` were run again and pass.
+- Not tried on the live lab.
+
+### Decisions made for you
+
+- The role's default wait didn't change, so another site sees no difference. `lab-deploy` has to set it to `60s`, the wait already agreed.
+- `AlertDeliveryFailing` in `lab-deploy` counts the jobs `alertmanager` and `vmalert` and expects four. The new job has a name of its own so that count stays right.
+
+### Waiting for a decision
+
+1. Will you merge this? I recommend it. It's safe before the tracker's linking change, as the wait stays at 10 seconds until `lab-deploy` sets it.
+
 ## Alertmanager's Discord posts read like the tracker's (28 December 2026)
 
 Branch `feat/simpler-alert-messages`. Lloyd asked for every Discord message to be as simple as the "Needs you" ones. The tracker's own messages are done in `kiosk-dashboard`, on `feat/clearer-discord-messages`. This does the posts Alertmanager sends itself, which are mostly the criticals.
