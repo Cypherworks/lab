@@ -39,6 +39,7 @@ Branch `feat/box-asks-tracker`. The box no longer reads Forgejo for repairs. Tha
 - `deploy-box` collects repairs from the incident tracker, takes each one once, runs it and reports the result.
 - Its Forgejo settings, its Forgejo token and its record file are gone. The tracker's database now makes sure a repair runs once.
 - `internal/dispatch` stays, unused, for the deploy buttons in part two.
+- CI's lint and role tests get their Ansible collections from fixed commits on GitHub, listed in `.forgejo/collections.yml`. Ansible Galaxy was answering 503 to everything on 28 December, which failed both jobs. A test refuses an install that would ask Galaxy, and a role that uses a collection the list doesn't have. To move to a newer release, change its commit there.
 
 ### How it was tested
 
