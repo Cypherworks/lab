@@ -1,0 +1,33 @@
+---
+# The Ansible collections CI installs, each at its release's commit on GitHub,
+# so an Ansible Galaxy outage can't fail a pull request:
+#
+#   ansible-galaxy collection install --no-deps -r .forgejo/collections.yml
+#
+# --no-deps keeps the installer off Galaxy, so the list also has the two that
+# the others need: vmware.vmware and community.library_inventory_filtering.
+collections:
+  - name: https://github.com/ansible-collections/community.general.git
+    type: git
+    version: 57ac538be39c47a5b5355f69c3a1b71231029cf4 # 14.0.0
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: 6be1a09bebd60cb5d07e4f4753b2f393e44fe0e2 # 5.4.0
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: e98d9a0756458be1ac710988498000973889075c # 2.2.2
+  - name: https://github.com/ansible-collections/community.postgresql.git
+    type: git
+    version: b71ac53bb95a8d04686c103b02be80b358e6fd9b # 5.1.5
+  - name: https://github.com/ansible-collections/community.vmware.git
+    type: git
+    version: d88650542c0c93b8daaa58521f0864dbb4649958 # 5.10.0
+  - name: https://github.com/ansible-collections/community.crypto.git
+    type: git
+    version: 6a39540b661690a8a986499045fbe9ffab29ad21 # 3.5.1
+  - name: https://github.com/ansible-collections/vmware.vmware.git
+    type: git
+    version: 6df6a1953d35a207d25cd6e4b411dec41226055d # 2.9.0
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f # 1.1.5

@@ -37,7 +37,8 @@ jobs:
       - name: Install ansible-lint + the collections the roles use
         run: |
           pip install ansible-lint
-          ansible-galaxy collection install community.general community.docker ansible.posix community.postgresql 'community.vmware:>=5.6.0,<6.0.0' community.crypto
+          ansible-galaxy collection install --no-deps -r .forgejo/collections.yml
+      - run: python3 -m unittest discover -s scripts/tests
       - run: ansible-lint
 
   shellcheck:
@@ -123,7 +124,7 @@ jobs:
       - name: Install Molecule + the collections the roles and its driver use
         run: |
           pip install ansible-core molecule 'molecule-plugins[docker]' uv==0.14.0
-          ansible-galaxy collection install community.general community.docker ansible.posix
+          ansible-galaxy collection install --no-deps -r .forgejo/collections.yml
       - run: molecule test
         working-directory: ansible/roles/workbench
       - run: molecule test
