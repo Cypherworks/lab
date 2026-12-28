@@ -135,7 +135,14 @@ Research searches on Anthropic's side, so the proxy is its only way out:
 cypher_part: research
 cypher_claude_api_key: "{{ vault_research_api_key }}"
 cypher_claude_proxy: http://192.0.2.30:3128
+cypher_settings:
+  # A question goes to a search service, so take your own names out of it.
+  redact: ['(?i)\b(?:[\w-]+\.)*example\.com\b']
 ```
+
+It also needs a share of the budget on the gate, and `research: true` in the
+page's `cypher_settings` to be asked anything. One look-up may cost $2, and the
+gate doesn't start if Research's share of the month is less than that.
 
 ## Notes
 
@@ -143,7 +150,7 @@ cypher_claude_proxy: http://192.0.2.30:3128
   the address it prints within ten minutes:
   `runuser -u cypher -- cypher-gate passkey-code --settings /etc/cypher/settings.yaml`
 - To add the notifier or Research later, apply the role to the database again
-  first, which makes its login.
+  first, which makes its login. For Research, do the gate next, with its share.
 - A private name is found in any case, inside a host name, and with any
   punctuation or none between its words. "Example & Sons" also covers
   `example-sons-fw01`, and a name that's encoded for an address, HTML or JSON.

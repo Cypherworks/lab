@@ -111,10 +111,26 @@
   hosts: localhost
   gather_facts: false
   tasks:
+    # A port that nothing listens on would look shut without a firewall.
+    - name: Listen where nobody should get in
+      ansible.builtin.command: >-
+        docker exec -d {{ item }} timeout 60 nc -lk -p 9999
+      loop: [cypher-test-notifier, cypher-test-research]
+      changed_when: false
+
+    - name: Wait until both listen
+      ansible.builtin.command: docker exec {{ item }} nc -z -w 2 127.0.0.1 9999
+      loop: [cypher-test-notifier, cypher-test-research]
+      register: _listening
+      until: _listening.rc == 0
+      retries: 10
+      delay: 1
+      changed_when: false
+
     - name: Try both pages, the database and a port nobody listed
       ansible.builtin.shell: >-
         for target in "172.30.57.14 8080" "172.30.57.12 8081" "172.30.57.11 5432"
-        "172.30.57.14 22" "172.30.57.15 8080"; do
+        "172.30.57.14 22" "172.30.57.15 9999" "172.30.57.16 9999"; do
         docker exec cypher-test-outside nc -z -w 2 $target && echo $target; done; true
       register: _from_outside
       changed_when: false

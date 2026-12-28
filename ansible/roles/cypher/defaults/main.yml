@@ -27,7 +27,7 @@ cypher_database_ca_pem: ""
 # On the others: the password.
 cypher_database_password: ""
 
-# Names to take out of what's stored or sent: every part but the gate.
+# Names to take out of what's stored or sent: all but the gate and database.
 cypher_private_names: []
 
 # The part's own settings, as in Cypher's examples/. The role adds the rest.
