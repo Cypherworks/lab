@@ -2,7 +2,7 @@
 
 ## Fewer repeat alerts from one fault (28 December 2026)
 
-Branch `feat/quieter-outages`. Lloyd asked for every alert to be checked for others that the same fault sets off. The tracker will link those. These are the parts that belong in the generic monitoring role.
+Branch `feat/quieter-outages`. Every alert was checked for others that the same fault sets off. The tracker will link those. These are the parts that belong in the generic monitoring role.
 
 ### What's finished
 
@@ -18,10 +18,10 @@ Branch `feat/quieter-outages`. Lloyd asked for every alert to be checked for oth
 
 ### Decisions made for you
 
-- The role's default wait didn't change, so another site sees no difference. `lab-deploy` has to set it to `60s`, the wait Lloyd agreed to.
+- The role's default wait didn't change, so another site sees no difference. `lab-deploy` has to set it to `60s`, the wait already agreed.
 - `AlertDeliveryFailing` in `lab-deploy` counts the jobs `alertmanager` and `vmalert` and expects four. The new job has a name of its own so that count stays right.
 
-### Waiting for Lloyd
+### Waiting for a decision
 
 1. Will you merge this? I recommend it. It's safe before the tracker's linking change, as the wait stays at 10 seconds until `lab-deploy` sets it.
 
