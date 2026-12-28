@@ -1,0 +1,28 @@
+---
+# Renders the compose and checks Speedtest Tracker logs to journald by
+# default, so the host's log shipper sees it, and to whatever driver is set
+# otherwise. No Docker. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/speedtest/tests/compose_logging.yml
+- name: Verify the speedtest compose's logging driver
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Render the compose by default and with another driver
+      ansible.builtin.set_fact:
+        _default: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2') | from_yaml }}"
+        _other: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars={'speedtest_logging_driver': 'json-file'}) | from_yaml }}"
+
+    - name: Assert the driver follows the variable, journald by default
+      ansible.builtin.assert:
+        that:
+          - "_default.services['speedtest-tracker'].logging | default({}) == {'driver': 'journald'}"
+          - "_other.services['speedtest-tracker'].logging | default({}) == {'driver': 'json-file'}"
+        fail_msg: "{{ _default.services | to_json }}"

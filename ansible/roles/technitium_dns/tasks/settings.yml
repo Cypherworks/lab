@@ -23,6 +23,7 @@
       blockingType: "{{ technitium_dns_blocking_type }}"
       blockListUrls: "{{ technitium_dns_block_list_urls | join(',') if technitium_dns_block_list_urls else 'false' }}"
       blockListUpdateIntervalHours: "{{ technitium_dns_block_list_update_hours }}"
+      loggingType: "{{ technitium_dns_logging_type }}"
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ technitium_dns_http_port }}/api/settings/set"
     method: POST

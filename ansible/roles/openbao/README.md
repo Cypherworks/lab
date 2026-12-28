@@ -78,12 +78,15 @@ The reconcile (PKI, listener cert, OIDC, SSH CA, snapshots) authenticates with a
 
 ### Audit device
 
-A file audit device logs every request/response (as hashed records) on the root-of-trust. On by default and declared in `openbao.hcl` (an `audit "file"` stanza OpenBao enables at boot), so it is live before the secret-engine reconcile and their own setup is audited too. The log is a local file (OpenBao blocks requests if its only audit device can't write) and is rotated by logrotate.
+A file audit device logs every request/response (as hashed records) on the root-of-trust. On by default and declared in `openbao.hcl` (an `audit "file"` stanza OpenBao enables at boot), so it is live before the secret-engine reconcile and their own setup is audited too. The log is a local file, rotated by logrotate.
+
+A second device, `syslog/`, writes the same records to the journal as `openbao-audit`, where a log shipper reads them. OpenBao blocks requests only when every audit device fails, so it also keeps serving if the file's disk fills. In a cluster, members gain the device as each restarts on the new config; until the active one has, the others log that it's missing.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `openbao_audit_enabled` | `true` | Enable the file audit device and its log rotation. |
+| `openbao_audit_enabled` | `true` | Enable the audit devices and the file's log rotation. |
 | `openbao_audit_path` | `file` | The `sys/audit` device name. |
+| `openbao_audit_to_journal` | `true` | Write the audit records to the journal too. |
 | `openbao_audit_log_dir` | `/var/log/openbao` | Directory holding the audit log. |
 | `openbao_audit_log_file` | `{{ openbao_audit_log_dir }}/audit.log` | Audit log path. |
 | `openbao_audit_log_rotate_count` | `14` | Rotated audit logs kept (~2 weeks of daily logs). |

@@ -2,8 +2,9 @@
 # Upgrades a running OpenBao through the role's real install tasks, on systemd
 # in a privileged throwaway container, with moto standing in for AWS KMS so the
 # awskms seal really unseals. Proves the server restarts onto the new binary,
-# the KMS plugin unseals it, data survives, and the running-version gate
-# refuses a server that isn't the pinned version. Needs Docker, the
+# the KMS plugin unseals it, data survives, a server with only the file audit
+# device gains the journal's, and the running-version gate refuses a server
+# that isn't the pinned version. Needs Docker, the
 # community.docker collection, and internet for images, debs and pip. From
 # ansible/:
 #
@@ -117,6 +118,7 @@
         openbao_version: "{{ _start_version }}"
         openbao_deb_sha256: "{{ _start_deb_sha256[openbao_arch] }}"
         openbao_kms_plugin_version: ""
+        openbao_audit_to_journal: false
 
     - name: Initialise it
       environment: "{{ _env }}"
@@ -161,6 +163,27 @@
       register: _data
       changed_when: false
       no_log: true
+
+    - name: Read the audit devices, and what each logged of that read
+      environment: "{{ _env | combine({'BAO_TOKEN': _seeded.stdout_lines[-1]}) }}"
+      ansible.builtin.shell: |
+        bao audit list -format=json | jq -c 'keys'
+        journalctl -t openbao-audit -u openbao -o cat --no-pager | grep -c '"path":"secret/data/upgrade"'
+        grep -c '"path":"secret/data/upgrade"' /var/log/openbao/audit.log
+        journalctl --no-pager | grep -c survives
+      register: _audit
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert the upgrade added the journal's device beside the file's, with no secret in it
+      ansible.builtin.assert:
+        that:
+          - _audit.stdout_lines[0] == '["file/","syslog/"]'
+          - _audit.stdout_lines[1] | int >= 2
+          - _audit.stdout_lines[2] | int > _audit.stdout_lines[1] | int
+          - _audit.stdout_lines[3] == '0'
+        fail_msg: "{{ _audit.stdout_lines }}"
 
     - name: Read the package state and the plugin directory
       ansible.builtin.shell: |

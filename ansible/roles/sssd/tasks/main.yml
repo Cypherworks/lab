@@ -38,6 +38,28 @@
     mode: "0600"
   notify: Restart sssd
 
+- name: Make a directory for the SSSD service's settings
+  become: true
+  ansible.builtin.file:
+    path: /etc/systemd/system/sssd.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Not /etc/default/sssd: unattended-upgrades holds back a changed conffile.
+- name: Log to the journal, where the host's log shipper reads
+  become: true
+  ansible.builtin.copy:
+    content: |
+      [Service]
+      Environment=DEBUG_LOGGER=--logger=journald
+    dest: /etc/systemd/system/sssd.service.d/journal.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart sssd
+
 - name: Point NSS at SSSD for passwd/group
   become: true
   ansible.builtin.lineinfile:
@@ -54,6 +76,7 @@
     name: sssd
     enabled: true
     state: started
+    daemon_reload: true
 
 # These sockets exit 17 beside `services =`; see the README for why it stays.
 - name: Disable the sockets of the responders the monitor starts
