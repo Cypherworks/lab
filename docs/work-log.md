@@ -12,7 +12,7 @@ The `workbench` role masks `getty@tty1`, which had failed and raised an alert. T
 
 The check failed before the change and passes after it. The masking task was applied twice in the scenario's container: it stopped a running prompt, the prompt couldn't be started again, and the second run changed nothing.
 
-The role's whole Molecule scenario passes: the role was applied twice, the second run changed nothing, and every check passed. To save disk, it ran on a copy of the role that kept `/opt`, npm's packages and apt's cache in memory. Nothing else differed. Three earlier runs were stopped because the disk was nearly full, not by a failed check.
+The role's whole Molecule scenario passes with `main` of 28 December merged in, run as CI runs it: the role was applied twice, the second run changed nothing, and every check passed. The script tests, yamllint and ansible-lint on every role pass too.
 
 ### Not tested yet
 
