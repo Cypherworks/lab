@@ -25,10 +25,17 @@
         chdir: "{{ _folder }}/repo"
       changed_when: true
 
-    - name: Build the collection and note the checksums
+    # The later commit is one that the box must not install.
+    - name: Make the collection's repository and note the commit and checksum  # noqa command-instead-of-module
       ansible.builtin.shell: >-
-        ansible-galaxy collection build --force --output-path .. . &&
-        sha256sum ../example-tools-1.0.0.tar.gz | cut -d' ' -f1 | tr -d '\n' > ../collection.sha256 &&
+        git init --quiet && git add . &&
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --allow-empty --message test &&
+        git rev-parse HEAD | tr -d '\n' > ../collection.commit &&
+        git rm --quiet -r plugins &&
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --message later &&
+        tar -czf ../tools.git.tar.gz --transform 's,^.git,tools.git,' .git &&
         sha256sum {{ _files }}/example-helper | cut -d' ' -f1 | tr -d '\n' > ../helper.sha256
       args:
         chdir: "{{ _folder }}/collection"
@@ -38,14 +45,18 @@
   hosts: all
   gather_facts: false
   tasks:
-    - name: Bring the downloads
+    - name: Bring the program
       ansible.builtin.copy:
-        src: "{{ item }}"
+        src: example-helper
         dest: /root/
         mode: "0644"
-      loop:
-        - "{{ test_folder }}/example-tools-1.0.0.tar.gz"
-        - example-helper
+
+    - name: Bring the collection's repository
+      ansible.builtin.unarchive:
+        src: "{{ test_folder }}/tools.git.tar.gz"
+        dest: /root/
+        owner: root
+        group: root
 
     - name: Write the credentials as root's alone
       ansible.builtin.shell: |

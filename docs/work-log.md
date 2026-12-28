@@ -1,5 +1,28 @@
 # Work log
 
+## The deploy box installs without Ansible Galaxy (28 December 2026)
+
+Branch `feat/deploy-box-without-galaxy`.
+
+### What's finished
+
+- `deploy_box` takes its collections from git at fixed commits. Galaxy answered 503 to everything on 28 December, which stopped the box being installed.
+- The role refuses a branch or a tag where it wants a commit.
+- An install of the collections that stops partway is finished on the next run. Before, the next run took it for done.
+- CI's Molecule steps are named after the role they test.
+
+### How it was tested
+
+- The role's Molecule scenario from scratch, ansible-lint, yamllint, and the CI list's own tests.
+
+### Decisions made for you
+
+- `deploy_box_collections` takes `{repo, commit}` and no longer takes tarballs. A commit fixes the contents as a checksum does, and CI already works this way.
+
+### Waiting for Lloyd
+
+1. Will you merge this before the `lab-deploy` pull request that uses it? I recommend it. The older role can't read the new setting.
+
 ## The role that installs the deploy box (28 December 2026)
 
 Branch `feat/deploy-box-role`, on top of `feat/box-asks-tracker`.
