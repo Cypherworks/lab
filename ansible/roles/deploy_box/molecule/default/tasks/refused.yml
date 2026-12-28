@@ -2,6 +2,7 @@
 - name: Expect a refusal because it {{ bad.why }}
   vars:
     _tracker: "{{ bad.vars.deploy_box_tracker_url | default('http://127.0.0.1:8099') }}"
+    _collections: "{{ bad.vars.deploy_box_collections | default([]) }}"
     _token: "{{ bad.vars.deploy_box_tracker_token | default('not-a-real-token') }}"
   block:
     - name: Apply the role
@@ -11,6 +12,7 @@
       vars:
         deploy_box_tracker_url: "{{ _tracker }}"
         deploy_box_tracker_token: "{{ _token }}"
+        deploy_box_collections: "{{ _collections }}"
 
     - name: Note that it was accepted
       ansible.builtin.set_fact:

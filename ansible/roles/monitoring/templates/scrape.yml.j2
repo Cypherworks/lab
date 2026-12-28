@@ -43,6 +43,14 @@ scrape_configs:
       - targets: ["vmalert:8880"]
         labels:
           instance: "{{ monitoring_replica_address or 'vmalert' }}"
+{% if monitoring_log_rules %}
+  # Dead, it counts no logs, and NotLogging fires for every system.
+  - job_name: vmalert-logs
+    static_configs:
+      - targets: ["vmalert-logs:8880"]
+        labels:
+          instance: "{{ monitoring_replica_address or 'vmalert-logs' }}"
+{% endif %}
   - job_name: victorialogs
     static_configs:
       - targets: ["victorialogs:9428"]

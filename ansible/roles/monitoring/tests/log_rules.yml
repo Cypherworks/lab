@@ -3,8 +3,8 @@
 # vmsingle, and feeds VictoriaLogs known lines, some as USG syslog over UDP
 # through the compose's vlagent. Checks each recording rule counts its lines
 # by host into vmsingle, that the firewall's drops are counted and its
-# accepts aren't, and that vmalert-logs and vlagent are left out of the
-# compose when unset. Needs Docker, and internet for the images.
+# accepts aren't, that vmsingle can scrape vmalert-logs, and that it and
+# vlagent are left out when unset. Needs Docker, and internet for the images.
 # From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/log_rules.yml
@@ -52,6 +52,17 @@
       udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
       for line in usg:
           udp.sendto(line.encode(), ("vlagent", 514))
+    _scraped: |
+      import json, time, urllib.parse, urllib.request
+      url = "http://vmsingle:8428/api/v1/query?" + urllib.parse.urlencode({"query": 'up{job="vmalert-logs"}'})
+      up = []
+      for _ in range(45):
+          with urllib.request.urlopen(url, timeout=10) as answer:
+              up = [[r["metric"]["instance"], r["value"][1]] for r in json.load(answer)["data"]["result"]]
+          if up and up[0][1] == "1":
+              break
+          time.sleep(2)
+      print(json.dumps(up))
     _recorded: |
       import json, time, urllib.parse, urllib.request
       url = "http://vmsingle:8428/api/v1/export?" + urllib.parse.urlencode({"match[]": '{__name__=~"test_.*"}'})
@@ -87,6 +98,11 @@
         _with: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_rules) | from_yaml }}"
         _without: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2') | from_yaml }}"
 
+    - name: Render the scrape config with and without log rules
+      ansible.builtin.set_fact:
+        _scrape_with: "{{ lookup('ansible.builtin.template', '../templates/scrape.yml.j2', template_vars=_rules) }}"
+        _scrape_without: "{{ lookup('ansible.builtin.template', '../templates/scrape.yml.j2') | from_yaml }}"
+
     - name: Create the working directory
       ansible.builtin.file:
         path: "{{ _dir }}"
@@ -97,6 +113,12 @@
       ansible.builtin.copy:
         content: "{{ lookup('ansible.builtin.template', '../templates/log-rules.yml.j2', template_vars=_rules) }}"
         dest: "{{ _dir }}/log-rules.yml"
+        mode: "0644"
+
+    - name: Write the role's scrape config
+      ansible.builtin.copy:
+        content: "{{ _scrape_with }}"
+        dest: "{{ _dir }}/scrape.yml"
         mode: "0644"
 
     - name: Run the stack and count
@@ -131,9 +153,11 @@
           delay: 2
           changed_when: false
 
-        - name: Start vmsingle as the compose names it
+        - name: Start vmsingle as the compose names it, scraping as vmagent does
           ansible.builtin.command: >-
-            docker run -d --name {{ _vm }} --network {{ _net }} --network-alias vmsingle {{ monitoring_vmsingle_image }}
+            docker run -d --name {{ _vm }} --network {{ _net }} --network-alias vmsingle
+            -v {{ _dir }}/scrape.yml:/scrape.yml:ro {{ monitoring_vmsingle_image }}
+            -promscrape.config=/scrape.yml
           changed_when: true
 
         - name: Start vmalert-logs with the compose's image, rules file and command
@@ -161,6 +185,12 @@
           register: _recorded_out
           changed_when: false
 
+        - name: Wait for vmalert-logs to answer its scrape
+          ansible.builtin.command:
+            argv: [docker, run, --rm, --network, "{{ _net }}", python:3.13-alpine, python3, -c, "{{ _scraped }}"]
+          register: _scraped_out
+          changed_when: false
+
         - name: Keep vmalert-logs' log for a failure
           ansible.builtin.command: docker logs --tail 20 {{ _vmalert }}
           register: _vmalert_log
@@ -183,6 +213,8 @@
       ansible.builtin.assert:
         that:
           - "'vmalert-logs' not in _without.services"
+          - _scraped_out.stdout | from_json == [['vmalert-logs', '1']]
+          - "'vmalert-logs' not in _scrape_without.scrape_configs | map(attribute='job_name')"
           - _seen.get('test_ssh_failures|a') == 3
           - _seen.get('test_ssh_failures|b') == 2
           - "'test_ssh_failures|c' not in _seen"
@@ -193,4 +225,6 @@
           - _with.services.victorialogs.ports is not defined
           - _with.services.victorialogs.command | select('search', 'syslog') | list == []
           - "'vlagent' not in _without.services"
-        fail_msg: "{{ _recorded_out.stdout }} {{ _vmalert_log.stdout_lines | default([]) }} {{ _vmalert_log.stderr_lines | default([]) }}"
+        fail_msg: >-
+          {{ _recorded_out.stdout }} up: {{ _scraped_out.stdout }}
+          {{ _vmalert_log.stdout_lines | default([]) }} {{ _vmalert_log.stderr_lines | default([]) }}

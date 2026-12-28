@@ -38,8 +38,8 @@ provisioner:
         deploy_box_environment: {EXAMPLE_PROFILE: example}
         deploy_box_poll_seconds: 1
         deploy_box_collections:
-          - url: file:///root/example-tools-1.0.0.tar.gz
-            sha256: "{{ lookup('ansible.builtin.file', test_folder ~ '/collection.sha256') }}"
+          - repo: file:///root/tools.git
+            commit: "{{ lookup('ansible.builtin.file', test_folder ~ '/collection.commit') }}"
         deploy_box_binaries:
           - name: example-helper
             url: file:///root/example-helper

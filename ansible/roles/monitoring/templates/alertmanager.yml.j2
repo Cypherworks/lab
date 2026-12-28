@@ -46,6 +46,7 @@ route:
       receiver: discard
     - matchers: ['severity="critical"']
       receiver: critical
+      group_wait: {{ monitoring_alertmanager_critical_wait }}
       # One outage takes many targets down at once: one post per alert name.
       group_by: [alertname]
     - matchers: ['severity="warning"'{% if monitoring_alertmanager_intake_urls %}, 'triage="notify"'{% endif %}]

@@ -60,7 +60,8 @@ groups:
 {% endif %}
 
       - alert: DiskFilling
-        expr: 100 * (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes) > {{ monitoring_disk_used_percent }}
+        # A VM's config mount is the pool again, under another name.
+        expr: 100 * (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs",mountpoint!~"/var/lib/incus/devices/[^/]+/config[.]mount"} / node_filesystem_size_bytes) > {{ monitoring_disk_used_percent }}
         for: 10m
         labels:
           severity: warning

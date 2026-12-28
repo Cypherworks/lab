@@ -17,6 +17,15 @@
     that: deploy_box_tracker_url is match('https://[^/@]+/?$|http://127\.0\.0\.1(:[0-9]+)?/?$')
     fail_msg: "deploy_box_tracker_url must use https: its answers decide what runs."
 
+- name: Require each collection at a commit, which can't be moved as a tag can
+  vars:
+    _loose: "{{ deploy_box_collections | rejectattr('commit', 'match', '^[0-9a-f]{40}$') | list }}"
+  ansible.builtin.assert:
+    that: _loose | length == 0
+    fail_msg: >-
+      deploy_box_collections: {{ _loose | map(attribute='commit') | join(', ') }}
+      isn't a full commit.
+
 - name: Read the commit to deploy  # noqa command-instead-of-module
   ansible.builtin.command:
     argv: [git, -C, "{{ deploy_box_code_repo }}", rev-parse, HEAD]

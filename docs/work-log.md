@@ -1,5 +1,83 @@
 # Work log
 
+## Fewer repeat alerts from one fault (28 December 2026)
+
+Branch `feat/quieter-outages`. Every alert was checked for others that the same fault sets off. The tracker will link those. These are the parts that belong in the generic monitoring role.
+
+### What's finished
+
+- `monitoring_alertmanager_critical_wait` sets how long a new critical waits before it's posted. The tracker still hears at once, so it can silence an alarm whose cause it knows. The default stays at 10 seconds.
+- `DiskFilling` leaves out each VM's config mount, as `FilesystemReadOnly` already does. That mount is the node's storage pool again, so one full pool raised an alarm for itself and for every VM.
+- vmalert-logs is scraped, as the job `vmalert-logs`. When it dies no logs are counted, `NotLogging` fires for every system, and until now nothing named the cause.
+
+### How it was tested
+
+- Each change had a failing test first: `critical_wait.yml` on real Alertmanager, `filesystem_readonly.yml` in promtool, and `log_rules.yml` with a real vmsingle scraping vmalert-logs.
+- The role's `warning_wait`, `alert_timing`, `not_logging`, `discord`, `triage_intake` and `replication` tests pass, and `ansible-lint` passes on its `basic` profile.
+- With the new Discord wording merged in, `critical_wait`, `warning_wait`, `alert_text`, `discord`, `triage_intake` and `filesystem_readonly` were run again and pass.
+- Not tried on the live lab.
+
+### Decisions made for you
+
+- The role's default wait didn't change, so another site sees no difference. `lab-deploy` has to set it to `60s`, the wait already agreed.
+- `AlertDeliveryFailing` in `lab-deploy` counts the jobs `alertmanager` and `vmalert` and expects four. The new job has a name of its own so that count stays right.
+
+### Waiting for a decision
+
+1. Will you merge this? I recommend it. It's safe before the tracker's linking change, as the wait stays at 10 seconds until `lab-deploy` sets it.
+
+## Alertmanager's Discord posts read like the tracker's (28 December 2026)
+
+Branch `feat/simpler-alert-messages`. Lloyd asked for every Discord message to be as simple as the "Needs you" ones. The tracker's own messages are done in `kiosk-dashboard`, on `feat/clearer-discord-messages`. This does the posts Alertmanager sends itself, which are mostly the criticals.
+
+### What's finished
+
+- A post starts with "Needs you:" or "Resolved:" and the problem, then the alert's name and severity, then the rule's description.
+- A resolve doesn't repeat the description of what was wrong.
+- A group lists only the alerts still firing, and counts only those. Before, it counted the ones that had cleared too.
+- What's hidden from Discord hasn't changed.
+
+### How it was tested
+
+- `tests/alert_text.yml` is new. It renders six kinds of message with Alertmanager's own `amtool` and compares each one whole. It failed on the old text first.
+- `tests/discord.yml`, `triage_intake.yml` and `warning_wait.yml` pass on a real Alertmanager.
+
+### Decisions made for you
+
+- A critical can't link to its ticket, since Alertmanager doesn't know the ticket's number when it posts.
+
+### Not tested
+
+- How the posts look in Discord itself.
+- CI doesn't run any of the monitoring role's tests, this one included. They were run on the workbench.
+
+### Waiting for Lloyd
+
+1. Will you merge this, then run `playbooks/monitoring.yml` from `lab-deploy`? I recommend it. It needs no new settings.
+
+## The deploy box installs without Ansible Galaxy (28 December 2026)
+
+Branch `feat/deploy-box-without-galaxy`.
+
+### What's finished
+
+- `deploy_box` takes its collections from git at fixed commits. Galaxy answered 503 to everything on 28 December, which stopped the box being installed.
+- The role refuses a branch or a tag where it wants a commit.
+- An install of the collections that stops partway is finished on the next run. Before, the next run took it for done.
+- CI's Molecule steps are named after the role they test.
+
+### How it was tested
+
+- The role's Molecule scenario from scratch, ansible-lint, yamllint, and the CI list's own tests.
+
+### Decisions made for you
+
+- `deploy_box_collections` takes `{repo, commit}` and no longer takes tarballs. A commit fixes the contents as a checksum does, and CI already works this way.
+
+### Waiting for Lloyd
+
+1. Will you merge this before the `lab-deploy` pull request that uses it? I recommend it. The older role can't read the new setting.
+
 ## The role that installs the deploy box (28 December 2026)
 
 Branch `feat/deploy-box-role`, on top of `feat/box-asks-tracker`.

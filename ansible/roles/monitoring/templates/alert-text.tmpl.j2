@@ -3,18 +3,31 @@
    credentials, path or query. A link keeps its host only when it is plainly
    scheme://name[:port][/?#...] with a name starting with a letter; any other
    text with :// becomes [link], and IPv4 and IPv6 addresses become [address].
-   Text with no :// is otherwise sent as the rule wrote it. #}
+   Text with no :// is otherwise sent as the rule wrote it.
+
+   A message is laid out as the incident tracker's are: the problem, then the
+   alert's name and severity, then what's known. A group shows only the alerts
+   still firing, and a resolve doesn't repeat what was wrong. #}
 {% raw %}
 {{ define "lab.redact" -}}
 {{ . | reReplaceAll `(?i)\b[a-z][a-z0-9+.-]*://([a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*)(?::\d+)?(?:[/?#]\S*)?([.,;)]*(?:\s|$))` "${1}${2}" | reReplaceAll `\S*://\S*` "[link]" | reReplaceAll `\d{1,3}(\.\d{1,3}){3}(:\d+)?` "[address]" | reReplaceAll `(?i)(?:[0-9a-f]{1,4}:){6}\[address\]|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?` "[address]" }}
 {{- end }}
 
 {{ define "lab.title" -}}
-{{ if eq .Status "resolved" }}Resolved: {{ end }}{{ template "lab.redact" (or .CommonAnnotations.summary .CommonLabels.alertname) }}{{ if gt (len .Alerts) 1 }} ({{ len .Alerts }}){{ end }}
+{{ $shown := .Alerts }}{{ if eq .Status "firing" }}{{ $shown = .Alerts.Firing }}{{ end -}}
+{{ if eq .Status "resolved" }}Resolved: {{ else }}Needs you: {{ end }}
+{{- if eq (len $shown) 1 }}{{ template "lab.redact" (or (index $shown 0).Annotations.summary .CommonLabels.alertname) }}
+{{- else }}{{ template "lab.redact" (or .CommonAnnotations.summary .CommonLabels.alertname) }} ({{ len $shown }}){{ end }}
 {{- end }}
 
 {{ define "lab.message" -}}
-{{ if eq (len .Alerts) 1 }}{{ template "lab.redact" .CommonAnnotations.description }}{{ else }}{{ range .Alerts }}{{ template "lab.redact" .Annotations.summary }}
-{{ end }}{{ end }}
+{{ $shown := .Alerts }}{{ if eq .Status "firing" }}{{ $shown = .Alerts.Firing }}{{ end -}}
+{{ template "lab.redact" .CommonLabels.alertname }}{{ with .CommonLabels.severity }} · {{ . }}{{ end }}
+{{- if gt (len $shown) 1 }}
+{{ range $shown }}
+- {{ template "lab.redact" .Annotations.summary }}{{ end }}
+{{- else if eq .Status "firing" }}{{ with (index $shown 0).Annotations.description }}
+
+{{ template "lab.redact" . }}{{ end }}{{ end }}
 {{- end }}
 {% endraw %}
