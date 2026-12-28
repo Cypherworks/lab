@@ -145,6 +145,7 @@ All modules require Terraform `>= 1.10` and provider `filipowm/unifi` `1.0.0`.
 
 | Script | Purpose |
 |--------|---------|
+| [`already-passed.py`](scripts/already-passed.py) | Say whether every CI job already passed on this commit in its pull request, so `main` doesn't run them again. |
 | [`flash-pi.sh`](scripts/flash-pi.sh) | Write an Ubuntu arm64 image to SD/USB and inject headless cloud-init for a Raspberry Pi. macOS only. |
 | [`flash-x86.sh`](scripts/flash-x86.sh) | Build an Ubuntu 24.04 autoinstall USB/ISO: one generic unattended image for the headless x86 nodes, or the `sheepdip` profile for the air-gapped scanning station. macOS only. |
 | [`provision-poller.sh`](scripts/provision-poller.sh) | Wait for freshly-flashed hosts to answer SSH and run a smoke check. |

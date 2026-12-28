@@ -12,9 +12,27 @@ on:
     branches: [main]
 
 jobs:
+  already-passed:
+    # Says yes on main if the commit passed all this in its pull request.
+    if: github.event_name == 'push'
+    runs-on: lab
+    timeout-minutes: 5
+    outputs:
+      answer: ${{ steps.look.outputs.answer }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - id: look
+        run: scripts/already-passed.py pr.yml >>"$GITHUB_OUTPUT"
+        env:
+          FORGE_TOKEN: ${{ github.token }}
+
   pre-commit:
     # gitleaks, SOPS-encrypted guard, YAML validity, whitespace/EOF — the same
     # guardrails as the local pre-commit hooks, enforced on every PR.
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -26,6 +44,8 @@ jobs:
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
 
   ansible-lint:
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -42,6 +62,8 @@ jobs:
       - run: ansible-lint
 
   shellcheck:
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -52,6 +74,8 @@ jobs:
           scandir: ./scripts
 
   yamllint:
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -65,6 +89,8 @@ jobs:
 
   go-tests:
     # The programs in automation/ and the wol role: format, vet and tests.
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: lab
     timeout-minutes: 15
     steps:
@@ -90,6 +116,8 @@ jobs:
 
   forgejo-runs:
     # Checks what the deploy box relies on against a real Forgejo.
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: docker
     timeout-minutes: 15
     steps:
@@ -107,6 +135,8 @@ jobs:
 
   molecule:
     # Applies each role twice in systemd containers, then checks the result.
+    needs: already-passed
+    if: ${{ !cancelled() && needs.already-passed.outputs.answer != 'yes' }}
     runs-on: docker
     timeout-minutes: 45
     steps:
