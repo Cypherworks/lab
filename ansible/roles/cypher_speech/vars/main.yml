@@ -1,0 +1,4 @@
+---
+_cypher_speech_moods: [usual, warm, witty, sarcastic, dark, irritated, angry, serious]
+_cypher_speech_address: '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!\Z)|\Z)){4}\Z'
+_cypher_speech_folder: /opt/cypher-speech/{{ cypher_speech_source_version }}

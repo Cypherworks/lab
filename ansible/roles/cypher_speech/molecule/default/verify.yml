@@ -1,0 +1,197 @@
+---
+# Tries the service from where it may be asked and from where it mayn't.
+- name: Check who can ask
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _ask: >-
+      docker exec {{ item.from }} curl --silent --insecure --max-time 5
+      --output /dev/null --write-out '%{http_code}'
+      --header 'Authorization: Bearer {{ item.token }}'
+      --header 'Content-Type: application/json'
+      --data '{"text":"Welcome home.","mood":"warm"}' https://172.30.58.11:8444/say
+    _token: not-a-real-token-0123456789-0123456789
+  tasks:
+    - name: Ask as the page, without the token, and as a stranger with it
+      ansible.builtin.command: "{{ _ask }}"
+      loop:
+        - {from: cypher-speech-page, token: "{{ _token }}", says: "200"}
+        - {from: cypher-speech-page, token: wrong, says: "401"}
+        - {from: cypher-speech-stranger, token: "{{ _token }}", says: "000"}
+      register: _asked
+      changed_when: false
+      failed_when: _asked.stdout != item.says
+
+# Something has to listen there, or a connection would fail anyway.
+- name: Give the container somewhere to go
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Listen as the page
+      ansible.builtin.command: docker exec --detach cypher-speech-page nc -l -k -p 8080
+      changed_when: true
+
+    - name: Reach it as the stranger
+      ansible.builtin.command: docker exec cypher-speech-stranger nc -z -w 2 172.30.58.20 8080
+      register: _reached
+      changed_when: false
+      until: _reached.rc == 0
+      retries: 5
+      delay: 1
+
+- name: Check the container
+  hosts: cypher-speech-test
+  gather_facts: false
+  tasks:
+    - name: Try to get out as the service, root and somebody else
+      ansible.builtin.shell: >-
+        for user in cypher-speech root nobody; do
+        runuser -u $user -- nc -z -w 2 172.30.58.20 8080 && exit 1;
+        done; true
+      changed_when: false
+
+    - name: Try to read his voice as somebody else
+      ansible.builtin.command: runuser -u nobody -- cat /var/lib/cypher-speech/voice/usual.safetensors
+      register: _read
+      changed_when: false
+      failed_when: _read.rc == 0 or 'Permission denied' not in _read.stderr
+
+    - name: Check who can read the token, and who can change the program
+      ansible.builtin.shell: |
+        stat -c '%U %a' /etc/cypher-speech/token
+        find /opt/cypher-speech /models /var/lib/cypher-speech ! -user root -o ! -type l -perm /022 | head -3
+      register: _files
+      changed_when: false
+      failed_when: _files.stdout != 'cypher-speech 400'
+
+    - name: Check the user, and that the token isn't in the journal
+      ansible.builtin.shell: |
+        ps -o user:20= -p "$(systemctl show --property=MainPID --value cypher-speech)"
+        journalctl --no-pager | grep -c 'not-a-rea[l]'
+      register: _runs
+      changed_when: false
+      failed_when: _runs.stdout_lines != ['cypher-speech', '0']
+
+- name: Check what's refused, and that it changes nothing
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _bad:
+      - {says: cypher_speech_source_version, change: {cypher_speech_source_version: main}}
+      - {says: cypher_speech_source_repo, change: {cypher_speech_source_repo: ""}}
+      - {says: cypher_speech_token, change: {cypher_speech_token: too-short-to-be-one}}
+      - {says: cypher_speech_token, change: {cypher_speech_token: "not a real token 0123456789 0123456789"}}
+      - {says: cypher_speech_clients, change: {cypher_speech_clients: []}}
+      - {says: cypher_speech_clients, change: {cypher_speech_clients: [192.0.2.0/24]}}
+      - {says: cypher_speech_tls_cert, change: {cypher_speech_tls_cert: ""}}
+      - {says: warm.safetensors, change: {cypher_speech_voice: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/few"}}
+      - {says: usual.safetensors, change: {cypher_speech_voice: /nowhere}}
+  tasks:
+    - name: Deploy with each of them
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}
+          - --extra-vars={{ item.change | to_json }}
+          - "{{ playbook_dir }}/converge.yml"
+      environment:
+        ANSIBLE_NOCOLOR: "1"
+      loop: "{{ _bad }}"
+      loop_control:
+        label: "{{ item.says }}"
+      register: _refused
+      changed_when: false
+      failed_when: >-
+        _refused.rc == 0 or item.says not in _refused.stderr
+        or _refused.stdout is search('changed=[1-9]')
+        or (_refused.stdout ~ _refused.stderr) is search('too-short-to|not a real')
+
+- name: Check a control node without the voice, a new version and a bad model
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _folder: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    _play: ansible-playbook --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }} {{ playbook_dir }}/converge.yml
+  tasks:
+    - name: Deploy from a machine that doesn't have his voice
+      ansible.builtin.command: "{{ _play }} --extra-vars=cypher_speech_voice="
+      register: _without
+      changed_when: false
+      failed_when: _without.rc != 0 or _without.stdout is search('changed=[1-9]')
+
+    - name: Age apt's lists and take away its way out, as on the next day
+      ansible.builtin.command: docker exec cypher-speech-test find /var/lib/apt -exec touch -d '3 days ago' {} +
+      changed_when: true
+
+    - name: Leave a file of an older model, and other settings
+      ansible.builtin.command: >-
+        docker exec cypher-speech-test sh -c 'echo old > /models/hearing/old.json; echo old > /models/english.yaml'
+      changed_when: true
+
+    - name: Try the same version without changing anything
+      ansible.builtin.command: "{{ _play }} --check"
+      changed_when: false
+
+    - name: Deploy it again
+      ansible.builtin.command: "{{ _play }}"
+      changed_when: true
+
+    - name: Look for what was left there
+      ansible.builtin.command: docker exec cypher-speech-test sh -c 'ls /models/hearing; cat /models/english.yaml'
+      register: _models
+      changed_when: false
+      failed_when: "'old' in _models.stdout"
+
+    - name: Try another version without changing anything
+      ansible.builtin.command: "{{ _play }} --check --extra-vars=cypher_speech_source_version={{ lookup('ansible.builtin.file', _folder ~ '/next') }}"
+      register: _tried
+      changed_when: false
+      failed_when: _tried.rc != 0 or 'would be put together' not in _tried.stdout
+      when: not lookup('ansible.builtin.env', 'CYPHER_TEST_REPO')
+
+    - name: Deploy another version
+      ansible.builtin.command: "{{ _play }} --extra-vars=cypher_speech_source_version={{ lookup('ansible.builtin.file', _folder ~ '/next') }}"
+      changed_when: false
+      when: not lookup('ansible.builtin.env', 'CYPHER_TEST_REPO')
+
+    - name: Look for the old one, and for anything left on the control node
+      ansible.builtin.shell: >-
+        docker exec cypher-speech-test ls /opt/cypher-speech | wc -l;
+        ls -d "${TMPDIR:-/tmp}"/cypher-speech-build-* 2>/dev/null | wc -l
+      register: _left
+      changed_when: false
+      failed_when: _left.stdout_lines | map('trim') | list != ['1', '0']
+
+    - name: Deploy a model that isn't the one expected
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}
+          - "--extra-vars={{ {'cypher_speech_model': _other} | to_json }}"
+          - "{{ playbook_dir }}/converge.yml"
+      vars:
+        _other: [{name: other, url: "file://{{ _folder }}/other-model", sha256: "{{ '0' * 64 }}"}]
+      register: _wrong
+      changed_when: false
+      failed_when: _wrong.rc == 0 or 'checksum' not in _wrong.stderr ~ _wrong.stdout
+
+- name: Check a service that can't start fails the run
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Deploy a voice that isn't one
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}
+          - --extra-vars=cypher_speech_voice={{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/spoiled
+          - --extra-vars=cypher_speech_starts_within=15
+          - "{{ playbook_dir }}/converge.yml"
+      register: _broken
+      changed_when: false
+      failed_when: _broken.rc == 0 or 'Its journal' not in _broken.stderr
+
+    - name: Look for any part of the token in what that printed
+      ansible.builtin.assert:
+        that: "'not-a-real' not in _broken.stdout ~ _broken.stderr"
+        quiet: true

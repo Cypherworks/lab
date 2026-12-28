@@ -1,0 +1,36 @@
+---
+- name: Start it, now and at every boot
+  become: true
+  ansible.builtin.systemd_service:
+    name: cypher-speech
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Restart it if it's older than anything it reads
+  ansible.builtin.include_role:
+    name: cypher
+    tasks_from: fresh
+  vars:
+    _cypher_unit: cypher-speech
+    _cypher_reads:
+      - /opt/cypher-speech/{{ cypher_speech_source_version }}/complete
+      - /models
+      - /var/lib/cypher-speech/voice
+      - /etc/cypher-speech
+      - /etc/systemd/system/cypher-speech.service
+      - "{{ cypher_speech_tls_cert }}"
+      - "{{ cypher_speech_tls_key }}"
+
+# It listens once it has said something in each of his moods.
+- name: Wait until it can speak
+  block:
+    - name: Wait for its port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ cypher_speech_port }}"
+        timeout: "{{ cypher_speech_starts_within }}"
+  rescue:
+    - name: Say where to look
+      ansible.builtin.fail:
+        msg: cypher-speech didn't begin to listen. Its journal on this host says why.

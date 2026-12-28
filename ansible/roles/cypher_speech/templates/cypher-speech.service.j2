@@ -1,0 +1,40 @@
+# Managed by Ansible (cypher_speech). Without the firewall, it doesn't run.
+[Unit]
+Description=Cypher's own voice
+Wants=network-online.target
+After=network-online.target nftables.service
+Requires=nftables.service
+
+[Service]
+Type=exec
+User=cypher-speech
+Group=cypher-speech
+WorkingDirectory={{ _cypher_speech_folder }}
+Environment=PYTHONPATH={{ _cypher_speech_folder }}/site-packages PYTHONDONTWRITEBYTECODE=1
+Environment=HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+ExecStart=/usr/bin/python{{ cypher_speech_python }} -m cypher_speech --voice /var/lib/cypher-speech/voice --token-file /etc/cypher-speech/token --listen 0.0.0.0:{{ cypher_speech_port }} --certificate {{ cypher_speech_tls_cert }} --key {{ cypher_speech_tls_key }}
+Restart=always
+RestartSec=5
+# It finishes the line that it's saying.
+TimeoutStopSec=30
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

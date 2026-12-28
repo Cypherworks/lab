@@ -51,6 +51,7 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `go2rtc` | go2rtc camera restream to browsers over MSE, with optional H.264 transcode. |
 | `kiosk` | Fullscreen Chromium kiosk (X11) on a headless Ubuntu host, as a systemd service. |
 | `cypher` | One part of Cypher, a home lab assistant, in a container that can reach only what the part needs. |
+| `cypher_speech` | Cypher's own voice: a speech service in a container that can reach nothing. |
 | `wol` | Wake-on-LAN web app for powering on burst hosts. |
 | `github_runner` | Self-hosted, ephemeral GitHub Actions runner as a container on a Docker host. |
 | `github_jit_runner` | Native GitHub Actions runner that runs one job from a JIT config handed in at runtime, for hosts reset after every job. |

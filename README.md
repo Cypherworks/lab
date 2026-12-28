@@ -97,6 +97,7 @@ Each role has its own README with variables, dependencies, and an example. Roles
 | [`go2rtc`](ansible/roles/go2rtc) | go2rtc camera restream to browsers over MSE, with an optional H.264 transcode, frame rate limit and video filter per stream. |
 | [`kiosk`](ansible/roles/kiosk) | Turn a headless Ubuntu host into a wall-mounted fullscreen Chromium kiosk (X11), managed as a systemd service. |
 | [`cypher`](ansible/roles/cypher) | One part of Cypher, a home lab assistant, in a container that can reach only what the part needs. |
+| [`cypher_speech`](ansible/roles/cypher_speech) | Cypher's own voice: a speech service in a container that can reach nothing. |
 | [`wol`](ansible/roles/wol) | Wake-on-LAN web app for powering on burst hosts, behind the ingress. |
 
 ### CI and control hosts
