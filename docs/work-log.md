@@ -1,5 +1,34 @@
 # Work log
 
+## Alertmanager's Discord posts read like the tracker's (28 December 2026)
+
+Branch `feat/simpler-alert-messages`. Lloyd asked for every Discord message to be as simple as the "Needs you" ones. The tracker's own messages are done in `kiosk-dashboard`, on `feat/clearer-discord-messages`. This does the posts Alertmanager sends itself, which are mostly the criticals.
+
+### What's finished
+
+- A post starts with "Needs you:" or "Resolved:" and the problem, then the alert's name and severity, then the rule's description.
+- A resolve doesn't repeat the description of what was wrong.
+- A group lists only the alerts still firing, and counts only those. Before, it counted the ones that had cleared too.
+- What's hidden from Discord hasn't changed.
+
+### How it was tested
+
+- `tests/alert_text.yml` is new. It renders six kinds of message with Alertmanager's own `amtool` and compares each one whole. It failed on the old text first.
+- `tests/discord.yml`, `triage_intake.yml` and `warning_wait.yml` pass on a real Alertmanager.
+
+### Decisions made for you
+
+- A critical can't link to its ticket, since Alertmanager doesn't know the ticket's number when it posts.
+
+### Not tested
+
+- How the posts look in Discord itself.
+- CI doesn't run any of the monitoring role's tests, this one included. They were run on the workbench.
+
+### Waiting for Lloyd
+
+1. Will you merge this, then run `playbooks/monitoring.yml` from `lab-deploy`? I recommend it. It needs no new settings.
+
 ## The deploy box installs without Ansible Galaxy (28 December 2026)
 
 Branch `feat/deploy-box-without-galaxy`.
