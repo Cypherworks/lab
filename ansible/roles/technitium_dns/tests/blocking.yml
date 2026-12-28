@@ -37,6 +37,7 @@
     technitium_dns_block_list_update_hours: 4
     technitium_dns_web_reverse_proxy_addresses: ["172.30.97.70"]
     technitium_dns_logging_type: FileAndConsole
+    technitium_dns_log_file_days: 3
   tasks:
     - name: Draw this run's admin password
       ansible.builtin.set_fact:
@@ -158,11 +159,12 @@
               - _s.blockListUpdateIntervalHours == 4
               - _s.webServiceReverseProxyAddresses == ['172.30.97.70']
               - _s.loggingType == 'FileAndConsole'
+              - _s.maxLogFileDays == 3
             fail_msg: "{{ _s.dnssecValidation }}, {{ _s.enableBlocking }}, {{ _s.blockingType }}, {{ _s.blockListUrls }}, {{ _s.blockListUpdateIntervalHours }}"
 
         - name: Change the settings the way someone might in the console
           ansible.builtin.uri:
-            url: "{{ _api }}/settings/set?dnssecValidation=false&enableBlocking=false&blockingType=NxDomain&blockListUrls=false&blockListUpdateIntervalHours=48&loggingType=File"
+            url: "{{ _api }}/settings/set?dnssecValidation=false&enableBlocking=false&blockingType=NxDomain&blockListUrls=false&blockListUpdateIntervalHours=48&loggingType=File&maxLogFileDays=9"
             headers: "{{ _auth }}"
           register: _console
           failed_when: _console.json.status != 'ok'
@@ -205,6 +207,7 @@
               - _s.blockListUrls == [_list_url]
               - _s.blockListUpdateIntervalHours == 4
               - _s.loggingType == 'FileAndConsole'
+              - _s.maxLogFileDays == 3
 
         - name: Read what the server wrote to its console
           ansible.builtin.command: docker logs {{ _server }}

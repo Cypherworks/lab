@@ -1,7 +1,8 @@
 ---
 # Two hosts ship to a real VictoriaLogs: Ubuntu 24.04, as the bare-metal hosts
-# run, asks for its audit events and two files in the journal, and Debian 13,
-# as the containers run, takes the role's defaults. The role is applied twice
+# run, asks for its audit events and two files in the journal, of which it
+# keeps 30 seconds, and Debian 13, as the containers run, takes the role's
+# defaults. The role is applied twice
 # and the second run must change nothing. Needs internet for the images and
 # Vector's package. The kernel hands audit events only to the machine's own
 # network namespace, so no container can check that one arrives.
@@ -55,6 +56,8 @@ provisioner:
     host_vars:
       vector-audited:
         vector_audit_to_journal: true
+        vector_journal_keep_size: 200M
+        vector_journal_keep_time: 30s
         vector_journal_files:
           - /var/log/dpkg.log
           - /var/log/example-app/private.log

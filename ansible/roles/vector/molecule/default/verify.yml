@@ -77,6 +77,35 @@
           - _copier.stdout_lines[5] == '0'
         fail_msg: "{{ _copier.stdout_lines }}"
 
+    - name: Rotate the journal around a line, then again once it's too old
+      ansible.builtin.include_tasks: tasks/aged.yml
+
+    - name: Check only the old line went from the host
+      ansible.builtin.assert:
+        that: _aged.stdout_lines == ['1', '0', '1', 'SystemMaxUse=200M']
+        fail_msg: "{{ _aged.stdout_lines }}"
+
+    - name: Ask the store for the line the host deleted
+      ansible.builtin.uri:
+        url: "{{ _query }}?query=_msg:=molecule-aged-{{ _run }}"
+        return_content: true
+      register: _kept
+      until: _kept.content | trim | length > 0
+      retries: 10
+      delay: 3
+
+    - name: Try limits the role must refuse
+      ansible.builtin.include_tasks: tasks/refused.yml
+      vars:
+        _path: /var/log/dpkg.log
+      loop:
+        - {vector_journal_keep_time: three days}
+        - {vector_journal_keep_time: "0"}
+        - {vector_journal_keep_size: 500}
+        - {vector_journal_keep_size: "500M\nStorage=none"}
+      loop_control:
+        loop_var: _limits
+
     - name: Try paths the role must refuse
       ansible.builtin.include_tasks: tasks/refused.yml
       loop:
@@ -109,16 +138,27 @@
       retries: 20
       delay: 3
 
+    - name: Do the same to the journal with no limit
+      ansible.builtin.include_tasks: tasks/aged.yml
+      vars:
+        _run: unlimited
+
+    - name: Check it kept the old line
+      ansible.builtin.assert:
+        that: _aged.stdout_lines == ['1', '1', '1']
+        fail_msg: "{{ _aged.stdout_lines }}"
+
     - name: Read what the role left off
       ansible.builtin.shell: |
         ls /etc/systemd/system/multi-user.target.wants | grep -c '^journal-file@'
         ls /etc/systemd/system/sockets.target.wants | grep -c journald-audit
         pgrep -c tail
+        ls /etc/systemd/journald.conf.d | grep -c shipped
       register: _plain
       changed_when: false
       failed_when: false
 
     - name: Check it copies no file and no audit event
       ansible.builtin.assert:
-        that: _plain.stdout_lines == ['0', '0', '0']
+        that: _plain.stdout_lines == ['0', '0', '0', '0']
         fail_msg: "{{ _plain.stdout_lines }}"

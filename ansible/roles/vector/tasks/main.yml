@@ -20,6 +20,16 @@
       vector_journal_files takes whole paths under /var/log, with no spaces,
       wildcards or dot directories.
 
+- name: Require a time and a size systemd takes
+  ansible.builtin.assert:
+    that:
+      - vector_journal_keep_time | string is match('^([1-9][0-9]*(s|min|h|day|week|month))?$')
+      - vector_journal_keep_size | string is match('^([1-9][0-9]*[KMG])?$')
+      - "'\n' not in vector_journal_keep_time ~ vector_journal_keep_size"
+    fail_msg: >-
+      vector_journal_keep_time is a number and s, min, h, day, week or month,
+      and vector_journal_keep_size a number and K, M or G.
+
 - name: Download the pinned Vector package
   become: true
   ansible.builtin.get_url:

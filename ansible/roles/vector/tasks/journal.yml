@@ -1,6 +1,7 @@
 ---
 # Bring what doesn't log to the journal into it, where Vector reads: the
-# kernel's audit events, and files that only root may read.
+# kernel's audit events, and files that only root may read. Then limit what
+# the host keeps of it.
 - name: Send audit events to the journal
   become: true
   ansible.builtin.systemd_service:
@@ -53,3 +54,32 @@
     enabled: false
     state: stopped
   loop: "{{ _journal_file_links.files | map(attribute='path') | map('basename') | difference(_journal_file_units) }}"
+
+- name: Make the directory for journald's settings
+  become: true
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: vector_journal_keep_time ~ vector_journal_keep_size != ''
+
+- name: Limit the journal the host keeps
+  become: true
+  ansible.builtin.template:
+    src: journald-shipped.conf.j2
+    dest: /etc/systemd/journald.conf.d/zz-shipped.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: vector_journal_keep_time ~ vector_journal_keep_size != ''
+  notify: Restart journald
+
+- name: Lift the limit where none is set
+  become: true
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d/zz-shipped.conf
+    state: absent
+  when: vector_journal_keep_time ~ vector_journal_keep_size == ''
+  notify: Restart journald

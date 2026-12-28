@@ -29,4 +29,5 @@
          or _s.blockingType != technitium_dns_blocking_type
          or (_s.blockListUrls | default([], true) | sort) != (technitium_dns_block_list_urls | sort)
          or (_s.blockListUpdateIntervalHours | int) != (technitium_dns_block_list_update_hours | int)
-         or _s.loggingType != technitium_dns_logging_type }}
+         or _s.loggingType != technitium_dns_logging_type
+         or (_s.maxLogFileDays | int) != (technitium_dns_log_file_days | int) }}

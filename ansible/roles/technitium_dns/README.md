@@ -71,6 +71,7 @@ The role uses the plain-HTTP port (5380) on loopback, so the firewall should kee
 | `technitium_dns_block_list_update_hours` | `24` | How often they're re-fetched. |
 | `technitium_dns_allowed_domains` | `[]` | Names, with their subdomains, that get past every block list; held exactly, so empty removes any. |
 | `technitium_dns_logging_type` | `File` | Where the server's error and audit log goes: `None`, `File`, `Console` (the journal, for a log shipper) or `FileAndConsole`. |
+| `technitium_dns_log_file_days` | `365` | Days the server keeps its own log files. |
 | `technitium_dns_dnssec_validation` | `true` | DNSSEC validation for recursion. |
 | `technitium_dns_web_reverse_proxy_addresses` | `[]` | Proxies trusted to name the client in a header. |
 | `technitium_dns_sso_authority` | `""` | OpenID Connect issuer; empty leaves SSO alone. |

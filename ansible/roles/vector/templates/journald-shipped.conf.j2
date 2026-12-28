@@ -1,0 +1,10 @@
+# Managed by the vector role. The log store holds these lines, so the host
+# keeps only the recent ones. A day to a file, as only whole files go.
+[Journal]
+{% if vector_journal_keep_size %}
+SystemMaxUse={{ vector_journal_keep_size }}
+{% endif %}
+{% if vector_journal_keep_time %}
+MaxRetentionSec={{ vector_journal_keep_time }}
+MaxFileSec=1day
+{% endif %}

@@ -7,6 +7,24 @@
       ansible.builtin.apt:
         update_cache: true
 
+    - name: Make the directory for journald's settings
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d
+        state: directory
+        mode: "0755"
+
+    # On a disk under 15% free, journald drops old files with no limit set.
+    - name: Keep a full disk from deciding what the journal keeps
+      ansible.builtin.copy:
+        content: "[Journal]\nSystemKeepFree=1M\n"
+        dest: /etc/systemd/journald.conf.d/molecule.conf
+        mode: "0644"
+
+    - name: Load it
+      ansible.builtin.systemd_service:
+        name: systemd-journald
+        state: restarted
+
 - name: Prepare the audited host
   hosts: vector-audited
   gather_facts: false

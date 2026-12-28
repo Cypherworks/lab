@@ -50,6 +50,8 @@ systemd 250 to 257, which covers Ubuntu 24.04 and Debian 13.
 | `vector_stream_fields` | `host,_SYSTEMD_UNIT` | Fields VictoriaLogs groups streams by. |
 | `vector_audit_to_journal` | `false` | Open journald's audit socket, so the kernel's audit events reach the journal and ship. auditd keeps its own log as well. For the machine itself: a container gets no audit events. |
 | `vector_journal_files` | `[]` | Log files under `/var/log` to copy into the journal, and so ship, each line under the file's path as `SYSLOG_IDENTIFIER`. Whole paths, no wildcards. For files Vector's user can't read. |
+| `vector_journal_keep_time` | `""` | How long the host keeps its own journal, as systemd writes it, such as `3day`. Whole files go, one a day, so lines last up to a day longer. |
+| `vector_journal_keep_size` | `""` | How big the host lets its journal grow, such as `500M`. The older lines go first. |
 | `vector_file_sources` | `[]` | Extra file sources: `{ id, path }` (glob). Vector's own user has to be able to read them. |
 
 ## Example
