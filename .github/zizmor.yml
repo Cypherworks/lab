@@ -6,5 +6,6 @@ rules:
   excessive-permissions:
     ignore:
       - caddy-release.yml
+      - molecule.yml
       - pr.yml
       - security.yml

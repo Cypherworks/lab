@@ -1,0 +1,85 @@
+---
+# Skills that other people publish. They run with everything the user may do,
+# so each comes from one commit that someone has read, and none updates itself.
+- name: Check that each pack is pinned to a commit
+  ansible.builtin.assert:
+    that: _commits | reject('match', '^[0-9a-f]{40}$') | list | length == 0
+    fail_msg: >-
+      Give every entry of workbench_plugin_marketplaces, and
+      workbench_gstack_commit, a full commit. A branch or a tag can move.
+  vars:
+    _commits: >-
+      {{ (workbench_plugin_marketplaces | map(attribute='commit') | list)
+         + ([workbench_gstack_commit] if workbench_gstack_commit | length > 0 else []) }}
+
+- name: Create the plugins directory
+  become: true
+  ansible.builtin.file:
+    path: /opt/workbench/plugins
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Claude Code loads these in place. Root's, so a session can't edit them.
+- name: Get each plugin marketplace at its commit
+  become: true
+  ansible.builtin.git:
+    repo: "{{ item.repo }}"
+    dest: "/opt/workbench/plugins/{{ item.name }}"
+    version: "{{ item.commit }}"
+    refspec: "{{ item.commit }}"
+    depth: 1
+  loop: "{{ workbench_plugin_marketplaces }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.commit }}"
+
+- name: Work out the settings that load the plugins
+  ansible.builtin.set_fact:
+    _workbench_plugin_settings: "{{ _workbench_plugin_settings | combine(_this, recursive=True) }}"
+  vars:
+    _this:
+      extraKnownMarketplaces: "{{ {item.name: {'source': {'source': 'directory', 'path': '/opt/workbench/plugins/' ~ item.name}, 'autoUpdate': false}} }}"
+      enabledPlugins: "{{ dict(item.plugins | map('regex_replace', '$', '@' ~ item.name) | product([true])) }}"
+  loop: "{{ workbench_plugin_marketplaces }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Install gstack
+  when: workbench_gstack_commit | length > 0
+  block:
+    - name: Install Bun, which its scripts run on
+      ansible.builtin.include_tasks: archive.yml
+      vars:
+        archive:
+          name: bun
+          version: "{{ workbench_bun_version }}"
+          url: "https://github.com/oven-sh/bun/releases/download/bun-v{{ workbench_bun_version }}/bun-linux-x64.zip"
+          sums: "https://github.com/oven-sh/bun/releases/download/bun-v{{ workbench_bun_version }}/SHASUMS256.txt"
+          commands: [bun-linux-x64/bun]
+
+    - name: Install its installer
+      become: true
+      ansible.builtin.copy:
+        src: install-gstack.sh
+        dest: /opt/workbench/install-gstack.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install it for the user
+      become: true
+      ansible.builtin.command:
+        argv: "{{ _run + (workbench_gstack_settings | dictsort | map('join', '=') | list) }}"
+      vars:
+        _run:
+          - runuser
+          - -u
+          - "{{ workbench_user }}"
+          - --
+          - env
+          - "HOME={{ _workbench_account.home }}"
+          - /opt/workbench/install-gstack.sh
+          - "{{ workbench_gstack_commit }}"
+      register: _workbench_gstack
+      changed_when: _workbench_gstack.stdout | length > 0

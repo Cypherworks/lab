@@ -1,5 +1,30 @@
 # Work log
 
+## The workbench role installs other people's skills, pinned (29 December 2026)
+
+Branch `feat/workbench-agent-skills`, from `main`. `lab-deploy`'s branch of the same name says which skills, and the hooks in `Claude-Config` get them used.
+
+### What's finished
+
+- `workbench_plugin_marketplaces` puts Claude Code plugins in `/opt/workbench/plugins`, owned by root, each at one commit. The role adds the settings that load them to the managed ones.
+- `workbench_gstack_commit` installs gstack's core skills for the user, with Bun, which its scripts need. Its hooks, telemetry, update check, reviews by another vendor's model and updater are off.
+- Anything but a full commit is refused, since a branch or tag can move.
+
+### How it was tested
+
+- The new tasks were applied twice in the scenario's own image, and the second run changed nothing. Then the scenario's new checks passed: a session loads the plugin and gstack, not gstack's updater, the plugin files are root's, and a branch name is refused.
+- The checks failed first, against the role without the change.
+- Starting a gstack skill with those settings opened no network connection, by `strace`. That was one skill, `review`.
+
+### Not tested, or unsure
+
+- The whole Molecule scenario wasn't run here, as its toolchain might not fit in the 6 GB free on the workbench. CI runs it on the pull request.
+- gstack takes 650 MB, most of it for browser tools that the core skills don't use.
+
+### Waiting for Lloyd
+
+Nothing but the merge. This one goes in before `lab-deploy`'s.
+
 ## Shipped logs can be kept for days, not months (28 December 2026)
 
 Branch `feat/limit-local-logs`, on top of `feat/ship-all-logs`.
