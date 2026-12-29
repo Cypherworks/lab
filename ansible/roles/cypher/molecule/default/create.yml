@@ -16,6 +16,7 @@
       cypher-test-research: 172.30.57.16
       cypher-test-coder: 172.30.57.17
       cypher-test-optimiser: 172.30.57.18
+      cypher-test-builder: 172.30.57.19
       cypher-test-outside: 172.30.57.20
   tasks:
     - name: Make the private network

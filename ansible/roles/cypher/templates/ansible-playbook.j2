@@ -1,0 +1,9 @@
+#!/usr/bin/python{{ _cypher_python }} -IWignore
+# Managed by Ansible (cypher). It's for Builder, with the packages it pins.
+import sys
+
+sys.path.insert(0, "{{ _cypher_ansible }}")
+
+from ansible.cli.playbook import main
+
+main()

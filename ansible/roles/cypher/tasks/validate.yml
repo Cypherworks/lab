@@ -7,7 +7,7 @@
     quiet: true
   loop:
     - ok: "{{ cypher_part in ['database'] + _cypher_logins | list }}"
-      says: cypher_part must be database, gate, collector, cypher, notifier, research, coder or optimiser.
+      says: cypher_part must be database, gate, collector, cypher, notifier, research, coder, optimiser or builder.
     - ok: "{{ cypher_source_repo | length > 0 and cypher_source_version is match('^[0-9a-f]{40}\\Z') }}"
       says: Set cypher_source_repo, and cypher_source_version to a full commit.
     - ok: "{{ cypher_database_address is match(_cypher_address) }}"
@@ -39,7 +39,8 @@
       says: >-
         cypher_database_clients needs an IPv4 address and a password of at
         least 20 characters, with no spaces, for each part, by its name. Only
-        notifier, research, coder and optimiser may be left out.
+        notifier, research, coder, optimiser and builder may be left
+        out.
   loop_control:
     label: "{{ item.says }}"
   when: cypher_part == 'database'
@@ -62,6 +63,23 @@
         {{ (cypher_part != 'cypher' or cypher_access_proxies | length > 0)
            and cypher_access_proxies | reject('match', _cypher_address) | list == [] }}
       says: cypher_access_proxies must list each address in full, with no ranges.
+    - ok: "{{ cypher_part != 'builder' or cypher_secrets['ssh-key'] | default('') | length > 0 }}"
+      says: Builder needs cypher_secrets to have an ssh-key.
+    - ok: >-
+        {{ cypher_part != 'builder'
+           or (cypher_playbooks_repo | length > 0 and cypher_playbooks_version is match('^[0-9a-f]{40}\Z')) }}
+      says: Set cypher_playbooks_repo, and cypher_playbooks_version to a full commit.
+    # Git shows its address to every user of the control node.
+    - ok: "{{ cypher_playbooks_repo is not match('(?i)https?://([^/]*@|.*[?])') }}"
+      says: cypher_playbooks_repo mustn't have a token in it. Use SSH, or one of Git's credential helpers.
+    # It becomes part of a path, and of options for ssh.
+    - ok: >-
+        {{ cypher_playbooks_folder is match('^([A-Za-z0-9_-][A-Za-z0-9._-]*(/(?!\Z)|\Z))*\Z') }}
+      says: cypher_playbooks_folder must be a folder inside the repository, or nothing.
+    - ok: >-
+        {{ cypher_part != 'builder' or (cypher_known_hosts is sequence and cypher_known_hosts is not string
+           and cypher_known_hosts | length > 0 and cypher_known_hosts | reject('match', _cypher_known_host) | list == []) }}
+      says: cypher_known_hosts must list each test host's own key, as a line of known_hosts.
     - ok: >-
         {{ cypher_hosts is mapping
            and cypher_hosts | list | reject('match', _cypher_name) | list == []
@@ -74,7 +92,7 @@
 
 # On its own, because Ansible shows the line it was reading when that fails.
 - name: Check the private names
-  when: cypher_part in ['collector', 'cypher', 'notifier', 'research', 'coder', 'optimiser']
+  when: cypher_part in ['collector', 'cypher', 'notifier', 'research', 'coder', 'optimiser', 'builder']
   block:
     - name: Look at them
       no_log: true

@@ -1,6 +1,6 @@
 ---
-# Eight Debian 13 systemd containers, one per part of Cypher, run the role
-# twice: the second run must change nothing. A ninth plays all the rest:
+# Nine Debian 13 systemd containers, one per part of Cypher, run the role
+# twice: the second run must change nothing. A tenth plays all the rest:
 # the access proxy, the outbound proxy, monitoring and a stranger. The default
 # driver, with create.yml here, because each needs an address of its own.
 #
@@ -24,6 +24,7 @@ platforms:
   - name: cypher-test-research
   - name: cypher-test-coder
   - name: cypher-test-optimiser
+  - name: cypher-test-builder
 
 # The role is used by path from the lab checkout, not installed from Galaxy.
 prerun: false
@@ -48,6 +49,7 @@ provisioner:
         test_research: 172.30.57.16
         test_coder: 172.30.57.17
         test_optimiser: 172.30.57.18
+        test_builder: 172.30.57.19
         test_outside: 172.30.57.20
         test_repo: ${CYPHER_TEST_REPO}
         test_version: ${CYPHER_TEST_VERSION}
@@ -73,6 +75,7 @@ provisioner:
           research: {address: "{{ test_research }}", password: not-a-real-password-seven}
           coder: {address: "{{ test_coder }}", password: not-a-real-password-eight}
           optimiser: {address: "{{ test_optimiser }}", password: not-a-real-password-nine}
+          builder: {address: "{{ test_builder }}", password: not-a-real-password-ten}
       cypher-test-gate:
         cypher_part: gate
         cypher_database_password: not-a-real-password-two
@@ -150,6 +153,18 @@ provisioner:
           forge:
             service: {url: "https://forge.example.com", token_file: /etc/cypher/secrets/forge-token}
             repositories: {alex/notes: {base: main, about: How things are set up}}
+      cypher-test-builder:
+        cypher_part: builder
+        cypher_database_password: not-a-real-password-ten
+        cypher_secrets: {ssh-key: "{{ lookup('ansible.builtin.file', test_folder ~ '/ssh-key') }}"}
+        cypher_outbound: [{to: ["{{ test_outside }}"], port: 22}]
+        cypher_known_hosts: ["{{ test_outside }} {{ lookup('ansible.builtin.file', test_folder ~ '/host-key.pub') }}"]
+        cypher_playbooks_repo: "{{ test_folder }}/playbooks"
+        cypher_playbooks_version: "{{ lookup('ansible.builtin.file', test_folder ~ '/playbooks-version') }}"
+        cypher_playbooks_folder: lab
+        cypher_settings:
+          playbooks: {say-hello: {file: say-hello.yml}}
+          hosts: {test-01: {address: "{{ test_outside }}", user: automation}}
 
 verifier:
   name: ansible

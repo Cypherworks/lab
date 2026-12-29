@@ -1,0 +1,126 @@
+---
+# What Builder needs beside its program: the Ansible that Cypher pins, and
+# your playbooks at one commit. Both are put together on the control node, and
+# belong to root here, so nothing that runs as Builder can change them.
+- name: Look at the packages this version pins
+  delegate_to: localhost
+  become: false
+  ansible.builtin.stat:
+    path: "{{ _cypher_build.path }}/source/builder/requirements.txt"
+    checksum_algorithm: sha256
+  register: _cypher_pins
+
+- name: Name the folder after what's in it
+  ansible.builtin.set_fact:
+    _cypher_ansible: /opt/cypher-ansible/{{ _cypher_pins.stat.checksum[:16] }}-{{ _cypher_python }}-{{ cypher_goarch }}
+
+- name: Make the folders for Ansible and the playbooks
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: cypher
+    mode: "0750"
+  loop: [/opt/cypher-ansible, "{{ _cypher_ansible }}", /srv/cypher-playbooks, "{{ _cypher_playbooks }}"]
+
+- name: Look for what's there already
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}/.cypher-complete"
+  loop: ["{{ _cypher_ansible }}", "{{ _cypher_playbooks }}"]
+  register: _cypher_there
+
+# uv takes only what the list's checksums allow, and builds nothing.
+- name: Gather Ansible's packages
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - uv
+      - pip
+      - install
+      - --quiet
+      - --require-hashes
+      - "--only-binary=:all:"
+      - --no-deps
+      - --python-version={{ _cypher_python }}
+      - "--python-platform={{ {'amd64': 'x86_64', 'arm64': 'aarch64'}[cypher_goarch] }}-manylinux_2_36"
+      - --target={{ _cypher_build.path }}/ansible
+      - --requirement={{ _cypher_build.path }}/source/builder/requirements.txt
+  changed_when: false
+  when: not _cypher_there.results[0].stat.exists
+
+# The version is a full commit, so Git itself checks what it fetched.
+- name: Check out your playbooks
+  delegate_to: localhost
+  become: false
+  ansible.builtin.git:
+    repo: "{{ cypher_playbooks_repo }}"
+    dest: "{{ _cypher_build.path }}/playbooks"
+    version: "{{ cypher_playbooks_version }}"
+  changed_when: false
+  when: not _cypher_there.results[1].stat.exists
+
+# COPYFILE_DISABLE keeps a Mac from adding files of its own.
+- name: Pack what's missing
+  delegate_to: localhost
+  become: false
+  ansible.builtin.command:
+    argv:
+      - tar
+      - --exclude=.git
+      - -czf
+      - "{{ _cypher_build.path }}/{{ item.name }}.tar.gz"
+      - -C
+      - "{{ _cypher_build.path }}/{{ item.name }}"
+      - .
+  environment:
+    COPYFILE_DISABLE: "1"
+  loop: "{{ _cypher_folders }}"
+  loop_control: &quietly
+    label: "{{ item.name }}"
+  when: not item.there
+  changed_when: false
+
+- name: Unpack it
+  become: true
+  ansible.builtin.unarchive:
+    src: "{{ _cypher_build.path }}/{{ item.name }}.tar.gz"
+    dest: "{{ item.to }}"
+    owner: root
+    group: cypher
+    mode: u=rwX,g=rX,o=
+  loop: "{{ _cypher_folders }}"
+  loop_control: *quietly
+  when: not item.there
+
+# Last, so a run that was cut off unpacks it again.
+- name: Say that it's complete
+  become: true
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ item.to }}/.cypher-complete"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ _cypher_folders }}"
+  loop_control: *quietly
+
+- name: Install the command that Builder runs
+  become: true
+  ansible.builtin.template:
+    src: ansible-playbook.j2
+    dest: /usr/local/bin/ansible-playbook
+    owner: root
+    group: cypher
+    mode: "0750"
+
+- name: Write each test host's own key, so no other machine passes for it
+  become: true
+  ansible.builtin.copy:
+    content: "{{ cypher_known_hosts | join('\n') }}\n"
+    dest: /etc/cypher/known_hosts
+    owner: root
+    group: cypher
+    mode: "0640"

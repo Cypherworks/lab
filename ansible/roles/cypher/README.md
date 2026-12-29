@@ -1,13 +1,14 @@
 # cypher
 
 One part of Cypher, an assistant that watches a home lab, in a container of its
-own. Cypher has eight parts: the database, the gate that decides what may run,
+own. Cypher has nine parts: the database, the gate that decides what may run,
 the collector that reads monitoring, Cypher itself, which serves the page, the
 notifier, which sends a message when something needs you, Research, which looks
-things up on the web, Coder, which writes pull requests, and Optimiser, which
-reviews the week and proposes changes. Each one can reach only what it needs, so
-taking one over doesn't give you the rest. The last four can be left out, and so
-can the gate's approval page.
+things up on the web, Coder, which writes pull requests, Optimiser, which
+reviews the week and proposes changes, and Builder, which runs your playbooks on
+test hosts. Each one can reach only what it needs, so taking one over doesn't
+give you the rest. The last five can be left out, and so can the gate's approval
+page.
 
 ## Requirements
 
@@ -16,6 +17,8 @@ can the gate's approval page.
   through Incus. The firewall allows no SSH unless you list it.
 - Git and Go on the control node, which builds the programs. The Go version has
   to match the one in Cypher's `go.mod`, as nothing is downloaded to fit it.
+- For Builder, also [uv](https://docs.astral.sh/uv/) 0.14.0 or newer on the control
+  node, which gathers the Ansible that Cypher pins, by its checksums.
 - A certificate and key for Postgres, already on the database's host, that name
   its IPv4 address. Postgres has to be able to read the key.
 - A proxy that signs people in, in front of Cypher's page, and of the approval
@@ -28,7 +31,7 @@ can the gate's approval page.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `cypher_part` | `""` | `database`, `gate`, `collector`, `cypher`, `notifier`, `research`, `coder` or `optimiser`. |
+| `cypher_part` | `""` | `database`, `gate`, `collector`, `cypher`, `notifier`, `research`, `coder`, `optimiser` or `builder`. |
 | `cypher_source_repo` | `""` | The Git repository to build from. |
 | `cypher_source_version` | `""` | The full commit to build. Branches and tags are refused. |
 | `cypher_goarch` | `amd64` | The architecture to build for. |
@@ -37,7 +40,7 @@ can the gate's approval page.
 | `cypher_postgres_version` | `"17"` | Debian's own Postgres version. |
 | `cypher_database_tls_cert` | `""` | On the database: the path of its certificate. |
 | `cypher_database_tls_key` | `""` | On the database: the path of its key. |
-| `cypher_database_clients` | `{}` | On the database: for each of `gate`, `collector` and `cypher`, and for `notifier`, `research`, `coder` and `optimiser` if you have them, the `address` it connects from and its `password`, of at least 20 characters. |
+| `cypher_database_clients` | `{}` | On the database: for each of `gate`, `collector` and `cypher`, and for `notifier`, `research`, `coder`, `optimiser` and `builder` if you have them, the `address` it connects from and its `password`, of at least 20 characters. |
 | `cypher_database_ca_pem` | `""` | The PEM of the authority that signed the certificate. |
 | `cypher_database_password` | `""` | On the other parts: the password. |
 | `cypher_private_names` | `[]` | Names to take out of everything that's stored or sent to a model. Required for every part but the database and the gate. |
@@ -48,6 +51,10 @@ can the gate's approval page.
 | `cypher_claude_api_key` | `""` | For `cypher`, `research`, `coder` and `optimiser`: its key for the Claude API. Give each one of its own. |
 | `cypher_claude_proxy` | `""` | For `cypher`, `research`, `coder` and `optimiser`: the proxy to the Claude API, as `http://address:port`. |
 | `cypher_access_proxies` | `[]` | For `cypher`, and for a `gate` with an approval page: each address that signs people in. Nobody else reaches the page. |
+| `cypher_playbooks_repo` | `""` | For `builder`: the Git repository with your playbooks. An address with a token in it is refused. |
+| `cypher_playbooks_version` | `""` | For `builder`: the full commit to use. Branches and tags are refused. |
+| `cypher_playbooks_folder` | `""` | For `builder`: the folder in it that has the playbooks, with their roles and collections beside them. Empty is the top. |
+| `cypher_known_hosts` | `[]` | For `builder`: each test host's own key, as a line of `known_hosts`. A host with another key is refused. |
 | `cypher_host_inbound` | `[]` | Who else may connect to the host, as in `strict_firewall`. |
 | `cypher_host_outbound` | `[]` | What the host's own users may connect to, as in `strict_firewall`. |
 
@@ -85,7 +92,7 @@ off is put right by the next one.
 - hosts: cypher_database
   roles: [cypher]
 
-- hosts: cypher_gate:cypher_collector:cypher_web:cypher_notifier:cypher_research:cypher_coder:cypher_optimiser
+- hosts: cypher_gate:cypher_collector:cypher_web:cypher_notifier:cypher_research:cypher_coder:cypher_optimiser:cypher_builder
   roles: [cypher]
 ```
 
@@ -182,6 +189,34 @@ cypher_settings:
 One review may cost $1, so its share of the month has to be at least that. It
 runs when a schedule in the gate's settings says so. With `reviews: true` in the
 page's settings, you can ask for the last one again.
+
+Builder has no key for Claude and never talks to it. It runs the playbooks you
+name on the hosts you name, over SSH, with a key of its own:
+
+```yaml
+# host_vars for Builder
+cypher_part: builder
+cypher_secrets: {ssh-key: "{{ vault_builder_ssh_key }}"}
+cypher_known_hosts: ["192.0.2.51 ssh-ed25519 AAAA..."]
+cypher_outbound: [{to: [192.0.2.51], port: 22}]
+cypher_playbooks_repo: https://git.example.com/alex/playbooks.git
+cypher_playbooks_version: 0123456789abcdef0123456789abcdef01234567
+cypher_settings:
+  playbooks: {update-app: {file: update-app.yml}}
+  hosts: {test-01: {address: 192.0.2.51, user: automation}}
+```
+
+**No other host may accept that key.** That's what keeps Builder off production,
+and only you can make sure of it. The firewall lets it connect only to what
+`cypher_outbound` lists, so list your test hosts there as well, and in
+`cypher_hosts` if you give them by name. A host on another port has its key under
+`[192.0.2.51]:2222`.
+
+Read a playbook before you list it. One can also run commands in Builder's own
+container, where it can read that key, Builder's database password and your
+private names. It can't change what the next one runs. The gate needs the same names under `hosts.test`, and cancels a
+build for any other. The page needs `playbooks` and `test_hosts`, which say what
+each one is, to be asked for a build.
 
 ## Notes
 

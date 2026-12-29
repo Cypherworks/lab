@@ -24,6 +24,48 @@
         chdir: "{{ _folder }}/source"
       changed_when: true
 
+    - name: Copy the playbooks
+      ansible.builtin.copy:
+        src: "{{ _files }}/playbooks/"
+        dest: "{{ _folder }}/playbooks/"
+        mode: preserve
+
+    - name: Commit them  # noqa command-instead-of-module
+      ansible.builtin.shell: >-
+        git init --quiet && git add . &&
+        for file in playbooks-older playbooks-version; do
+        git -c user.name=test -c user.email=test@example.com
+        -c commit.gpgsign=false commit --quiet --allow-empty --message $file &&
+        git rev-parse HEAD | tr -d '\n' > ../$file; done
+      args:
+        chdir: "{{ _folder }}/playbooks"
+      changed_when: true
+
+    - name: Make Builder's key and the test host's own
+      ansible.builtin.shell: >-
+        rm -f ssh-key ssh-key.pub host-key host-key.pub &&
+        ssh-keygen -q -t ed25519 -N '' -C '' -f ssh-key &&
+        ssh-keygen -q -t ed25519 -N '' -C '' -f host-key
+      args:
+        chdir: "{{ _folder }}"
+      changed_when: true
+
+    - name: Have the host outside take that key
+      ansible.builtin.shell: >-
+        docker cp host-key cypher-test-outside:/root/host-key &&
+        docker cp ssh-key.pub cypher-test-outside:/root/ssh-key.pub &&
+        docker exec cypher-test-outside sh -c
+        'apt-get install -y -qq openssh-server >/dev/null &&
+        useradd --create-home --shell /bin/bash automation &&
+        install -D -o automation -m 600 /root/ssh-key.pub /home/automation/.ssh/authorized_keys &&
+        chown -R automation: /home/automation/.ssh &&
+        chown root: /root/host-key && install -m 600 /root/host-key /etc/ssh/ssh_host_ed25519_key &&
+        ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key > /etc/ssh/ssh_host_ed25519_key.pub &&
+        systemctl restart ssh'
+      args:
+        chdir: "{{ _folder }}"
+      changed_when: true
+
     - name: Make an authority and the database's certificate
       ansible.builtin.shell: >-
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes
@@ -72,8 +114,8 @@
         mode: "0600"
       loop: [server.crt, server.key]
 
-- name: Prepare to try the logins from six of the parts
-  hosts: cypher-test-web:cypher-test-gate:cypher-test-notifier:cypher-test-research:cypher-test-coder:cypher-test-optimiser
+- name: Prepare to try the logins from seven of the parts
+  hosts: cypher-test-web:cypher-test-gate:cypher-test-notifier:cypher-test-research:cypher-test-coder:cypher-test-optimiser:cypher-test-builder
   gather_facts: false
   tasks:
     - name: Install psql

@@ -8,7 +8,23 @@
     home: /nonexistent
     shell: /usr/sbin/nologin
 
-# Before anything is installed that could connect.
+# Only when they're missing: later on, the firewall may not let apt look.
+- name: Look for what Builder runs with
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: [/usr/bin/ssh, "/usr/bin/python{{ _cypher_python }}"]
+  register: _cypher_tools
+  when: cypher_part == 'builder'
+
+- name: Install SSH and Python for it
+  become: true
+  ansible.builtin.apt:
+    name: [openssh-client, "python{{ _cypher_python }}"]
+    state: present
+    update_cache: true
+  when: cypher_part == 'builder' and _cypher_tools.results | rejectattr('stat.exists') | list | length > 0
+
+# Before anything of Cypher's is installed that could connect.
 - name: Refuse every connection the part doesn't need
   ansible.builtin.include_role:
     name: strict_firewall
@@ -45,6 +61,10 @@
         group: cypher
         mode: "0640"
       when: cypher_part == 'gate'
+
+    - name: Install what Builder needs
+      ansible.builtin.include_tasks: builder.yml
+      when: cypher_part == 'builder'
   always:
     - name: Remove the build folder
       delegate_to: localhost
@@ -128,17 +148,16 @@
   ansible.builtin.include_tasks: fresh.yml
   vars:
     _cypher_unit: cypher-{{ cypher_part }}
-    _cypher_reads:
-      - /etc/cypher
-      - /usr/local/bin/cypher-{{ cypher_part }}
-      - /etc/systemd/system/cypher-{{ cypher_part }}.service
+    _cypher_reads: >-
+      {{ ['/etc/cypher', '/usr/local/bin/cypher-' ~ cypher_part, '/etc/systemd/system/cypher-' ~ cypher_part ~ '.service']
+         + (['/usr/local/bin/ansible-playbook'] if cypher_part == 'builder' else []) }}
 
-# Systemd calls a program that keeps crashing active for a moment each time.
+# A program that keeps crashing looks active, and Builder's checks take longer.
 - name: Check it stays up
   become: true
   ansible.builtin.shell: |
     before=$(systemctl show --property=MainPID --value {{ _unit }})
-    sleep 3
+    sleep {{ 10 if cypher_part == 'builder' else 3 }}
     test "$before" != 0 && test "$before" = "$(systemctl show --property=MainPID --value {{ _unit }})"
   vars:
     _unit: cypher-{{ cypher_part }}
@@ -158,3 +177,22 @@
     port: "{{ _cypher_ports[cypher_part] }}"
     timeout: 20
   when: cypher_part in _cypher_ports
+
+- name: Look for other versions of what Builder needs
+  become: true
+  ansible.builtin.find:
+    paths: [/opt/cypher-ansible, /srv/cypher-playbooks]
+    file_type: directory
+    excludes: "{{ [_cypher_ansible, _cypher_playbooks] | map('basename') | list }}"
+  register: _cypher_old
+  when: cypher_part == 'builder'
+
+# Each one's mark goes first, so half a version never passes for a whole one.
+- name: Remove those versions
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ _cypher_old.files | default([]) | map(attribute='path')
+       | product(['/.cypher-complete', '']) | map('join') | list }}

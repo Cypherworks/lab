@@ -15,6 +15,8 @@ _cypher_redact: >-
 _cypher_address: '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!\Z)|\Z)){4}\Z'
 # The last part starts with a letter, so it can't be an address.
 _cypher_name: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z]([a-z0-9-]*[a-z0-9])?\Z'
+# Whose key it is, its type and the key. A .pub file has no whose.
+_cypher_known_host: '^(@\S+ )?\S+ (ssh|ecdsa|sk)-\S+ [A-Za-z0-9+/]+=*( .*)?\Z'
 _cypher_logins:
   cypher: cypher_app
   gate: cypher_gate
@@ -23,8 +25,9 @@ _cypher_logins:
   research: cypher_research
   coder: cypher_coder
   optimiser: cypher_optimiser
+  builder: cypher_builder
 # The rest have to be there.
-_cypher_optional: [notifier, research, coder, optimiser]
+_cypher_optional: [notifier, research, coder, optimiser, builder]
 # Each has a key of its own for the Claude API, and goes there by a proxy.
 _cypher_ask_claude: [cypher, research, coder, optimiser]
 # Workers' logins are members of this group. The other two stand alone.
@@ -37,6 +40,13 @@ _cypher_proxy: "{{ cypher_claude_proxy | regex_search('^http://([0-9.]+):(\\d+)$
 _cypher_part_outbound: >-
   {{ [{'to': [cypher_database_address], 'port': 5432}] + cypher_outbound
      + ([{'to': [_cypher_proxy[0]], 'port': _cypher_proxy[1] | int}] if cypher_part in _cypher_ask_claude else []) }}
+
+# Debian 13's own, which the packages for Builder have to match.
+_cypher_python: "3.13"
+_cypher_playbooks: /srv/cypher-playbooks/{{ cypher_playbooks_version }}
+_cypher_folders:
+  - {name: ansible, to: "{{ _cypher_ansible }}", there: "{{ _cypher_there.results[0].stat.exists }}"}
+  - {name: playbooks, to: "{{ _cypher_playbooks }}", there: "{{ _cypher_there.results[1].stat.exists }}"}
 
 _cypher_database_settings:
   host: "{{ cypher_database_address }}"
@@ -61,6 +71,12 @@ _cypher_added:
     claude: "{{ _cypher_claude }}"
   coder: *agent
   optimiser: *agent
+  builder:
+    redact: "{{ _cypher_redact }}"
+    ansible:
+      folder: "{{ [_cypher_playbooks, cypher_playbooks_folder] | select | path_join }}"
+      key_file: /etc/cypher/secrets/ssh-key
+      known_hosts_file: /etc/cypher/known_hosts
   cypher:
     redact: "{{ _cypher_redact }}"
     listen: 0.0.0.0:8080

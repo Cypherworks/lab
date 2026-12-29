@@ -1,0 +1,10 @@
+---
+- name: Leave a file that shows this playbook ran
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write it
+      ansible.builtin.copy:
+        content: "hello\n"
+        dest: /home/automation/hello
+        mode: "0600"

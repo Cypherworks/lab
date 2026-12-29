@@ -7,7 +7,7 @@
       ansible.builtin.shell: >-
         docker rm --force --volumes cypher-test-database cypher-test-gate
         cypher-test-collector cypher-test-web cypher-test-notifier
-        cypher-test-research cypher-test-coder cypher-test-optimiser
+        cypher-test-research cypher-test-coder cypher-test-optimiser cypher-test-builder
         cypher-test-outside 2>/dev/null;
         docker network rm cypher-test 2>/dev/null; true
       changed_when: true
