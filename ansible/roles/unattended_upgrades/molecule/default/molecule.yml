@@ -1,0 +1,35 @@
+---
+# Applies the role to Debian 13 and Ubuntu 24.04 with nightly-updates.yml, the
+# playbook that Cypher's Builder has. Builder always does a dry run first, so
+# prepare.yml does one too, on hosts that have only fetched their package
+# lists. The second real run must change nothing. Needs internet for the
+# images and two packages. tests/security_origins.yml checks what's upgraded.
+driver:
+  name: docker
+
+platforms:
+  - name: updates-debian
+    image: geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    override_command: false
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+  - name: updates-ubuntu
+    image: geerlingguy/docker-ubuntu2404-ansible:latest
+    pre_build_image: true
+    override_command: false
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+
+# The role is used by path from the lab checkout, not installed from Galaxy.
+prerun: false
+
+provisioner:
+  name: ansible
+
+verifier:
+  name: ansible

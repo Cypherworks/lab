@@ -1,0 +1,9 @@
+---
+# Sets up nightly security updates. It's beside the roles, as Ansible looks
+# for them there, so Cypher's Builder can run it on a test host (the README of
+# the cypher role). It restarts nothing and removes no package. The host needs
+# its package lists fetched once before a dry run can work.
+- name: Set up nightly security updates
+  hosts: all
+  roles:
+    - unattended_upgrades

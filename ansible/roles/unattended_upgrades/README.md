@@ -32,6 +32,8 @@ None.
 2. Templates `20auto-upgrades.j2` to `/etc/apt/apt.conf.d/20auto-upgrades` (root:root, mode `0644`), enabling periodic package-list updates, unattended upgrades, download of upgradeable packages, and a 7-day autoclean interval.
 3. Templates `50unattended-upgrades.j2` to `/etc/apt/apt.conf.d/50unattended-upgrades` (root:root, mode `0644`) with the allowed origins, the origin patterns, unused-dependency removal, and automatic-reboot policy.
 
+`ansible/nightly-updates.yml` applies the role and nothing else. The Molecule scenario runs it on Debian 13 and Ubuntu 24.04: a dry run, a real one, and a second that must change nothing.
+
 `tests/security_origins.yml` boots Debian 13 and Ubuntu 24.04 under systemd in Docker. On each it offers one upgrade from a repo shaped like the security archive and one from a repo shaped like the updates archive, runs `unattended-upgrade`, and asserts only the security one is applied. It needs Docker, `community.docker`, and internet for the images and their apt packages.
 
 ## Example
