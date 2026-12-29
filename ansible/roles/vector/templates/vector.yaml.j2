@@ -22,6 +22,9 @@ sinks:
 {% for endpoint in vector_victorialogs_endpoints %}
       - "{{ vector_victorialogs_scheme }}://{{ endpoint }}/insert/elasticsearch/"
 {% endfor %}
+    # A line counts as read once the store has it, not once it's picked up.
+    acknowledgements:
+      enabled: true
     api_version: v8
     compression: gzip
 {% if vector_victorialogs_user %}

@@ -4,6 +4,8 @@ services:
   speedtest-tracker:
     image: {{ speedtest_image }}
     restart: unless-stopped
+    logging:
+      driver: {{ speedtest_logging_driver }}
     environment:
       PUID: "{{ speedtest_puid }}"
       PGID: "{{ speedtest_pgid }}"

@@ -287,13 +287,14 @@
           changed_when: false
           loop: ["{{ _listed_client }}", "{{ _other_client }}"]
 
-        - name: Wait for the cluster's last day to count both clients
+        # By name: the servers query each other, so they count as clients too.
+        - name: Wait for the cluster's last day to count the client only the primary saw
           ansible.builtin.uri:
             url: "http://127.0.0.1:{{ _node2_port }}/api/dashboard/stats/get?{{ _day_window }}&node=cluster"
             headers: { Authorization: "Bearer {{ _login.json.token }}" }
           register: _cluster_ready
-          until: _cluster_ready.json.response.stats.totalClients | default(0) | int >= 2
-          retries: 30
+          until: _other_client in (_cluster_ready.json.response.topClients | default([]) | map(attribute='name'))
+          retries: 60
           delay: 2
 
         - name: Render the secondary's collector unit

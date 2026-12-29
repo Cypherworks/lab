@@ -1,0 +1,25 @@
+---
+- name: Expect the role to refuse {{ _limits | default(_path) }}
+  block:
+    - name: Run the role with it
+      ansible.builtin.include_role:
+        name: vector
+      vars:
+        vector_journal_files: ["{{ _path }}"]
+        vector_journal_keep_time: "{{ (_limits | default({})).vector_journal_keep_time | default('') }}"
+        vector_journal_keep_size: "{{ (_limits | default({})).vector_journal_keep_size | default('') }}"
+
+    - name: Note that it ran
+      ansible.builtin.set_fact:
+        _refusal: it ran
+  rescue:
+    - name: Keep why it refused
+      ansible.builtin.set_fact:
+        _refusal: "{{ ansible_failed_result.msg | string }}"
+
+- name: Check it was refused by name
+  vars:
+    _named: "{{ (_limits | default({'vector_journal_files': ''})).keys() | first }}"
+  ansible.builtin.assert:
+    that: _refusal is search(_named)
+    fail_msg: "{{ _limits | default(_path) }}: {{ _refusal }}"

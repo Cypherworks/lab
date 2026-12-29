@@ -43,6 +43,10 @@ technitium_dns_allowed_domains: []  # past every list; held exactly
 
 technitium_dns_dnssec_validation: true
 
+# Its error and audit log: None, File, Console (the journal), FileAndConsole.
+technitium_dns_logging_type: File
+technitium_dns_log_file_days: 365  # the server's own default
+
 # Proxies trusted to name the client in a header; empty trusts none.
 technitium_dns_web_reverse_proxy_addresses: []
 

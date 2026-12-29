@@ -1,0 +1,7 @@
+---
+- name: Converge
+  hosts: shippers
+  tasks:
+    - name: Apply the vector role
+      ansible.builtin.include_role:
+        name: vector
