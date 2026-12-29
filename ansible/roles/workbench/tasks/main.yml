@@ -17,6 +17,9 @@
 - name: Set up the user and its sign-in
   ansible.builtin.include_tasks: user.yml
 
+- name: Install the plugins and gstack
+  ansible.builtin.include_tasks: skill_packs.yml
+
 # A privileged container running systemd shares tty1 and hangs up its prompt.
 - name: Mask tty1's login prompt
   become: true
@@ -57,7 +60,7 @@
 - name: Install Claude Code's managed settings
   become: true
   ansible.builtin.copy:
-    content: "{{ workbench_managed_settings | to_nice_json }}\n"
+    content: "{{ _workbench_merged_settings | to_nice_json }}\n"
     dest: /etc/claude-code/managed-settings.json
     owner: root
     group: root

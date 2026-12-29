@@ -1,0 +1,106 @@
+---
+# What a session sees of the plugins and gstack. Claude Code lists what it
+# loaded before it needs a sign-in, so this runs without one, and the prompt
+# itself is expected to fail.
+- name: Start a session as the user
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -H
+      - -u
+      - "{{ workbench_user }}"
+      - timeout
+      - "60"
+      - claude
+      - -p
+      - hello
+      - --output-format
+      - stream-json
+      - --verbose
+    chdir: "/home/{{ workbench_user }}"
+  register: _session
+  changed_when: false
+  failed_when: "'\"subtype\":\"init\"' not in _session.stdout"
+
+- name: Assert it loaded the plugin and gstack, and not gstack's updater
+  ansible.builtin.assert:
+    that:
+      - "'mattpocock-skills@mattpocock' in _init.plugins | map(attribute='source')"
+      - "'mattpocock-skills:diagnosing-bugs' in _init.skills"
+      - "'review' in _init.skills"
+      - "'plan-eng-review' in _init.skills"
+      - "'gstack-upgrade' not in _init.skills"
+      - "'captain' not in _init.skills"
+  vars:
+    _init: "{{ _session.stdout_lines | select('search', '\"subtype\":\"init\"') | first | from_json }}"
+
+- name: Read the managed settings that load them
+  ansible.builtin.slurp:
+    src: /etc/claude-code/managed-settings.json
+  register: _merged
+
+- name: Assert the site's own settings are still there beside them
+  ansible.builtin.assert:
+    that:
+      - _settings.permissions.deny == ['mcp__example']
+      - "_settings.enabledPlugins == {'mattpocock-skills@mattpocock': true}"
+      - _settings.extraKnownMarketplaces.mattpocock.source.source == 'directory'
+      - _settings.extraKnownMarketplaces.mattpocock.source.path == '/opt/workbench/plugins/mattpocock'
+      - not _settings.extraKnownMarketplaces.mattpocock.autoUpdate
+      - "_settings.skillOverrides == {'captain': 'off', 'gstack-upgrade': 'off'}"
+  vars:
+    _settings: "{{ _merged.content | b64decode | from_json }}"
+
+- name: Read each one's commit, as its owner
+  ansible.builtin.command:
+    argv: [sudo, -H, -u, "{{ item.owner }}", git, -C, "{{ item.path }}", rev-parse, HEAD]
+  loop:
+    - owner: root
+      path: /opt/workbench/plugins/mattpocock
+    - owner: "{{ workbench_user }}"
+      path: "/home/{{ workbench_user }}/.claude/skills/gstack"
+  register: _commits
+  changed_when: false
+
+- name: Look for plugin files that someone other than root could change
+  ansible.builtin.command: find /opt/workbench/plugins ( -not -user root -o -perm /022 ) -not -type l -print -quit
+  register: _loose
+  changed_when: false
+
+- name: Read gstack's settings
+  ansible.builtin.command:
+    argv: [sudo, -H, -u, "{{ workbench_user }}", "/home/{{ workbench_user }}/.claude/skills/gstack/bin/gstack-config", get, "{{ item }}"]
+  loop: [telemetry, update_check, auto_upgrade, codex_reviews]
+  register: _gstack
+  changed_when: false
+
+- name: Look for settings gstack's setup may have written for the user
+  ansible.builtin.command: grep -s -c gstack /home/{{ workbench_user }}/.claude/settings.json
+  register: _user_settings
+  changed_when: false
+  failed_when: _user_settings.rc == 0
+
+- name: Assert the commits are the ones asked for, and gstack is quiet
+  ansible.builtin.assert:
+    that:
+      - _commits.results | map(attribute='stdout') | list == [workbench_plugin_marketplaces[0].commit, workbench_gstack_commit]
+      - _loose.stdout == ''
+      - _gstack.results | map(attribute='stdout') | list == ['off', 'false', 'false', 'disabled']
+
+- name: Ask for a branch where a commit belongs
+  block:
+    - name: Apply the role's skill packs with it
+      ansible.builtin.include_tasks: ../../../tasks/skill_packs.yml
+      vars:
+        workbench_plugin_marketplaces: [{name: moving, repo: https://example.com/moving, commit: main, plugins: [moving]}]
+    - name: Record that it was accepted
+      ansible.builtin.set_fact:
+        _accepted: true
+  rescue:
+    - name: Assert it was refused for that
+      ansible.builtin.assert:
+        that: ansible_failed_result.msg is search('full commit')
+
+- name: Assert it didn't get through
+  ansible.builtin.assert:
+    that: _accepted is not defined
