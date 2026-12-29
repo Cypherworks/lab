@@ -23,6 +23,8 @@ monitoring_unpoller_image: "ghcr.io/unpoller/unpoller:v5.12.0"
 monitoring_victorialogs_image: "victoriametrics/victoria-logs:v1.51.0"
 monitoring_vlagent_image: "victoriametrics/vlagent:v1.51.0"
 
+monitoring_logging_driver: journald  # so the host's log shipper sees it
+
 monitoring_retention: "30d"          # modest, given constrained storage
 monitoring_logs_retention: "30d"     # VictoriaLogs retention, same constrained budget
 monitoring_victorialogs_syslog_port: null  # UDP syslog into VictoriaLogs; null keeps it off
@@ -51,7 +53,7 @@ monitoring_vmsingle_writers: []      # [{name, password, job, instance}]: import
 monitoring_vmsingle_admin_key: ""    # SOPS, required: unlocks the admin endpoints
 
 # Who reaches VictoriaLogs through vmauth on 9428 (SOPS); none leaves it internal.
-monitoring_victorialogs_readers: []    # [{name, password}]: /select/ only
+monitoring_victorialogs_readers: []    # [{name, password, filter}]: /select/ only
 monitoring_victorialogs_writers: []    # [{name, password, host}]: bulk ingest, host pinned
 monitoring_victorialogs_admin_key: ""  # SOPS, required: unlocks the admin endpoints
 

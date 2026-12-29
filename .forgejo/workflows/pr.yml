@@ -167,3 +167,6 @@ jobs:
       - name: Test the deploy_box role
         run: molecule test
         working-directory: ansible/roles/deploy_box
+      - name: Test the vector role
+        run: molecule test
+        working-directory: ansible/roles/vector

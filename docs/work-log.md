@@ -1,5 +1,72 @@
 # Work log
 
+## Shipped logs can be kept for days, not months (28 December 2026)
+
+Branch `feat/limit-local-logs`, on top of `feat/ship-all-logs`.
+
+### What's finished
+
+- `vector` can limit the host's own journal by time and size (`vector_journal_keep_time`, `vector_journal_keep_size`). It's in this role so that only a host that ships its logs can have them cut. No limit is set by default, and unsetting one lifts it.
+- `vector` marks a line as read only once the store has it. Before, restarting Vector while the store was away lost every line it had picked up. That mattered less while hosts kept months of logs.
+- `technitium_dns` holds how many days of log files the server keeps (`technitium_dns_log_file_days`). The default is the server's own, 365.
+
+### How it was tested
+
+- `vector`'s Molecule scenario: a line past its time goes from the host and stays in the store, a newer line stays on the host, and a host with no limit keeps both. Bad times and sizes are refused.
+- The same scenario stops the store, logs 500 lines, restarts Vector and starts the store. None of the 500 arrived before the fix, and all do now.
+- `vector/tests/https_ingest.yml`, `signed_ingest.yml` and `offline_install.yml`. The first two had stopped working when the `caddy` role gained two settings, so they now set them.
+- `technitium_dns/tests/blocking.yml` and `cluster.yml`.
+- Rerun on this branch after running out of time on the first: `monitoring/tests/alertmanager_api.yml` and `openbao/tests/restore.yml` pass.
+
+### Waiting for Lloyd
+
+Nothing on this branch but the merge. `lab-deploy`'s work log says what to check before deploying it, as it deletes logs.
+
+### Decisions made for you
+
+- Fixed `technitium_dns/tests/cluster.yml`, which failed on `main` too on a busy machine. The servers query each other and count as clients, so a wait for two clients could end early. It now waits for the client by name. Its checks are unchanged.
+
+### Not tested, or unsure
+
+- journald deletes whole files, one a day, so a line can last up to a day past its time.
+- A line can now be stored twice, if Vector stops after sending it and before the store's answer.
+
+## Every log reaches the log store (28 December 2026)
+
+Branch `feat/ship-all-logs`. Hosts can now send what only sat in files on them, so their local copies can be cut to a few days. That cut is the next branch, `feat/limit-local-logs`. This one deletes nothing.
+
+### What's finished
+
+- `vector` can open journald's audit socket (`vector_audit_to_journal`) and copy chosen files under `/var/log` into the journal (`vector_journal_files`). Each file has its own copier, which isn't root, can't write and has no network. Vector gains no access.
+- `openbao` writes its audit records to the journal as well as its file. On by default.
+- `sssd` logs to the journal rather than its own files.
+- `technitium_dns` can log to the journal (`technitium_dns_logging_type`). The default stays the file. Client queries aren't logged.
+- `monitoring`, `speedtest` and `go2rtc` containers log to journald by default.
+- A log reader in `monitoring` can have a `filter`, which hides lines from it whatever it asks.
+
+### How it was tested
+
+- `vector` has its first Molecule scenario: Ubuntu 24.04 and Debian 13 shipping to a real VictoriaLogs, applied twice. Lines from a file only root can read arrive, before and after it's rotated. It's in CI.
+- `openbao/tests/upgrade.yml` takes a server with only the file device onto both. The records arrive in the journal, and the secret it reads isn't in them.
+- `sssd/tests/responder_sockets.yml`, `technitium_dns/tests/blocking.yml`, `monitoring/tests/victorialogs_auth.yml`, and two new ones, `go2rtc/tests/logs.yml` and `speedtest/tests/compose_logging.yml`.
+- `go2rtc` logs a camera's whole address, password included, when the connection drops. It hides values that come from the env, as the role's do, and the new test holds it to that.
+
+### Waiting for Lloyd
+
+Nothing on this branch but the merge. Deploying is in `lab-deploy`'s work log.
+
+### Decisions made for you
+
+- OpenBao's second audit device is the journal, not a file reader, so nothing new can read the audit file. To undo it, set `openbao_audit_to_journal: false`.
+- SSSD's setting is a drop-in for its service. Editing `/etc/default/sssd` would hold back its unattended upgrades.
+- Fixed an unquoted condition in `go2rtc/tests/converge.yml` that current Ansible refuses.
+
+### Not tested, or unsure
+
+- No test shows an audit event arriving. The kernel only hands them to the machine's own network namespace, so a container can't. After the deploy on 29 December they arrived from every host that should send them.
+- Lines that Vector hadn't sent when a host went down stay in that host's journal. Vector 0.56 can't read an earlier boot's journal on these systemd versions.
+- A copier doesn't send what's written to its file while it's stopped.
+
 ## The workbench's tty1 login prompt (27 December 2026)
 
 Branch `fix/workbench-tty1-getty`.

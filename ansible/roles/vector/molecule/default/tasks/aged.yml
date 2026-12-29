@@ -1,0 +1,19 @@
+---
+# A file's age counts from its last line, and journald checks as it rotates.
+- name: Rotate the journal around a line, then again once it's too old
+  ansible.builtin.shell: |
+    set -e
+    journalctl --rotate
+    logger -t molecule "molecule-aged-{{ _run }}"
+    journalctl --sync
+    journalctl -t molecule -o cat | grep -c "molecule-aged-{{ _run }}"
+    journalctl --rotate
+    sleep 35
+    logger -t molecule "molecule-recent-{{ _run }}"
+    journalctl --rotate
+    journalctl --sync
+    journalctl -t molecule -o cat | grep -c "molecule-aged-{{ _run }}" || true
+    journalctl -t molecule -o cat | grep -c "molecule-recent-{{ _run }}"
+    systemd-analyze cat-config systemd/journald.conf | grep '^SystemMaxUse=' | tail -1
+  register: _aged
+  changed_when: true

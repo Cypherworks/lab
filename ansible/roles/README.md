@@ -40,7 +40,7 @@ The grouped index with one-line descriptions is in the [repository README](../..
 | `monitoring` | VictoriaMetrics, vmalert, Alertmanager, VictoriaLogs, and exporters. |
 | `node_exporter` | Prometheus node_exporter on bare-metal hosts. |
 | `cable_modem_metrics` | A cable modem's upstream and downstream line state for node_exporter's textfile collector. |
-| `vector` | Per-host log shipping of the systemd journal to VictoriaLogs. |
+| `vector` | Per-host log shipping of the systemd journal to VictoriaLogs, with audit events and chosen files brought into it. |
 | `journal_pull` | Copies a host's journal to the control host, for a host that can't ship its own. |
 | `unifi_controller` | Self-hosted UniFi Network controller and MongoDB. |
 | `vaultwarden` | Vaultwarden password manager. |

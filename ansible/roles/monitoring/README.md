@@ -37,6 +37,7 @@ Part of the [`lab`](https://github.com/Cypherworks/lab) mechanism library: a gen
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `monitoring_logging_driver` | `journald` | Docker logging driver for every service, so the host's log shipper sees the stack's own logs. |
 | `monitoring_retention` | `"30d"` | Metric retention. Modest, given constrained storage. |
 | `monitoring_logs_retention` | `"30d"` | VictoriaLogs retention, on the same constrained budget. |
 | `monitoring_victorialogs_syslog_port` | `null` | Host UDP port published to vlagent's syslog listener, for devices with no log shipper. Lines are stamped on receipt and carry the sender as `remote_ip`; fields are `app_name`, `hostname`, `level` and `_msg`, with `{app_name, hostname}` as the stream. Unauthenticated and cleartext, like the HTTP ingest on 9428. `null` leaves the listener off, and vlagent too unless there are peers. |
@@ -60,7 +61,7 @@ VictoriaLogs' HTTP port is never published either. The same vmauth answers on 94
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `monitoring_victorialogs_readers` | `[]` | Secrets. `{name, password}` users who may use `/select/`: LogsQL queries and the UI at `/select/vmui/`. They can't ingest or reach the admin endpoints. |
+| `monitoring_victorialogs_readers` | `[]` | Secrets. `{name, password}` users who may use `/select/`: LogsQL queries and the UI at `/select/vmui/`. They can't ingest or reach the admin endpoints. An optional `filter`, a LogsQL filter such as `'!_TRANSPORT:=audit'`, is added to every query, so that reader never sees a line it doesn't match. |
 | `monitoring_victorialogs_writers` | `[]` | Secrets. `{name, password, host}` users who may send Elasticsearch bulk lines (`/insert/elasticsearch/_bulk`, as the vector role ships) and nothing else. vmauth sets `host` on every line a writer sends, over whatever host the line, an `extra_fields` argument or a `VL-Extra-Fields` header names, so a writer's password can't write under another host's name. `host` is letters, digits, dots, dashes and underscores. |
 | `monitoring_victorialogs_admin_key` | `""` | Secret, required. The key VictoriaLogs' partition, force merge and flush, new-stream logging, flags and pprof endpoints want as `authKey`; without it anything that reached the port could detach a day's partition and hide its logs. Its `/metrics` stays open for vmagent's scrape. `/delete/*` is off, as the role never passes `-delete.enable`. |
 

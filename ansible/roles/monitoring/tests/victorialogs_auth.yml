@@ -5,10 +5,12 @@
 # can only bulk-ingest and every line they send lands under their pinned host
 # whatever host they claim, the two stores' users can't cross, VictoriaLogs'
 # admin endpoints refuse without the key while its metrics and in-stack
-# queries stay open, a second run changes nothing, a changed password or
+# queries stay open, a reader with a filter never sees the lines it hides,
+# whatever it asks, a second run changes nothing, a changed password or
 # dropped user stops working, and bad settings fail the run. Also renders the
-# compose with log users, vmsingle users, both and neither. Needs Docker, and
-# internet for the images and apt. From ansible/:
+# compose with log users, vmsingle users, both and neither, every service on
+# the logging driver set. Needs Docker, and internet for the images and apt.
+# From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/victorialogs_auth.yml
 - name: Verify the VictoriaLogs auth
@@ -35,6 +37,7 @@
       monitoring_victorialogs_readers:
         - {name: logsui, password: first-test-only}
         - {name: retired, password: retired-test-only}
+        - {name: limited, password: limited-test-only, filter: "!_TRANSPORT:=audit"}
       monitoring_victorialogs_writers:
         - {name: vector-host-a, password: writer-test-only, host: host-a}
     _second:
@@ -74,7 +77,11 @@
       found = ask("http://victorialogs:9428/select/logsql/query?" + urllib.parse.urlencode(
           {"query": "probe-line | stats by (host) count() n"}))[1]
       hosts = {row["host"]: int(row["n"]) for row in map(json.loads, found.splitlines()) if row}
-      print(json.dumps({"codes": codes, "hosts": hosts}))
+      reads = {}
+      for name, read in spec.get("reads", {}).items():
+          code, body = ask("http://vmauth:8427/select/logsql/query?" + urllib.parse.urlencode(read["args"]), read["cred"])
+          reads[name] = len(body.splitlines()) if code == 200 else code
+      print(json.dumps({"codes": codes, "hosts": hosts, "reads": reads}))
     _vmauth_url: http://vmauth:8427
     _vl_url: http://victorialogs:9428
     _bulk_type: {Content-Type: application/x-ndjson}
@@ -121,6 +128,11 @@
         cred: "vector-host-a:writer-test-only"
         body: "{{ _bulk | format('forged-in-header') }}"
         headers: {Content-Type: application/x-ndjson, VL-Extra-Fields: host=forged-in-header}
+      writer_audit:
+        url: "{{ _bulk_url }}"
+        cred: "vector-host-a:writer-test-only"
+        body: "{{ _bulk | format('host-a') | replace('probe-line', 'audit-line') | replace('{\"message\"', '{\"_TRANSPORT\":\"audit\",\"message\"') }}"
+        headers: "{{ _bulk_type }}"
       writer_jsonline:
         url: "{{ _vmauth_url }}/insert/jsonline"
         cred: "vector-host-a:writer-test-only"
@@ -138,6 +150,13 @@
       vl_delete: {url: "{{ _vl_url }}/delete/run_task"}
       vl_metrics: {url: "{{ _vl_url }}/metrics"}
       in_stack_query: {url: "{{ _vl_url }}/select/logsql/query?query=*"}
+    # How many lines each reader gets back.
+    _first_reads:
+      whole: {cred: "logsui:first-test-only", args: {query: audit-line}}
+      limited: {cred: "limited:limited-test-only", args: {query: audit-line}}
+      limited_or: {cred: "limited:limited-test-only", args: {query: "audit-line or _TRANSPORT:=audit"}}
+      limited_own_filter: {cred: "limited:limited-test-only", args: {query: audit-line, extra_filters: "*"}}
+      limited_other: {cred: "limited:limited-test-only", args: {query: "probe-line | limit 1"}}
     _second_requests:
       old: {url: "{{ _vmauth_url }}/select/logsql/query?query=*", cred: "logsui:first-test-only"}
       reader_query: {url: "{{ _vmauth_url }}/select/logsql/query?query=*", cred: "logsui:second-test-only"}
@@ -203,6 +222,8 @@
           says: a reader with no password
         - vars: {monitoring_victorialogs_readers: [{name: dashboard, password: p}]}
           says: a name the vmsingle reader has
+        - vars: {monitoring_victorialogs_readers: [{name: r, password: p, filter: ""}]}
+          says: a reader with an empty filter
         - vars: {monitoring_vmsingle_writers: [{name: vector-host-a, password: p, job: j, instance: i}]}
           says: a name the log writer has
       loop_control:
@@ -244,6 +265,9 @@
         _logs: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_logs_only) | from_yaml }}"
         _vm: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_vm_only) | from_yaml }}"
         _internal: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2') | from_yaml }}"
+        _other_driver: >-
+          {{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2',
+                    template_vars={'monitoring_logging_driver': 'json-file'}) | from_yaml }}
         _syslog: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars=_with_syslog) | from_yaml }}"
 
     - name: Make the test network
@@ -269,7 +293,7 @@
       ansible.builtin.command:
         argv: [docker, run, --rm, --network, "{{ _net }}", python:3.13-alpine, python3, -c, "{{ _probe }}", "{{ _spec | to_json }}"]
       vars:
-        _spec: {key: "{{ _key }}", requests: "{{ _first_requests }}"}
+        _spec: {key: "{{ _key }}", requests: "{{ _first_requests }}", reads: "{{ _first_reads }}"}
       register: _probe_first
       changed_when: false
 
@@ -333,11 +357,12 @@
              'retired_query': 200, 'reader_bulk': 400, 'reader_detach': 400, 'reader_metrics': 401,
              'reader_vmsingle': 400, 'dashboard_logs': 400,
              'writer_bulk': 200, 'writer_body_claim': 200, 'writer_query_claim': 200,
-             'writer_header_claim': 200, 'writer_jsonline': 400, 'writer_query': 400,
+             'writer_header_claim': 200, 'writer_audit': 200, 'writer_jsonline': 400, 'writer_query': 400,
              'vl_partitions': 401, 'vl_partitions_key': 200, 'vl_detach': 401, 'vl_force_merge': 401,
              'vl_force_flush': 401, 'vl_new_streams': 401, 'vl_flags': 401, 'vl_pprof': 401,
              'vl_delete': 400, 'vl_metrics': 200, 'in_stack_query': 200}"
           - "_first_seen.hosts == {'host-a': 4}"
+          - "_first_seen.reads == {'whole': 1, 'limited': 0, 'limited_or': 0, 'limited_own_filter': 0, 'limited_other': 1}"
           - "_second_seen.codes == {'old': 401, 'reader_query': 200, 'retired_query': 401}"
           - _both.services.victorialogs.ports is not defined
           - _internal.services.victorialogs.ports is not defined
@@ -351,6 +376,8 @@
           - _logs.services.vmauth.ports == ['9428:8427']
           - _vm.services.vmauth.ports == ['8428:8427']
           - "'vmauth' not in _internal.services"
+          - "_syslog.services | dict2items | map(attribute='value.logging', default={}) | unique | list == [{'driver': 'journald'}]"
+          - "_other_driver.services | dict2items | map(attribute='value.logging', default={}) | unique | list == [{'driver': 'json-file'}]"
         fail_msg: >-
           {{ _probe_first.stdout }} {{ _probe_second.stdout }} {{ _mode.stdout }}
           {{ _run_again.stdout[-300:] }} {{ (_refused | map(attribute='stdout') | map('regex_search', 'msg.{0,200}') | list) }}

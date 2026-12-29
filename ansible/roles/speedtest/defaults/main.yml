@@ -9,6 +9,8 @@ speedtest_compose_dir: /opt/speedtest
 # Pin to a confirmed-current stable tag before apply (registry tag must exist).
 speedtest_image: "lscr.io/linuxserver/speedtest-tracker:v1.14.5-ls159"
 
+speedtest_logging_driver: journald  # so the host's log shipper sees it
+
 # Host port -> the container's HTTP (:80). Caddy reverse-proxies to this.
 speedtest_http_port: 8080
 

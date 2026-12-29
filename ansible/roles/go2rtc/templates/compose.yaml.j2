@@ -4,6 +4,8 @@ services:
   go2rtc:
     image: {{ go2rtc_image }}
     restart: unless-stopped
+    logging:
+      driver: {{ go2rtc_logging_driver }}
     env_file: ./.env
     volumes:
       - {{ go2rtc_compose_dir }}/go2rtc.yaml:/config/go2rtc.yaml:ro
