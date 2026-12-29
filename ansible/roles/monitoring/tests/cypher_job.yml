@@ -1,0 +1,59 @@
+---
+# Cypher serves his own vitals on /metrics to monitoring alone, scraped as
+# a job of his own so rules can tell when he or an agent is down. Renders the
+# role's scrape config with and without him. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/monitoring/tests/cypher_job.yml
+- name: Verify the scrape job for Cypher
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Read the role's defaults
+      ansible.builtin.include_vars:
+        file: ../defaults/main.yml
+
+    - name: Make a scratch dir
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .monitoring
+      register: _scratch
+
+    - name: Render, check, and clean up
+      block:
+        - name: Render the scrape config without him
+          ansible.builtin.template:
+            src: ../templates/scrape.yml.j2
+            dest: "{{ _scratch.path }}/off-scrape.yml"
+            mode: "0644"
+
+        - name: Point the role at him
+          ansible.builtin.set_fact:
+            monitoring_cypher_targets:
+              - { target: "198.51.100.31:8080", instance: cypher }
+
+        - name: Render the scrape config with him
+          ansible.builtin.template:
+            src: ../templates/scrape.yml.j2
+            dest: "{{ _scratch.path }}/scrape.yml"
+            mode: "0644"
+
+        - name: Assert he is scraped under cypher at /metrics
+          vars:
+            _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/scrape.yml') | from_yaml }}"
+            _off: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/off-scrape.yml') | from_yaml }}"
+            _job: "{{ _config.scrape_configs | selectattr('job_name', 'eq', 'cypher') | first }}"
+          ansible.builtin.assert:
+            that:
+              - _job.metrics_path == '/metrics'
+              - _job.static_configs | map(attribute='targets') | list == [['198.51.100.31:8080']]
+              - _job.static_configs | map(attribute='labels.instance') | list == ['cypher']
+              - _off.scrape_configs | default([], true) | selectattr('job_name', 'eq', 'cypher') | list == []
+            fail_msg: "{{ _config | to_json }}"
+      always:
+        - name: Remove the scratch dir
+          ansible.builtin.file:
+            path: "{{ _scratch.path }}"
+            state: absent
