@@ -4,7 +4,7 @@
 # pinned commit on the control node. Addresses, names and secrets come from
 # the consuming inventory.
 
-# database, gate, collector, cypher, notifier or research.
+# database, gate, collector, cypher, notifier, research or coder.
 cypher_part: ""
 
 # The repository and full commit to build. The control node needs Git and Go.
@@ -39,7 +39,7 @@ cypher_outbound: []
 # Names the part looks up, each with its IPv4 address, if it has no DNS.
 cypher_hosts: {}
 
-# For cypher and research: a key each, and the proxy (http://address:port).
+# For cypher, research and coder: a key each, and http://address:port.
 cypher_claude_api_key: ""
 cypher_claude_proxy: ""
 # For cypher, and for a gate with an approval page: who signs people in.

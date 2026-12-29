@@ -21,10 +21,11 @@ _cypher_logins:
   collector: cypher_collector
   notifier: cypher_notifier
   research: cypher_research
+  coder: cypher_coder
 # The rest have to be there.
-_cypher_optional: [notifier, research]
+_cypher_optional: [notifier, research, coder]
 # Each has a key of its own for the Claude API, and goes there by a proxy.
-_cypher_ask_claude: [cypher, research]
+_cypher_ask_claude: [cypher, research, coder]
 # Workers' logins are members of this group. The other two stand alone.
 _cypher_worker_group: cypher_worker
 # What each page listens on. The gate has one only if it has proxies.
@@ -54,9 +55,10 @@ _cypher_added:
     redact: "{{ _cypher_redact }}"
   notifier:
     redact: "{{ _cypher_redact }}"
-  research:
+  research: &agent
     redact: "{{ _cypher_redact }}"
     claude: "{{ _cypher_claude }}"
+  coder: *agent
   cypher:
     redact: "{{ _cypher_redact }}"
     listen: 0.0.0.0:8080

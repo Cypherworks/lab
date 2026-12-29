@@ -1,12 +1,12 @@
 # cypher
 
 One part of Cypher, an assistant that watches a home lab, in a container of its
-own. Cypher has six parts: the database, the gate that decides what may run,
+own. Cypher has seven parts: the database, the gate that decides what may run,
 the collector that reads monitoring, Cypher itself, which serves the page, the
-notifier, which sends a message when something needs you, and Research, which
-looks things up on the web. Each one can reach only what it needs, so taking one
-over doesn't give you the rest. The notifier and Research can be left out, and
-so can the gate's approval page.
+notifier, which sends a message when something needs you, Research, which looks
+things up on the web, and Coder, which writes pull requests. Each one can reach
+only what it needs, so taking one over doesn't give you the rest. The last three
+can be left out, and so can the gate's approval page.
 
 ## Requirements
 
@@ -27,7 +27,7 @@ so can the gate's approval page.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `cypher_part` | `""` | `database`, `gate`, `collector`, `cypher`, `notifier` or `research`. |
+| `cypher_part` | `""` | `database`, `gate`, `collector`, `cypher`, `notifier`, `research` or `coder`. |
 | `cypher_source_repo` | `""` | The Git repository to build from. |
 | `cypher_source_version` | `""` | The full commit to build. Branches and tags are refused. |
 | `cypher_goarch` | `amd64` | The architecture to build for. |
@@ -36,7 +36,7 @@ so can the gate's approval page.
 | `cypher_postgres_version` | `"17"` | Debian's own Postgres version. |
 | `cypher_database_tls_cert` | `""` | On the database: the path of its certificate. |
 | `cypher_database_tls_key` | `""` | On the database: the path of its key. |
-| `cypher_database_clients` | `{}` | On the database: for each of `gate`, `collector` and `cypher`, and for `notifier` and `research` if you have them, the `address` it connects from and its `password`, of at least 20 characters. |
+| `cypher_database_clients` | `{}` | On the database: for each of `gate`, `collector` and `cypher`, and for `notifier`, `research` and `coder` if you have them, the `address` it connects from and its `password`, of at least 20 characters. |
 | `cypher_database_ca_pem` | `""` | The PEM of the authority that signed the certificate. |
 | `cypher_database_password` | `""` | On the other parts: the password. |
 | `cypher_private_names` | `[]` | Names to take out of everything that's stored or sent to a model. Required for every part but the database and the gate. |
@@ -44,8 +44,8 @@ so can the gate's approval page.
 | `cypher_secrets` | `{}` | Files to write in `/etc/cypher/secrets`, by name. |
 | `cypher_outbound` | `[]` | Where else the part may connect. Each entry has `to`, a list of IPv4 addresses, and `port`. |
 | `cypher_hosts` | `{}` | Names that the part looks up, each with its IPv4 address, for a host with no DNS. Only the part's own service sees them. Connecting to one also takes an entry in `cypher_outbound`. The database has no use for them. |
-| `cypher_claude_api_key` | `""` | For `cypher` and `research`: its key for the Claude API. Give each one of its own. |
-| `cypher_claude_proxy` | `""` | For `cypher` and `research`: the proxy to the Claude API, as `http://address:port`. |
+| `cypher_claude_api_key` | `""` | For `cypher`, `research` and `coder`: its key for the Claude API. Give each one of its own. |
+| `cypher_claude_proxy` | `""` | For `cypher`, `research` and `coder`: the proxy to the Claude API, as `http://address:port`. |
 | `cypher_access_proxies` | `[]` | For `cypher`, and for a `gate` with an approval page: each address that signs people in. Nobody else reaches the page. |
 | `cypher_host_inbound` | `[]` | Who else may connect to the host, as in `strict_firewall`. |
 | `cypher_host_outbound` | `[]` | What the host's own users may connect to, as in `strict_firewall`. |
@@ -84,7 +84,7 @@ off is put right by the next one.
 - hosts: cypher_database
   roles: [cypher]
 
-- hosts: cypher_gate:cypher_collector:cypher_web:cypher_notifier:cypher_research
+- hosts: cypher_gate:cypher_collector:cypher_web:cypher_notifier:cypher_research:cypher_coder
   roles: [cypher]
 ```
 
@@ -144,13 +144,36 @@ It also needs a share of the budget on the gate, and `research: true` in the
 page's `cypher_settings` to be asked anything. One look-up may cost $2, and the
 gate doesn't start if Research's share of the month is less than that.
 
+Coder also goes to the forge, with a token of its own. The part has no DNS, so
+it's told that one name:
+
+```yaml
+# host_vars for Coder
+cypher_part: coder
+cypher_claude_api_key: "{{ vault_coder_api_key }}"
+cypher_claude_proxy: http://192.0.2.30:3128
+cypher_secrets: {forge-token: "{{ vault_coder_forge_token }}"}
+cypher_outbound: [{to: [192.0.2.40], port: 443}]
+cypher_hosts: {forge.example.com: 192.0.2.40}
+cypher_settings:
+  forge:
+    service: {url: "https://forge.example.com", token_file: /etc/cypher/secrets/forge-token}
+    repositories: {alex/notes: {base: main, fork: cypher-coder/notes}}
+```
+
+The token has to come from an account that can only read those repositories and
+write to its own forks. Protect their main branches at the forge as well. It
+needs a share of the gate's budget, as Research does, and the gate needs a forge
+token of its own to check what Coder changed.
+
 ## Notes
 
 - Nothing can be approved until you add a passkey. Run this on the gate, and open
   the address it prints within ten minutes:
   `runuser -u cypher -- cypher-gate passkey-code --settings /etc/cypher/settings.yaml`
-- To add the notifier or Research later, apply the role to the database again
-  first, which makes its login. For Research, do the gate next, with its share.
+- To add the notifier, Research or Coder later, apply the role to the database
+  again first, which makes its login. For the other two, do the gate next, with
+  its share.
 - A private name is found in any case, inside a host name, and with any
   punctuation or none between its words. "Example & Sons" also covers
   `example-sons-fw01`, and a name that's encoded for an address, HTML or JSON.
