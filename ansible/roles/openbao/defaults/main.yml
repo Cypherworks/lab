@@ -144,6 +144,7 @@ openbao_aws_cli_env:
 # disk and, because a full disk stops writes, seal the vault against itself.
 openbao_audit_enabled: true
 openbao_audit_path: file          # the sys/audit device name
+openbao_audit_to_journal: true    # log to the journal too, for a log shipper
 openbao_audit_log_dir: /var/log/openbao
 openbao_audit_log_file: "{{ openbao_audit_log_dir }}/audit.log"
 openbao_audit_log_rotate_count: 14   # keep ~2 weeks of daily audit logs

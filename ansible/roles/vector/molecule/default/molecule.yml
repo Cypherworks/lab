@@ -1,0 +1,66 @@
+---
+# Two hosts ship to a real VictoriaLogs: Ubuntu 24.04, as the bare-metal hosts
+# run, asks for its audit events and two files in the journal, of which it
+# keeps 30 seconds, and Debian 13, as the containers run, takes the role's
+# defaults. The role is applied twice
+# and the second run must change nothing. Needs internet for the images and
+# Vector's package. The kernel hands audit events only to the machine's own
+# network namespace, so no container can check that one arrives.
+driver:
+  name: docker
+
+platforms:
+  - name: vector-audited
+    image: geerlingguy/docker-ubuntu2404-ansible:latest
+    groups: [shippers]
+    pre_build_image: true
+    override_command: false
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    networks:
+      - name: vector-molecule
+  - name: vector-plain
+    image: geerlingguy/docker-debian13-ansible:latest
+    groups: [shippers]
+    pre_build_image: true
+    override_command: false
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    networks:
+      - name: vector-molecule
+  - name: vector-logs
+    image: victoriametrics/victoria-logs:v1.51.0
+    groups: [store]
+    pre_build_image: true
+    override_command: false
+    networks:
+      - name: vector-molecule
+
+# The role is used by path from the lab checkout, not installed from Galaxy.
+prerun: false
+
+ansible:
+  env:
+    ANSIBLE_ROLES_PATH: ${MOLECULE_PROJECT_DIRECTORY}/..
+
+provisioner:
+  name: ansible
+  inventory:
+    group_vars:
+      shippers:
+        vector_victorialogs_endpoints: ["vector-logs:9428"]
+    host_vars:
+      vector-audited:
+        vector_audit_to_journal: true
+        vector_journal_keep_size: 200M
+        vector_journal_keep_time: 30s
+        vector_journal_files:
+          - /var/log/dpkg.log
+          - /var/log/example-app/private.log
+
+verifier:
+  name: ansible

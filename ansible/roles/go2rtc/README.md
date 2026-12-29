@@ -14,6 +14,7 @@ Runs [go2rtc](https://github.com/AlexxIT/go2rtc) on one host via docker compose,
 |---|---|---|
 | `go2rtc_compose_dir` | `/opt/go2rtc` | Holds `compose.yaml`, `go2rtc.yaml` and the `0600` `.env`. |
 | `go2rtc_image` | `alexxit/go2rtc:1.9.14` | go2rtc image, pinned by tag. |
+| `go2rtc_logging_driver` | `journald` | Docker logging driver, so the host's log shipper sees go2rtc's logs. go2rtc hides the sources in them, as they reach it through the env (`tests/logs.yml`). |
 | `go2rtc_api_port` | `1984` | go2rtc's HTTP port (API, MSE, HLS, player pages), published on the host. |
 | `go2rtc_api_allow_paths` | `[/, /api/ws, /api/frame.jpeg]` | The only HTTP paths go2rtc registers: `/` (its player files, a catch-all), `/api/ws` (MSE) and `/api/frame.jpeg` (snapshots). Anything else falls through to the file server's 404. Add `/api/streams` to list streams, and only on a trusted network: unauthenticated, go2rtc's full API adds streams from any source, serves and rewrites its config, and restarts or stops it. |
 | `go2rtc_streams` | `[]` | The streams, at least one. Each is `{name, url, transcode, video_filter}`, described below. |

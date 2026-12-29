@@ -9,6 +9,8 @@ go2rtc_compose_dir: /opt/go2rtc
 
 go2rtc_image: "alexxit/go2rtc:1.9.14"
 
+go2rtc_logging_driver: journald  # so the host's log shipper sees it
+
 # go2rtc's HTTP port (API, MSE, HLS, its player pages).
 go2rtc_api_port: 1984
 

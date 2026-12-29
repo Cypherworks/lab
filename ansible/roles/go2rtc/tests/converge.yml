@@ -205,7 +205,8 @@
         _renamed_json: "{{ _served_renamed.stdout | from_json }}"
       ansible.builtin.assert:
         that:
-          - _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
+          - >-
+            _run_again.stdout is search(_target ~ ' +: ok=\d+ +changed=0 ')
           - _renamed_json.keys() | sort == ['pattern', 'pattern_source', 'renamed']
           - _renamed_json.pattern.producers[0].url is search('#raw=-r 5#raw=-vf drawbox=x=0:y=0:w=40:h=20')
           # go2rtc's API masks a source it expanded from the env.

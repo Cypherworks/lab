@@ -1,0 +1,147 @@
+---
+# go2rtc logs to journald by default, so the host's log shipper sees it, and
+# what it logs never holds a camera's address, which carries its password or
+# token. Runs the pinned go2rtc on the role's own config against a camera
+# that serves a stream and then drops, which is when go2rtc logs the source.
+# go2rtc hides values that reach it through the env, as the role's do. The
+# same fault with the source written into the config must print it, so a
+# go2rtc that logs nothing at all can't pass unseen. Needs Docker and
+# internet for the image. From ansible/:
+#
+#   ansible-playbook -i localhost, roles/go2rtc/tests/logs.yml
+- name: Verify what go2rtc logs, and where
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _net: go2rtc-logs-test
+    _camera: go2rtc-logs-camera
+    _secret: camera-test-only
+    _runs: [role, inline]
+    _camera_config: |
+      streams:
+        cam: "exec:ffmpeg -hide_banner -re -f lavfi -i testsrc=size=320x240:rate=10 -c:v libx264 -g 10 -f rtsp {output}"
+  vars_files:
+    - ../defaults/main.yml
+  tasks:
+    - name: Render the compose by default and with another driver
+      ansible.builtin.set_fact:
+        _default: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2') | from_yaml }}"
+        _other: "{{ lookup('ansible.builtin.template', '../templates/compose.yaml.j2', template_vars={'go2rtc_logging_driver': 'json-file'}) | from_yaml }}"
+
+    - name: Assert the driver follows the variable, journald by default
+      ansible.builtin.assert:
+        that:
+          - "_default.services.go2rtc.logging | default({}) == {'driver': 'journald'}"
+          - "_other.services.go2rtc.logging | default({}) == {'driver': 'json-file'}"
+        fail_msg: "{{ _default.services | to_json }}"
+
+    - name: Clear what a failed run left behind for debugging
+      ansible.builtin.shell: >-
+        docker rm -f {{ _camera }} go2rtc-logs-role go2rtc-logs-inline 2>/dev/null;
+        docker network rm {{ _net }} 2>/dev/null; true
+      changed_when: false
+
+    - name: Make a scratch dir
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .go2rtc
+      register: _scratch
+
+    - name: Drop a camera, then clean up
+      vars:
+        go2rtc_streams:
+          - {name: front, url: "rtsp://user:{{ _secret }}@{{ _camera }}:8554/cam?token={{ _secret }}"}
+        _config: "{{ lookup('ansible.builtin.template', '../templates/go2rtc.yaml.j2') }}"
+      block:
+        - name: Let the containers read the scratch dir
+          ansible.builtin.file:
+            path: "{{ _scratch.path }}"
+            mode: "0755"
+
+        - name: Write the camera's config, the role's, and the role's with the source inline
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "{{ _scratch.path }}/{{ item.name }}.yaml"
+            mode: "0644"
+          loop:
+            - {name: camera, content: "{{ _camera_config }}"}
+            - {name: role, content: "{{ _config }}"}
+            - {name: inline, content: "{{ _config | replace('${GO2RTC_FRONT_URL}', go2rtc_streams[0].url) }}"}
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Make the test network
+          ansible.builtin.command: docker network create {{ _net }}
+          changed_when: true
+
+        - name: Start the camera
+          ansible.builtin.command: >-
+            docker run -d --name {{ _camera }} --network {{ _net }}
+            -v {{ _scratch.path }}/camera.yaml:/config/go2rtc.yaml:ro {{ go2rtc_image }}
+          changed_when: true
+
+        - name: Start go2rtc on each config
+          ansible.builtin.command: >-
+            docker run -d --name go2rtc-logs-{{ item }} --network {{ _net }}
+            -e GO2RTC_FRONT_URL={{ go2rtc_streams[0].url | quote }}
+            -v {{ _scratch.path }}/{{ item }}.yaml:/config/go2rtc.yaml:ro {{ go2rtc_image }}
+          loop: "{{ _runs }}"
+          changed_when: true
+
+        - name: Wait for a frame of the camera through each
+          ansible.builtin.command: >-
+            docker exec go2rtc-logs-{{ item }} wget -T 10 -qO /dev/null
+            http://127.0.0.1:{{ go2rtc_api_port }}/api/frame.jpeg?src=front
+          register: _frame
+          until: _frame.rc == 0
+          retries: 15
+          delay: 2
+          loop: "{{ _runs }}"
+          changed_when: false
+
+        - name: Watch the stream through each, as a wall does
+          ansible.builtin.command: >-
+            docker exec -d go2rtc-logs-{{ item }} ffmpeg -loglevel error
+            -rtsp_transport tcp -i rtsp://127.0.0.1:8554/front -f null -
+          loop: "{{ _runs }}"
+          changed_when: true
+
+        # stop, not kill: go2rtc only logs a source whose connection closes.
+        - name: Drop the camera once both are streaming
+          ansible.builtin.shell: sleep 3; docker stop -t 2 {{ _camera }}
+          changed_when: true
+
+        - name: Wait for the fault to be logged with the source inline
+          ansible.builtin.command: docker logs go2rtc-logs-inline
+          register: _inline
+          until: _secret in _inline.stdout ~ _inline.stderr
+          retries: 15
+          delay: 2
+          changed_when: false
+          failed_when: false
+
+        - name: Read what the role's config logged of the same fault
+          ansible.builtin.command: docker logs go2rtc-logs-role
+          register: _role
+          changed_when: false
+
+        - name: Assert only the inline source is logged
+          ansible.builtin.assert:
+            that:
+              - _secret in _inline.stdout ~ _inline.stderr
+              - _secret not in _role.stdout ~ _role.stderr
+              - (_role.stdout ~ _role.stderr) is search('go2rtc platform=')
+            fail_msg: "inline: {{ _inline.stdout }}{{ _inline.stderr }} role: {{ _role.stdout }}{{ _role.stderr }}"
+      always:
+        - name: Remove the containers and the network
+          ansible.builtin.shell: >-
+            docker rm -f {{ _camera }} go2rtc-logs-role go2rtc-logs-inline;
+            docker network rm {{ _net }}
+          changed_when: true
+
+        - name: Remove the scratch dir
+          ansible.builtin.file:
+            path: "{{ _scratch.path }}"
+            state: absent

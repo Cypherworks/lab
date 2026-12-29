@@ -3,8 +3,9 @@
 # named in `services =` and the package's sockets enabled as a fresh install
 # leaves them. That is the failed state the lab's hosts sit in, so the role
 # has to clear it on a running host and keep it clear through a reboot and a
-# package upgrade. Needs Docker, community.docker, and internet for the image
-# and its apt packages. From ansible/:
+# package upgrade. Also checks sssd logs to the journal and not to files.
+# Needs Docker, community.docker, and internet for the image and its apt
+# packages. From ansible/:
 #
 #   ANSIBLE_ROLES_PATH=roles ansible-playbook -i localhost, \
 #     roles/sssd/tests/responder_sockets.yml
@@ -84,6 +85,30 @@
     - name: Run the role
       ansible.builtin.include_role:
         name: sssd
+
+    # Its directory doesn't resolve, which every part of sssd logs about.
+    - name: Look up a user it can't find
+      ansible.builtin.command: getent passwd nobody-here
+      changed_when: false
+      failed_when: false
+
+    - name: Read what sssd's own log lines went to
+      ansible.builtin.shell: |
+        journalctl -u sssd -o json --no-pager | grep -c '"SSSD_DEBUG_LEVEL"'
+        cat /var/log/sssd/*.log 2>/dev/null | wc -l
+      register: _logged
+      until: _logged.stdout_lines[0] | int > 0
+      retries: 10
+      delay: 2
+      changed_when: false
+      failed_when: false
+
+    - name: Assert they're in the journal and not in files
+      ansible.builtin.assert:
+        that:
+          - _logged.stdout_lines[0] | int > 0
+          - _logged.stdout_lines[1] == '0'
+        fail_msg: "{{ _logged.stdout_lines }} (journal lines, file lines)"
 
     - name: Ask the check about each responder as configured
       ansible.builtin.command: "{{ _check }} -r {{ item }}"

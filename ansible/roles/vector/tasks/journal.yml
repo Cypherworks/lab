@@ -1,0 +1,85 @@
+---
+# Bring what doesn't log to the journal into it, where Vector reads: the
+# kernel's audit events, and files that only root may read. Then limit what
+# the host keeps of it.
+- name: Send audit events to the journal
+  become: true
+  ansible.builtin.systemd_service:
+    name: systemd-journald-audit.socket
+    enabled: true
+  when: vector_audit_to_journal | bool
+  notify: Restart journald
+
+- name: Install the unit that copies a file into the journal
+  become: true
+  ansible.builtin.template:
+    src: journal-file@.service.j2
+    dest: /etc/systemd/system/journal-file@.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the file copiers
+
+- name: Name each file's unit
+  ansible.builtin.command: systemd-escape --path --template=journal-file@.service {{ item }}
+  loop: "{{ vector_journal_files }}"
+  register: _journal_file_names
+  changed_when: false
+
+- name: List the units there should be
+  ansible.builtin.set_fact:
+    _journal_file_units: "{{ _journal_file_names.results | map(attribute='stdout') | list }}"
+
+- name: Start copying each file
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: "{{ _journal_file_units }}"
+
+- name: Find the files being copied
+  become: true
+  ansible.builtin.find:
+    paths: /etc/systemd/system/multi-user.target.wants
+    patterns: journal-file@*.service
+    file_type: any
+  register: _journal_file_links
+
+- name: Stop copying a file that isn't on the list
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+  loop: "{{ _journal_file_links.files | map(attribute='path') | map('basename') | difference(_journal_file_units) }}"
+
+- name: Make the directory for journald's settings
+  become: true
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: vector_journal_keep_time ~ vector_journal_keep_size != ''
+
+- name: Limit the journal the host keeps
+  become: true
+  ansible.builtin.template:
+    src: journald-shipped.conf.j2
+    dest: /etc/systemd/journald.conf.d/zz-shipped.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: vector_journal_keep_time ~ vector_journal_keep_size != ''
+  notify: Restart journald
+
+- name: Lift the limit where none is set
+  become: true
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d/zz-shipped.conf
+    state: absent
+  when: vector_journal_keep_time ~ vector_journal_keep_size == ''
+  notify: Restart journald
