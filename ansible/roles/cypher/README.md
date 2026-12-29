@@ -32,7 +32,7 @@ page.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `cypher_part` | `""` | `database`, `gate`, `collector`, `cypher`, `notifier`, `research`, `coder`, `optimiser` or `builder`. |
-| `cypher_source_repo` | `""` | The Git repository to build from. An address with a token in it is refused. |
+| `cypher_source_repo` | `""` | The Git repository to build from. An address with a user name or token in it is refused, unless it's SSH and only names the user. |
 | `cypher_source_version` | `""` | The full commit to build. Branches and tags are refused. |
 | `cypher_goarch` | `amd64` | The architecture to build for. |
 | `cypher_database_address` | `""` | The database's IPv4 address. |
@@ -51,7 +51,7 @@ page.
 | `cypher_claude_api_key` | `""` | For `cypher`, `research`, `coder` and `optimiser`: its key for the Claude API. Give each one of its own. |
 | `cypher_claude_proxy` | `""` | For `cypher`, `research`, `coder` and `optimiser`: the proxy to the Claude API, as `http://address:port`. |
 | `cypher_access_proxies` | `[]` | For `cypher`, and for a `gate` with an approval page: each address that signs people in. Nobody else reaches the page. |
-| `cypher_playbooks_repo` | `""` | For `builder`: the Git repository with your playbooks. An address with a token in it is refused. |
+| `cypher_playbooks_repo` | `""` | For `builder`: the Git repository with your playbooks. An address with a user name or token in it is refused, unless it's SSH and only names the user. |
 | `cypher_playbooks_version` | `""` | For `builder`: the full commit to use. Branches and tags are refused. |
 | `cypher_playbooks_folder` | `""` | For `builder`: the folder in it that has the playbooks, with their roles and collections beside them. Empty is the top. |
 | `cypher_known_hosts` | `[]` | For `builder`: each test host's own key, as a line of `known_hosts`. A host with another key is refused. |

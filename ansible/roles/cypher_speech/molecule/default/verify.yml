@@ -81,6 +81,8 @@
       - {says: cypher_speech_source_repo, change: {cypher_speech_source_repo: ""}}
       - {says: cypher_speech_source_repo mustn't, change: {cypher_speech_source_repo: "https://alex:not-a-real-token@git.example.com/alex/cypher.git"}}
       - {says: cypher_speech_source_repo mustn't, change: {cypher_speech_source_repo: "https://git.example.com/alex/cypher.git?private_token=not-a-real-token"}}
+      - {says: cypher_speech_source_repo mustn't, change: {cypher_speech_source_repo: "ssh://alex:not-a-real-token@git.example.com/alex/cypher.git"}}
+      - {says: cypher_speech_source_repo mustn't, change: {cypher_speech_source_repo: "http::http://alex:not-a-real-token@git.example.com/alex/cypher.git"}}
       - {says: cypher_speech_token, change: {cypher_speech_token: too-short-to-be-one}}
       - {says: cypher_speech_token, change: {cypher_speech_token: "not a real token 0123456789 0123456789"}}
       - {says: cypher_speech_clients, change: {cypher_speech_clients: []}}
