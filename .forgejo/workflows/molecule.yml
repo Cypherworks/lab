@@ -39,15 +39,19 @@ jobs:
         run: molecule test
         working-directory: ansible/roles/workbench
       - name: Test the cypher_speech role
+        if: ${{ !cancelled() }}
         run: molecule test
         working-directory: ansible/roles/cypher_speech
       - name: Test the deploy_box role
+        if: ${{ !cancelled() }}
         run: molecule test
         working-directory: ansible/roles/deploy_box
       - name: Test the vector role
+        if: ${{ !cancelled() }}
         run: molecule test
         working-directory: ansible/roles/vector
       - name: Test the unattended_upgrades role
+        if: ${{ !cancelled() }}
         run: molecule test
         working-directory: ansible/roles/unattended_upgrades
 

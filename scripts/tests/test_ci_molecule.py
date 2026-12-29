@@ -51,9 +51,13 @@ class MoleculeTests(unittest.TestCase):
         before = []
         for name, job in read(WORKFLOW)["jobs"].items():
             self.assertEqual(job.get("needs", []), before)
-            # One role that fails doesn't leave the rest untried.
             self.assertEqual(job.get("if"), "${{ !cancelled() }}" if before else None)
             before = [name]
+
+    def test_one_role_that_fails_leaves_none_untried(self):
+        for name, job in read(WORKFLOW)["jobs"].items():
+            tried = [step for step in job["steps"] if step.get("run") == "molecule test"]
+            self.assertEqual({step.get("if") for step in tried[1:]}, {"${{ !cancelled() }}"} if tried[1:] else set(), name)
 
     def test_it_runs_each_night_and_holds_up_no_pull_request(self):
         # YAML reads the word "on" as true.
