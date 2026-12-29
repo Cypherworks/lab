@@ -22,10 +22,11 @@ workbench_managed_settings: {}
 # Files, by path on the controller, that the managed settings' hooks run. They
 # go in /etc/claude-code/hooks, owned by root.
 workbench_hook_files: []
-# By path on the controller: a file of instructions every session reads, and
-# skill directories, each holding a SKILL.md.
+# By path on the controller: a file of instructions every session reads, skill
+# directories, each holding a SKILL.md, and agents, one Markdown file each.
 workbench_instructions_file: ""
 workbench_skills: []
+workbench_agents: []
 
 # Claude Code plugins, as [{name, repo, commit, plugins: [names]}].
 workbench_plugin_marketplaces: []

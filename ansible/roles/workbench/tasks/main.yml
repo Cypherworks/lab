@@ -76,7 +76,7 @@
     mode: "0644"
   when: workbench_instructions_file | length > 0
 
-- name: Create the user's skills directory
+- name: Create the user's skills and agents directories
   become: true
   ansible.builtin.file:
     path: "{{ item }}"
@@ -87,6 +87,7 @@
   loop:
     - "{{ _workbench_account.home }}/.claude"
     - "{{ _workbench_account.home }}/.claude/skills"
+    - "{{ _workbench_account.home }}/.claude/agents"
 
 - name: Install the skills
   become: true
@@ -98,3 +99,13 @@
     mode: "0644"
     directory_mode: "0755"
   loop: "{{ workbench_skills }}"
+
+- name: Install the agents
+  become: true
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ _workbench_account.home }}/.claude/agents/"
+    owner: "{{ workbench_user }}"
+    group: "{{ workbench_user }}"
+    mode: "0644"
+  loop: "{{ workbench_agents }}"

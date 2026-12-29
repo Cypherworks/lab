@@ -18,6 +18,7 @@ Ubuntu 24.04 on amd64, internet access, and the `community.general` collection. 
 | `workbench_hook_files` | `[]` | Files on the controller that the managed settings' hooks run, copied to `/etc/claude-code/hooks` |
 | `workbench_instructions_file` | empty | A file on the controller that every session reads, copied to `/etc/claude-code/CLAUDE.md` |
 | `workbench_skills` | `[]` | Skill directories on the controller, copied to the user's `~/.claude/skills`. Dropping one here doesn't remove it from the machine |
+| `workbench_agents` | `[]` | Agents on the controller, one Markdown file each, copied to the user's `~/.claude/agents`. Dropping one here doesn't remove it from the machine |
 | `workbench_plugin_marketplaces` | `[]` | Claude Code plugins, as `[{name, repo, commit, plugins}]`. `name` is the one in the repository's `marketplace.json`, and `commit` a full one. Dropping an entry stops its plugins loading, and leaves its files |
 | `workbench_gstack_commit` | empty | The commit of [gstack](https://github.com/garrytan/gstack) to install, core skills only. Empty leaves it out |
 | `workbench_gstack_settings` | telemetry, update checks, upgrades and reviews by another vendor's model all off | gstack's own settings. Give the whole set, as yours replaces it |
@@ -39,7 +40,7 @@ The `docker` role.
 - Makes two keys on the machine: SSH for signing in to git hosts, and GPG for signing commits as `workbench_git_name <workbench_git_email>`. It prints the public halves. The private halves have no passphrase and never leave the machine.
 - Masks the login prompt on tty1, the VM's graphical console. A privileged test container running systemd shares that terminal and hangs it up, which leaves `getty@tty1` failed. The serial console's prompt stays.
 - Puts each plugin marketplace in `/opt/workbench/plugins`, owned by root, and adds the settings that load its plugins to the managed ones. gstack goes in the user's `~/.claude/skills/gstack`, the only place its skills work from. Its hooks, browser and updater stay off.
-- Writes `/etc/claude-code/managed-settings.json`, the hook files it names, the instructions every session reads, and the user's skills.
+- Writes `/etc/claude-code/managed-settings.json`, the hook files it names, the instructions every session reads, and the user's skills and agents.
 
 ## Example
 
