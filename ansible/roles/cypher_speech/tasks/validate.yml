@@ -8,6 +8,9 @@
   loop:
     - ok: "{{ cypher_speech_source_repo | length > 0 }}"
       says: Set cypher_speech_source_repo.
+    # Git shows its address to every user of the control node.
+    - ok: "{{ cypher_speech_source_repo is not match('(?i)https?://([^/]*@|.*[?])') }}"
+      says: cypher_speech_source_repo mustn't have a token in it. Use SSH, or one of Git's credential helpers.
     - ok: "{{ cypher_speech_source_version is match('^[0-9a-f]{40}\\Z') }}"
       says: cypher_speech_source_version must be a full commit.
     - ok: "{{ cypher_speech_token is match('^[!-~]{32,}\\Z') }}"

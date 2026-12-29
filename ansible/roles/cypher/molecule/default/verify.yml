@@ -415,6 +415,9 @@
       - {says: cypher_database_address, change: {cypher_database_address: "192.0.2.4\n"}}
       - {says: cypher_part, change: {cypher_part: nothing}}
       - {says: cypher_source_version, change: {cypher_source_version: main}}
+      - {says: cypher_source_repo, change: {cypher_source_repo: ""}}
+      - {says: cypher_source_repo mustn't, change: {cypher_source_repo: "https://alex:not-a-real-token@git.example.com/alex/cypher.git"}}
+      - {says: cypher_source_repo mustn't, change: {cypher_source_repo: "https://git.example.com/alex/cypher.git?private_token=not-a-real-token"}}
       - {says: cypher_database_password, change: {cypher_database_password: ""}}
       - {says: cypher_claude_api_key, change: {cypher_claude_api_key: ""}}
       - {says: cypher_access_proxies, change: {cypher_access_proxies: []}, only: cypher-test-web}

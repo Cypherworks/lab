@@ -32,7 +32,7 @@ page.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `cypher_part` | `""` | `database`, `gate`, `collector`, `cypher`, `notifier`, `research`, `coder`, `optimiser` or `builder`. |
-| `cypher_source_repo` | `""` | The Git repository to build from. |
+| `cypher_source_repo` | `""` | The Git repository to build from. An address with a token in it is refused. |
 | `cypher_source_version` | `""` | The full commit to build. Branches and tags are refused. |
 | `cypher_goarch` | `amd64` | The architecture to build for. |
 | `cypher_database_address` | `""` | The database's IPv4 address. |
