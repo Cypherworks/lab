@@ -186,9 +186,10 @@ cypher_settings:
     repositories: {alex/notes: {base: main, about: How the lab is set up}}
 ```
 
-One review may cost $1, so its share of the month has to be at least that. It
-runs when a schedule in the gate's settings says so. With `reviews: true` in the
-page's settings, you can ask for the last one again.
+One review may cost $1, and the gate doesn't start if Optimiser's share of the
+month is less than that. It runs when a schedule in the gate's settings says so.
+That gives Coder work as well, since a small proposal goes straight to it. With
+`reviews: true` in the page's settings, you can ask for the last one again.
 
 Builder has no key for Claude and never talks to it. It runs the playbooks you
 name on the hosts you name, over SSH, with a key of its own:

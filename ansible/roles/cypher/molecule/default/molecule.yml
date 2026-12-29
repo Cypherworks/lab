@@ -81,7 +81,7 @@ provisioner:
         cypher_database_password: not-a-real-password-two
         cypher_settings:
           timezone: UTC
-          budget: {monthly_total_usd: 10, shares: {cypher: 50}}
+          budget: {monthly_total_usd: 10, shares: {cypher: 50, research: 20, coder: 20, optimiser: 10}}
           approvals: {origin: "https://approve.example.com"}
           access: {header: X-Test-User, owner: alex}
         cypher_access_proxies: ["{{ test_outside }}"]
