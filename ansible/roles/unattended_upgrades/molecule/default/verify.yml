@@ -1,0 +1,29 @@
+---
+- name: Verify
+  hosts: all
+  tasks:
+    - name: Ask apt for the settings it has
+      ansible.builtin.command: apt-config dump
+      register: _apt
+      changed_when: false
+
+    # Nothing here may restart the host or take a package away.
+    - name: Check nightly updates are on, and nothing more
+      ansible.builtin.assert:
+        that: item in _apt.stdout_lines
+        fail_msg: "apt hasn't got {{ item }}"
+        quiet: true
+      loop:
+        - APT::Periodic::Update-Package-Lists "1";
+        - APT::Periodic::Unattended-Upgrade "1";
+        - Unattended-Upgrade::Automatic-Reboot "false";
+        - Unattended-Upgrade::Remove-Unused-Dependencies "false";
+
+    - name: Check the timer that starts them is on
+      ansible.builtin.systemd_service:
+        name: apt-daily-upgrade.timer
+        enabled: true
+        state: started
+      check_mode: true
+      register: _timer
+      failed_when: _timer is failed or _timer is changed

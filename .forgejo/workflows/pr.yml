@@ -167,6 +167,9 @@ jobs:
       - name: Test the vector role
         run: molecule test
         working-directory: ansible/roles/vector
+      - name: Test the unattended_upgrades role
+        run: molecule test
+        working-directory: ansible/roles/unattended_upgrades
 
   molecule-cypher:
     # The same for the cypher role alone: it starts a container for each part.

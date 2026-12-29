@@ -1,0 +1,30 @@
+---
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Refresh the package lists
+      ansible.builtin.apt:
+        update_cache: true
+
+- name: Try the dry run that comes first
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Do a dry run
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --check
+          - --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}
+          - "{{ playbook_dir }}/../../../../nightly-updates.yml"
+      environment:
+        ANSIBLE_NOCOLOR: "1"
+      register: _dry
+      changed_when: false
+
+    - name: Check it would change both hosts
+      ansible.builtin.assert:
+        that: _dry.stdout | regex_findall('changed=3 +unreachable=0 +failed=0') | length == 2
+        fail_msg: "{{ _dry.stdout }}"
+        quiet: true

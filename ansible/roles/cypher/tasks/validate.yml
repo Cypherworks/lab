@@ -10,6 +10,9 @@
       says: cypher_part must be database, gate, collector, cypher, notifier, research, coder, optimiser or builder.
     - ok: "{{ cypher_source_repo | length > 0 and cypher_source_version is match('^[0-9a-f]{40}\\Z') }}"
       says: Set cypher_source_repo, and cypher_source_version to a full commit.
+    # Git shows its address to every user of the control node.
+    - ok: "{{ cypher_source_repo is not search('(?i)://[^/@]*:[^/]*@|https?:/+([^/]*@|.*[?])') }}"
+      says: cypher_source_repo mustn't have a user name or token in it. Use SSH, or one of Git's credential helpers.
     - ok: "{{ cypher_database_address is match(_cypher_address) }}"
       says: cypher_database_address must be an IPv4 address.
     # Postgres reads some words in its access rules as more than one database.
@@ -69,9 +72,8 @@
         {{ cypher_part != 'builder'
            or (cypher_playbooks_repo | length > 0 and cypher_playbooks_version is match('^[0-9a-f]{40}\Z')) }}
       says: Set cypher_playbooks_repo, and cypher_playbooks_version to a full commit.
-    # Git shows its address to every user of the control node.
-    - ok: "{{ cypher_playbooks_repo is not match('(?i)https?://([^/]*@|.*[?])') }}"
-      says: cypher_playbooks_repo mustn't have a token in it. Use SSH, or one of Git's credential helpers.
+    - ok: "{{ cypher_playbooks_repo is not search('(?i)://[^/@]*:[^/]*@|https?:/+([^/]*@|.*[?])') }}"
+      says: cypher_playbooks_repo mustn't have a user name or token in it. Use SSH, or one of Git's credential helpers.
     # It becomes part of a path, and of options for ssh.
     - ok: >-
         {{ cypher_playbooks_folder is match('^([A-Za-z0-9_-][A-Za-z0-9._-]*(/(?!\Z)|\Z))*\Z') }}

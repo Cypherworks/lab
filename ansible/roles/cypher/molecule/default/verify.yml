@@ -415,6 +415,11 @@
       - {says: cypher_database_address, change: {cypher_database_address: "192.0.2.4\n"}}
       - {says: cypher_part, change: {cypher_part: nothing}}
       - {says: cypher_source_version, change: {cypher_source_version: main}}
+      - {says: cypher_source_repo, change: {cypher_source_repo: ""}}
+      - {says: cypher_source_repo mustn't, change: {cypher_source_repo: "https://alex:not-a-real-token@git.example.com/alex/cypher.git"}}
+      - {says: cypher_source_repo mustn't, change: {cypher_source_repo: "https://git.example.com/alex/cypher.git?private_token=not-a-real-token"}}
+      - {says: cypher_source_repo mustn't, change: {cypher_source_repo: "ssh://alex:not-a-real-token@git.example.com/alex/cypher.git"}}
+      - {says: cypher_source_repo mustn't, change: {cypher_source_repo: "http::http://alex:not-a-real-token@git.example.com/alex/cypher.git"}}
       - {says: cypher_database_password, change: {cypher_database_password: ""}}
       - {says: cypher_claude_api_key, change: {cypher_claude_api_key: ""}}
       - {says: cypher_access_proxies, change: {cypher_access_proxies: []}, only: cypher-test-web}
@@ -432,6 +437,7 @@
       - {says: cypher_playbooks_repo, change: {cypher_playbooks_repo: ""}, only: cypher-test-builder}
       - {says: cypher_playbooks_repo, change: {cypher_playbooks_repo: "https://alex:not-a-real-token@git.example.com/alex/playbooks.git"}, only: cypher-test-builder}
       - {says: cypher_playbooks_repo, change: {cypher_playbooks_repo: "https://git.example.com/alex/playbooks.git?private_token=not-a-real-token"}, only: cypher-test-builder}
+      - {says: cypher_playbooks_repo, change: {cypher_playbooks_repo: "ssh://alex:not-a-real-token@git.example.com/alex/playbooks.git"}, only: cypher-test-builder}
       - {says: cypher_playbooks_version, change: {cypher_playbooks_version: main}, only: cypher-test-builder}
       - {says: cypher_playbooks_folder, change: {cypher_playbooks_folder: ../elsewhere}, only: cypher-test-builder}
       - {says: cypher_playbooks_folder, change: {cypher_playbooks_folder: /etc}, only: cypher-test-builder}

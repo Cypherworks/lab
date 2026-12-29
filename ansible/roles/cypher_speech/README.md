@@ -22,7 +22,7 @@ sound back. The `cypher` role installs the rest of Cypher.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `cypher_speech_source_repo` | `""` | The Git repository to install from. |
+| `cypher_speech_source_repo` | `""` | The Git repository to install from. An address with a user name or token in it is refused, unless it's SSH and only names the user. |
 | `cypher_speech_source_version` | `""` | The full commit. Branches and tags are refused. |
 | `cypher_speech_platform` | `x86_64-manylinux_2_28` | The kind of machine to gather packages for, as uv names it. |
 | `cypher_speech_python` | `"3.13"` | Debian's own Python version. |
