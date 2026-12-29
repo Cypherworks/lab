@@ -44,6 +44,7 @@ entries:
       name: "{{ app.name }}"
       mode: forward_single
       external_host: "{{ app.external_host }}"
+      access_token_validity: {{ app.signed_in_for | default('hours=1') }}
       authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
       invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
 

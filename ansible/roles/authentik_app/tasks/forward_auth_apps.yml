@@ -8,3 +8,15 @@
       Each authentik_forward_auth_apps entry's state must be present or absent,
       got {{ authentik_forward_auth_apps | map(attribute='state', default='present') | unique | list }}
     quiet: true
+
+# A sign-in that never ends would outlive a lost phone or laptop.
+- name: Require a known length for each sign-in
+  ansible.builtin.assert:
+    that: _lengths | reject('match', _allowed) | list | length == 0
+    fail_msg: >-
+      Each authentik_forward_auth_apps entry's signed_in_for must be hours=N or
+      days=N, and 30 days at most, got {{ _lengths | unique | list }}
+    quiet: true
+  vars:
+    _lengths: "{{ authentik_forward_auth_apps | map(attribute='signed_in_for', default='hours=1') | map('string') | list }}"
+    _allowed: ^(days=([1-9]|[12][0-9]|30)|hours=([1-9][0-9]?|[1-6][0-9]{2}|7[01][0-9]|720))$

@@ -1,0 +1,20 @@
+---
+# Included by forward_auth_blueprint.yml, once for each length in _length that
+# the role has to refuse.
+- name: Refuse a sign-in that lasts '{{ _length }}'
+  block:
+    - name: Validate the app
+      ansible.builtin.include_tasks: ../tasks/forward_auth_apps.yml
+      vars:
+        authentik_forward_auth_apps: ["{{ _kept | combine({'signed_in_for': _length}) }}"]
+
+    - name: Fail, as it was accepted
+      ansible.builtin.fail:
+        msg: "signed_in_for {{ _length }} was accepted"
+  rescue:
+    - name: Assert the refusal names the field
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_task.name == 'Require a known length for each sign-in'
+          - "'signed_in_for' in ansible_failed_result.msg"
+        fail_msg: "{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default('') }}"
