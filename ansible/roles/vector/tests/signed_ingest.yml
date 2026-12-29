@@ -68,6 +68,8 @@
     caddy_domain: vector.test
     caddy_acme_email: test@vector.test
     caddy_l4_proxies: []
+    caddy_stream_close_delay: 10s
+    caddy_bound_hosts: []
     caddy_allowed_sources: ["{{ _subnet }}"]
     caddy_routes:
       - name: logs

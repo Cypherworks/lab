@@ -121,6 +121,10 @@
   hosts: vector-plain
   gather_facts: false
   tasks:
+    - name: Mark this run's lines
+      ansible.builtin.set_fact:
+        _outage: "{{ now(utc=true).strftime('%Y%m%d%H%M%S') }}"
+
     - name: Log a line while Vector is stopped, then start it
       ansible.builtin.shell: |
         set -e
@@ -137,6 +141,44 @@
       until: _late.content | trim | length > 0
       retries: 20
       delay: 3
+
+    # Vector reads the lines while there's nowhere to send them, then restarts.
+    - name: Stop the store
+      ansible.builtin.command: docker stop vector-logs
+      delegate_to: localhost
+      changed_when: true
+
+    - name: Log 500 lines and restart Vector while the store is away
+      ansible.builtin.shell: |
+        set -e
+        seq -f 'molecule-outage-{{ _outage }}-%g' 500 | logger -t molecule
+        journalctl --sync
+        sleep 10
+        systemctl restart vector
+      changed_when: true
+
+    - name: Start the store
+      ansible.builtin.command: docker start vector-logs
+      delegate_to: localhost
+      changed_when: true
+
+    # Unique, as a line may be sent twice but must never be lost.
+    - name: Count the lines that arrived
+      ansible.builtin.uri:
+        url: "http://vector-logs:9428/select/logsql/query?query={{ _count | urlencode }}"
+        return_content: true
+      vars:
+        _count: '_msg:~"^molecule-outage-{{ _outage }}-" | stats count_uniq(_msg) lines'
+      register: _outage_lines
+      until: _outage_lines.status == 200 and (_outage_lines.content | from_json).lines | int == 500
+      retries: 20
+      delay: 3
+      failed_when: false
+
+    - name: Check none was lost
+      ansible.builtin.assert:
+        that: (_outage_lines.content | from_json).lines | int == 500
+        fail_msg: "{{ _outage_lines.content | default(_outage_lines.msg) }}"
 
     - name: Do the same to the journal with no limit
       ansible.builtin.include_tasks: tasks/aged.yml

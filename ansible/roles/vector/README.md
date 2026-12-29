@@ -25,6 +25,9 @@ has no network, so Vector, which does have a network, needs no more access than 
 A copier starts at the end of its file: what was there before isn't shipped, nor is what's
 written while it's stopped.
 
+Vector marks a line as read only once a store has taken it. If it stops while no store can
+be reached, it sends those lines again when it's back, so a line can arrive twice.
+
 After a restart of the host, Vector reads only the new boot's journal, so lines it hadn't
 sent when the host went down stay on the host. Vector 0.56 can't read earlier boots on
 systemd 250 to 257, which covers Ubuntu 24.04 and Debian 13.
