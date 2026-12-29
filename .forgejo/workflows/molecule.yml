@@ -1,0 +1,78 @@
+# Applies roles in containers on a Docker runner, twice, and checks the result.
+# It takes about an hour, and every repository shares the two Docker runners,
+# so it runs at night on main and never for a pull request. The jobs go one
+# after the other, and the group makes a second run wait, so this never holds
+# both. To try a branch before it's merged, start this by hand on that branch.
+name: Molecule
+
+on:
+  schedule:
+    - cron: "47 1 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: molecule
+  cancel-in-progress: false
+
+jobs:
+  molecule:
+    # Applies each role twice in systemd containers, then checks the result.
+    runs-on: docker
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      # The deploy_box role builds a program on the control node.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Install Molecule + the collections the roles and its driver use
+        run: |
+          pip install ansible-core molecule 'molecule-plugins[docker]' uv==0.14.0
+          ansible-galaxy collection install --no-deps -r .forgejo/collections.yml
+      - name: Test the workbench role
+        run: molecule test
+        working-directory: ansible/roles/workbench
+      - name: Test the cypher_speech role
+        run: molecule test
+        working-directory: ansible/roles/cypher_speech
+      - name: Test the deploy_box role
+        run: molecule test
+        working-directory: ansible/roles/deploy_box
+      - name: Test the vector role
+        run: molecule test
+        working-directory: ansible/roles/vector
+      - name: Test the unattended_upgrades role
+        run: molecule test
+        working-directory: ansible/roles/unattended_upgrades
+
+  molecule-cypher:
+    # The same for the cypher role alone: it starts a container for each part.
+    needs: [molecule]
+    if: ${{ !cancelled() }}
+    runs-on: docker
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      # It builds the programs on the control node.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Install Molecule + the collections the role and its driver use
+        run: |
+          pip install ansible-core molecule 'molecule-plugins[docker]' uv==0.14.0
+          ansible-galaxy collection install --no-deps -r .forgejo/collections.yml
+      - name: Test the cypher role
+        run: molecule test
+        working-directory: ansible/roles/cypher
