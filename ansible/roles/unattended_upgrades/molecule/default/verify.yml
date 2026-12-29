@@ -19,8 +19,11 @@
         - Unattended-Upgrade::Automatic-Reboot "false";
         - Unattended-Upgrade::Remove-Unused-Dependencies "false";
 
-    - name: Look at the timer that starts them
-      ansible.builtin.command: systemctl is-enabled apt-daily-upgrade.timer
+    - name: Check the timer that starts them is on
+      ansible.builtin.systemd_service:
+        name: apt-daily-upgrade.timer
+        enabled: true
+        state: started
+      check_mode: true
       register: _timer
-      changed_when: false
-      failed_when: _timer.stdout != 'enabled'
+      failed_when: _timer is failed or _timer is changed
