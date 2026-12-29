@@ -18,10 +18,11 @@
         - cypher {{ test_database }} 5432
         - cypher {{ test_outside }} 3128
       cypher-test-research: *by_proxy
-      cypher-test-coder:
+      cypher-test-coder: &by_forge
         - cypher {{ test_database }} 5432
         - cypher {{ test_outside }} 3128
         - cypher {{ test_outside }} 443
+      cypher-test-optimiser: *by_forge
     _users: "{{ ['postgres', 'root'] if cypher_part == 'database' else ['cypher', 'root', 'nobody'] }}"
     _targets:
       - "{{ test_database }} 5432"
@@ -71,7 +72,7 @@
         that:
           - _named.stdout is search('localhost')
           - (_named.stdout is search('^' ~ (test_outside | regex_escape) ~ '\s+metrics.example.com', multiline=true)) == (cypher_part == 'collector')
-          - (_named.stdout is search('^' ~ (test_outside | regex_escape) ~ '\s+forge.example.com', multiline=true)) == (cypher_part == 'coder')
+          - (_named.stdout is search('^' ~ (test_outside | regex_escape) ~ '\s+forge.example.com', multiline=true)) == (cypher_part in ['coder', 'optimiser'])
         fail_msg: "{{ _named.stdout }}"
       when: cypher_part != 'database'
 
@@ -120,12 +121,12 @@
     - name: Listen where nobody should get in
       ansible.builtin.command: >-
         docker exec -d {{ item }} timeout 60 nc -lk -p 9999
-      loop: [cypher-test-notifier, cypher-test-research, cypher-test-coder]
+      loop: [cypher-test-notifier, cypher-test-research, cypher-test-coder, cypher-test-optimiser]
       changed_when: false
 
     - name: Wait until they listen
       ansible.builtin.command: docker exec {{ item }} nc -z -w 2 127.0.0.1 9999
-      loop: [cypher-test-notifier, cypher-test-research, cypher-test-coder]
+      loop: [cypher-test-notifier, cypher-test-research, cypher-test-coder, cypher-test-optimiser]
       register: _listening
       until: _listening.rc == 0
       retries: 10
@@ -136,7 +137,7 @@
       ansible.builtin.shell: >-
         for target in "172.30.57.14 8080" "172.30.57.12 8081" "172.30.57.11 5432"
         "172.30.57.14 22" "172.30.57.15 9999" "172.30.57.16 9999"
-        "172.30.57.17 9999"; do
+        "172.30.57.17 9999" "172.30.57.18 9999"; do
         docker exec cypher-test-outside nc -z -w 2 $target && echo $target; done; true
       register: _from_outside
       changed_when: false
@@ -164,13 +165,13 @@
           - (_written.content | b64decode | from_json).access.owner == 'alex'
         fail_msg: "It has {{ (_written.content | b64decode | from_json).access | default('no access settings') }}"
 
-- name: Check Research and Coder go to Claude with keys of their own, through the proxy
-  hosts: cypher-test-research:cypher-test-coder
+- name: Check each agent goes to Claude with a key of its own, through the proxy
+  hosts: cypher-test-research:cypher-test-coder:cypher-test-optimiser
   gather_facts: false
   vars:
     # The ends of the made-up keys. Ansible logs the command, so no whole one.
-    _key: "{{ {'research': '-key-three', 'coder': '-key-four'}[cypher_part] }}"
-    _has: "{{ ['claude', 'database'] + (['forge'] if cypher_part == 'coder' else []) + ['redact'] }}"
+    _key: "{{ {'research': '-key-three', 'coder': '-key-four', 'optimiser': '-key-five'}[cypher_part] }}"
+    _has: "{{ ['claude', 'database'] + (['forge'] if cypher_part != 'research' else []) + ['redact'] }}"
   tasks:
     - name: Read the settings and the key they name
       ansible.builtin.shell: >-
@@ -184,7 +185,7 @@
         that: _agent.stdout == (_has | string) ~ " http://" ~ test_outside ~ ":3128 True"
         fail_msg: "{{ _agent.stdout }}"
 
-- name: Check only Coder has the forge's token, and only its own user can read it
+- name: Check who has a token for the forge, and that only its own user can read it
   hosts: all
   gather_facts: false
   tasks:
@@ -195,17 +196,18 @@
 
     - name: Check where it is
       ansible.builtin.assert:
-        that: _token.stdout == ('cypher 400' if cypher_part == 'coder' else '')
+        that: _token.stdout == ('cypher 400' if cypher_part in ['coder', 'optimiser'] else '')
         fail_msg: "{{ _token.stdout }}"
 
 - name: Check which login works from where
-  hosts: cypher-test-web:cypher-test-gate:cypher-test-notifier:cypher-test-research:cypher-test-coder
+  hosts: cypher-test-web:cypher-test-gate:cypher-test-notifier:cypher-test-research:cypher-test-coder:cypher-test-optimiser
   gather_facts: false
   vars:
     _passwords: "{{ hostvars['cypher-test-database'].cypher_database_clients }}"
     _mine: >-
       {{ {'cypher': 'cypher_app', 'gate': 'cypher_gate', 'notifier': 'cypher_notifier',
-          'research': 'cypher_research', 'coder': 'cypher_coder'}[cypher_part] }}
+          'research': 'cypher_research', 'coder': 'cypher_coder',
+          'optimiser': 'cypher_optimiser'}[cypher_part] }}
     _tries:
       - {login: cypher_app, database: cypher, tls: verify-full, password: "{{ _passwords.cypher.password }}"}
       - {login: cypher_gate, database: cypher, tls: verify-full, password: "{{ _passwords.gate.password }}"}
@@ -213,6 +215,7 @@
       - {login: cypher_notifier, database: cypher, tls: verify-full, password: "{{ _passwords.notifier.password }}"}
       - {login: cypher_research, database: cypher, tls: verify-full, password: "{{ _passwords.research.password }}"}
       - {login: cypher_coder, database: cypher, tls: verify-full, password: "{{ _passwords.coder.password }}"}
+      - {login: cypher_optimiser, database: cypher, tls: verify-full, password: "{{ _passwords.optimiser.password }}"}
       - {login: "{{ _mine }}", database: postgres, tls: verify-full, password: "{{ cypher_database_password }}"}
       - {login: "{{ _mine }}", database: cypher, tls: disable, password: "{{ cypher_database_password }}"}
       - {login: "{{ _mine }}", database: cypher, tls: verify-full ssl_max_protocol_version=TLSv1.2, password: "{{ cypher_database_password }}"}
@@ -247,7 +250,7 @@
         fail_msg: "{{ _signed_in.results | map(attribute='stderr') | list }}"
 
 - name: Check what counts as a client's name
-  hosts: cypher-test-web:cypher-test-collector:cypher-test-notifier:cypher-test-research:cypher-test-coder
+  hosts: cypher-test-web:cypher-test-collector:cypher-test-notifier:cypher-test-research:cypher-test-coder:cypher-test-optimiser
   gather_facts: false
   vars:
     _names:
@@ -324,6 +327,8 @@
       - {says: cypher_claude_proxy, change: {cypher_claude_proxy: ""}, only: cypher-test-research}
       - {says: cypher_private_names, change: {cypher_private_names: []}, only: cypher-test-coder}
       - {says: cypher_claude_api_key, change: {cypher_claude_api_key: ""}, only: cypher-test-coder}
+      - {says: cypher_private_names, change: {cypher_private_names: []}, only: cypher-test-optimiser}
+      - {says: cypher_claude_api_key, change: {cypher_claude_api_key: ""}, only: cypher-test-optimiser}
       - {says: cypher_access_proxies, change: {cypher_access_proxies: [192.0.2.0/24]}, only: cypher-test-gate}
       - {says: cypher_hosts, change: {cypher_hosts: {metrics.example.com: 192.0.2.0/24}}, only: cypher-test-collector}
       - {says: cypher_hosts, change: {cypher_hosts: {metrics.example.com: "192.0.2.4\n192.0.2.5 localhost"}}, only: cypher-test-collector}
@@ -407,7 +412,7 @@
     _less:
       cypher_access_proxies: []
       cypher_settings: {timezone: UTC, budget: {monthly_total_usd: 10, shares: {cypher: 50}}}
-      cypher_database_clients: "{{ _clients | dict2items | rejectattr('key', 'in', ['notifier', 'research', 'coder']) | items2dict }}"
+      cypher_database_clients: "{{ _clients | dict2items | rejectattr('key', 'in', ['notifier', 'research', 'coder', 'optimiser']) | items2dict }}"
   tasks:
     - name: Deploy the database and the gate without them
       ansible.builtin.command:
@@ -421,10 +426,10 @@
         ANSIBLE_NOCOLOR: "1"
       changed_when: true
 
-    - name: Try the page from the proxy, and the database from four parts
+    - name: Try the page from the proxy, and the database from five parts
       ansible.builtin.shell: >-
         docker exec cypher-test-outside nc -z -w 2 172.30.57.12 8081 && echo page;
-        for part in notifier research coder gate; do
+        for part in notifier research coder optimiser gate; do
         docker exec -u cypher cypher-test-$part nc -z -w 2 172.30.57.11 5432 && echo $part; done; true
       register: _left
       changed_when: false
