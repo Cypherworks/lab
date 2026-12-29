@@ -44,6 +44,15 @@ provisioner:
         workbench_managed_settings:
           permissions:
             deny: [mcp__example]
+          skillOverrides:
+            captain: "off"
+        # Real ones, since what's checked is that Claude Code loads them.
+        workbench_plugin_marketplaces:
+          - name: mattpocock
+            repo: https://github.com/mattpocock/skills
+            commit: d1478fcb140db0b93c0c8df17bcfd311844749d0
+            plugins: [mattpocock-skills]
+        workbench_gstack_commit: ed537af4cf2b4333a65ea691a5f096ddb052a843
 
 verifier:
   name: ansible

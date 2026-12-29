@@ -27,6 +27,19 @@ workbench_hook_files: []
 workbench_instructions_file: ""
 workbench_skills: []
 
+# Claude Code plugins, as [{name, repo, commit, plugins: [names]}].
+workbench_plugin_marketplaces: []
+
+# gstack's core skills, with settings that send nothing. Empty leaves it out.
+workbench_gstack_commit: ""
+workbench_gstack_settings:
+  telemetry: "off"
+  update_check: "false"
+  auto_upgrade: "false"
+  codex_reviews: disabled
+# The version gstack's setup is tested on.
+workbench_bun_version: "1.4.2"
+
 workbench_apt_packages:
   - openssh-server
   - git

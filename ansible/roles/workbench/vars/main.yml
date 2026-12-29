@@ -9,3 +9,12 @@ _workbench_gpg:
   - --homedir
   - "{{ _workbench_account.home }}/.gnupg"
   - --batch
+# What loads the plugins, which tasks/skill_packs.yml fills in.
+_workbench_plugin_settings: {}
+# gstack's updater would replace the commit it's pinned to.
+_workbench_gstack_overrides:
+  skillOverrides:
+    gstack-upgrade: "off"
+_workbench_merged_settings: >-
+  {{ workbench_managed_settings | combine(_workbench_plugin_settings,
+     _workbench_gstack_overrides if workbench_gstack_commit | length > 0 else {}, recursive=True) }}

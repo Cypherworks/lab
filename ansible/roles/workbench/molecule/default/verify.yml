@@ -2,7 +2,8 @@
 # Checks what a session on the workbench relies on: the tools answer as the
 # user, only the listed key signs in and only from its addresses, SFTP is on,
 # commits are signed with a key made here, the managed settings, hooks,
-# instructions and skills are in place, and tty1 has no login prompt.
+# instructions and skills are in place, a session loads the plugins and gstack
+# at their commits, and tty1 has no login prompt.
 - name: Verify
   hosts: all
   gather_facts: false
@@ -110,6 +111,9 @@
           - "'Example instructions.' in _instructions.results[0].stdout"
           - "'Example skill.' in _instructions.results[1].stdout"
           - _owners.results | map(attribute='stat.pw_name') | list == ['root', workbench_user]
+
+    - name: Check the plugins and gstack
+      ansible.builtin.include_tasks: tasks/skill_packs.yml
 
     - name: Assert who signs in, and how
       ansible.builtin.assert:
