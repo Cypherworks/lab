@@ -2,7 +2,7 @@
 
 ## The workbench role installs other people's skills, pinned (29 December 2026)
 
-Branch `feat/workbench-agent-skills`, from `main`. `lab-deploy`'s branch of the same name says which skills, and has the hook that gets them used.
+Branch `feat/workbench-agent-skills`, from `main`. `lab-deploy`'s branch of the same name says which skills, and the hooks in `Claude-Config` get them used.
 
 ### What's finished
 
