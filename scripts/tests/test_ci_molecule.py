@@ -65,6 +65,11 @@ class MoleculeTests(unittest.TestCase):
         self.assertEqual(set(when), {"schedule", "workflow_dispatch"})
         self.assertRegex(when["schedule"][0]["cron"], r"^\d+ \d+ \* \* \*$")
 
+    def test_it_starts_once_the_forge_is_back_from_its_backup(self):
+        # The backup stops it before 04:00, and no job can report then.
+        hour = int(read(WORKFLOW)[True]["schedule"][0]["cron"].split()[1])
+        self.assertIn(hour, range(4, 7))
+
 
 if __name__ == "__main__":
     unittest.main()

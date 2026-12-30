@@ -2,12 +2,14 @@
 # It takes about an hour, and every repository shares the two Docker runners,
 # so it runs at night on main and never for a pull request. The jobs go one
 # after the other, and the group makes a second run wait, so this never holds
-# both. To try a branch before it's merged, start this by hand on that branch.
+# both. It starts well after Forgejo has stopped for its nightly backup, when no
+# job can report to it. To try a branch before it's merged, start this by hand
+# on that branch.
 name: Molecule
 
 on:
   schedule:
-    - cron: "47 1 * * *"
+    - cron: "47 4 * * *"
   workflow_dispatch:
 
 concurrency:
