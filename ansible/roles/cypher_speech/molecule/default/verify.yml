@@ -188,6 +188,29 @@
       changed_when: false
       failed_when: _wrong.rc == 0 or 'checksum' not in _wrong.stderr ~ _wrong.stdout
 
+- name: Check that it learns nobody's voice unless it's told to
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Deploy without it
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}
+          - "--extra-vars={{ {'cypher_speech_learns': false} | to_json }}"
+          - "{{ playbook_dir }}/converge.yml"
+      changed_when: true
+
+    - name: Look for a place to keep a voice in what runs
+      ansible.builtin.command: >-
+        docker exec cypher-speech-test systemctl show --property=ActiveState,StateDirectory,ExecStart cypher-speech
+      register: _forgetful
+      changed_when: false
+      failed_when: >-
+        'ActiveState=active' not in _forgetful.stdout
+        or '--voice' not in _forgetful.stdout
+        or 'cypher-speech-owner' in _forgetful.stdout
+
 - name: Check a service that can't start fails the run
   hosts: localhost
   gather_facts: false
