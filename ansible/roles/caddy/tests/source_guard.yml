@@ -212,7 +212,7 @@
     - name: Ask as a confined source for its own routes, then for all others
       ansible.builtin.command: >-
         docker run --rm --network {{ _net }} --ip {{ item.ip | default(_confined) }} curlimages/curl:8.11.1
-        -sk -o /dev/null -w '%{http_code}' -X {{ item.method | default('GET') }} {{ item.header | default('') }}
+        --path-as-is -sk -o /dev/null -w '%{http_code}' -X {{ item.method | default('GET') }} {{ item.header | default('') }}
         --resolve {{ item.host }}.guard.test:443:{{ _caddy_ip }} https://{{ item.host }}.guard.test{{ item.path }}
       loop:
         - { host: readonly, path: "/api/its?query=up", status: "200" }
@@ -230,6 +230,22 @@
         - { host: gatedopen, path: /api/status, status: "403" }
         - { host: moved, path: /, status: "403" }
         - { host: unrouted, path: /, status: "403" }
+        # Caddy resolves dots to match a path, but sends them on as they came.
+        - { host: open, path: /c/../a/one, status: "400" }
+        - { host: open, path: /c/%2e%2e/a/one, status: "400" }
+        - { host: open, path: /c/.%2E/a/one, status: "400" }
+        - { host: open, path: /c/..%2fa/one, status: "400" }
+        - { host: open, path: /c/./../a/one, status: "400" }
+        - { host: readonly, path: /c/../api/its, status: "400" }
+        - { host: open, path: /a/./one, status: "400" }
+        - { host: open, path: /a/one..two, status: "200" }
+        - { host: open, path: "/a/one?from=../b", status: "200" }
+        # A path that skips the login can't be the way to one that doesn't.
+        - { host: gatedopen, path: /x/../api/status, ip: "{{ _outside }}", status: "400" }
+        - { host: readonly, path: /api/write/../read, ip: "{{ _inside }}", status: "400" }
+        - { host: guarded, path: /.., ip: "{{ _inside }}", status: "400" }
+        - { host: guarded, path: /.well-known/x, ip: "{{ _inside }}", status: "200" }
+        - { host: guarded, path: /compare/a...b, ip: "{{ _inside }}", status: "200" }
         # It can't pass for somebody else by saying so.
         - { host: guarded, path: /, header: "-H X-Forwarded-For:{{ _inside }}", status: "403" }
         # Nobody else is held to that list.

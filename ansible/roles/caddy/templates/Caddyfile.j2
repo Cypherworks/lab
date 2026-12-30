@@ -29,6 +29,12 @@
 
 {# Every site imports the same routes; a bound host's site sees only its own. #}
 (routes) {
+	{# Matchers resolve dots in a path, but the backend gets it as it came, so
+	   the two could disagree on what is asked for. Browsers never send one. #}
+	@dotted `{http.request.uri.path}.matches("(^|/)[.]{1,2}(/|$)")`
+	handle @dotted {
+		respond 400
+	}
 {% for source in caddy_confined_sources %}
 	{# First of all, so any_source, the fallback and a new route don't let it
 	   in. Only a route whose sources name it does, within that route's limits. #}
