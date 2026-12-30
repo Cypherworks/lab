@@ -3,8 +3,8 @@
 # so it runs at night on main and never for a pull request. The jobs go one
 # after the other, and the group makes a second run wait, so this never holds
 # both. It starts well after Forgejo has stopped for its nightly backup, as no
-# job can report to it then. To try a branch before it's merged, start this by hand
-# on that branch.
+# job can report to it then. To try a branch before it's merged, start this by
+# hand on that branch.
 name: Molecule
 
 on:
