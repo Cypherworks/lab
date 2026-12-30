@@ -15,7 +15,10 @@ MOODS = ["usual", "warm", "witty", "sarcastic", "dark", "irritated", "angry", "s
 parser = argparse.ArgumentParser()
 for name in ("voice", "token-file", "listen", "certificate", "key"):
     parser.add_argument(f"--{name}", required=True)
+parser.add_argument("--owner", type=Path)
 options = parser.parse_args()
+if options.owner:
+    options.owner.write_text("a voice\n")
 
 for mood in MOODS:
     if Path(options.voice, f"{mood}.safetensors").read_text() != f"{mood}\n":

@@ -12,12 +12,16 @@ Group=cypher-speech
 WorkingDirectory={{ _cypher_speech_folder }}
 Environment=PYTHONPATH={{ _cypher_speech_folder }}/site-packages PYTHONDONTWRITEBYTECODE=1
 Environment=HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
-ExecStart=/usr/bin/python{{ cypher_speech_python }} -m cypher_speech --voice /var/lib/cypher-speech/voice --token-file /etc/cypher-speech/token --listen 0.0.0.0:{{ cypher_speech_port }} --certificate {{ cypher_speech_tls_cert }} --key {{ cypher_speech_tls_key }}
+ExecStart=/usr/bin/python{{ cypher_speech_python }} -m cypher_speech --voice /var/lib/cypher-speech/voice --token-file /etc/cypher-speech/token --listen 0.0.0.0:{{ cypher_speech_port }} --certificate {{ cypher_speech_tls_cert }} --key {{ cypher_speech_tls_key }}{{ ' --owner /var/lib/cypher-speech-owner/voice.json' if cypher_speech_learns else '' }}
 Restart=always
 RestartSec=5
 # It finishes the line that it's saying.
 TimeoutStopSec=30
 UMask=0077
+{% if cypher_speech_learns %}
+StateDirectory=cypher-speech-owner
+StateDirectoryMode=0700
+{% endif %}
 CapabilityBoundingSet=
 NoNewPrivileges=true
 ProtectSystem=strict

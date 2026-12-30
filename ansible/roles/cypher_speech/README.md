@@ -32,7 +32,8 @@ sound back. The `cypher` role installs the rest of Cypher.
 | `cypher_speech_port` | `8444` | The port. |
 | `cypher_speech_tls_cert` | `""` | The path of the certificate on the host. |
 | `cypher_speech_tls_key` | `""` | The path of its key on the host. |
-| `cypher_speech_model` | Pocket TTS and Whisper | The files of the models: a `name`, a `url` and a `sha256` for each. A name can have a folder in it. |
+| `cypher_speech_model` | Pocket TTS, Whisper and WeSpeaker | The files of the models: a `name`, a `url` and a `sha256` for each. A name can have a folder in it. |
+| `cypher_speech_learns` | `false` | Whether it may learn the owner's voice, to leave out everybody else's. The commit has to be one that knows `--owner`. |
 | `cypher_speech_starts_within` | `180` | Seconds to wait for it to listen. |
 | `cypher_speech_host_inbound` | `[]` | Who else may connect to the host, as in `strict_firewall`. |
 | `cypher_speech_host_outbound` | `[]` | What the host's own users may connect to, as in `strict_firewall`. |
@@ -54,6 +55,12 @@ word in each mood before it listens, so a run that ends well means that he can
 speak. The role restarts it if it's older than anything it reads, a renewed
 certificate included. It reads the certificate only when it starts, so whatever
 renews that in between has to restart `cypher-speech` too.
+
+With `cypher_speech_learns` it may keep a list of numbers that describes the
+owner's voice in `/var/lib/cypher-speech-owner`, which only the service can
+read. The owner teaches it and has it forget on Cypher's page. Turning the
+variable off again leaves that file there, unused, so forget the voice first or
+delete the folder.
 
 With `--check` it doesn't build. It says if there's something to put together.
 

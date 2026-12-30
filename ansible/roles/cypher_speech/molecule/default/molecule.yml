@@ -47,6 +47,7 @@ provisioner:
         cypher_speech_clients: ["{{ test_page }}"]
         cypher_speech_tls_cert: /etc/speech-tls/server.crt
         cypher_speech_tls_key: /etc/speech-tls/server.key
+        cypher_speech_learns: true
         cypher_speech_model: "{{ test_repo | ternary(test_defaults.cypher_speech_model, test_model) }}"
 
 verifier:

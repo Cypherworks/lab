@@ -44,6 +44,15 @@ cypher_speech_model:
     url: https://huggingface.co/Systran/faster-whisper-base.en/resolve/3d3d5dee26484f91867d81cb899cfcf72b96be6c/vocabulary.txt
     sha256: ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf
 
+  - name: knowing.onnx
+    url: https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/voxceleb_resnet34_LM.onnx
+    sha256: 7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068
+
+# Whether it may learn the owner's voice, to leave out everybody else's. The
+# commit above has to know --owner. What it learns stays on the host, in
+# /var/lib/cypher-speech-owner, which only the service can read.
+cypher_speech_learns: false
+
 # In seconds. It tries all of his moods before it listens.
 cypher_speech_starts_within: 180
 

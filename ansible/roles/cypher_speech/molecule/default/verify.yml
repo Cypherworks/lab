@@ -56,6 +56,15 @@
       changed_when: false
       failed_when: _read.rc == 0 or 'Permission denied' not in _read.stderr
 
+    # It says how the owner sounds, so it's nobody else's business.
+    - name: Check who can read the owner's voice
+      ansible.builtin.command: >-
+        stat -c '%U %a' /var/lib/cypher-speech-owner /var/lib/cypher-speech-owner/voice.json
+      register: _owner
+      changed_when: false
+      failed_when: _owner.stdout_lines != ['cypher-speech 700', 'cypher-speech 600']
+      when: not lookup('ansible.builtin.env', 'CYPHER_TEST_REPO')
+
     - name: Check who can read the token, and who can change the program
       ansible.builtin.shell: |
         stat -c '%U %a' /etc/cypher-speech/token
