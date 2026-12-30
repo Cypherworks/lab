@@ -18,16 +18,20 @@
     _caddy_ip: 172.30.97.10
     _inside: 172.30.97.20
     _outside: 172.30.97.30
+    _confined: 172.30.97.50
     caddy_domain: guard.test
     caddy_acme_email: test@guard.test
     caddy_l4_proxies: []
-    caddy_allowed_sources: ["{{ _inside }}/32"]
+    caddy_allowed_sources: ["{{ _inside }}/32", "{{ _confined }}/32"]
+    caddy_confined_sources: ["{{ _confined }}"]
     caddy_authentik_upstreams: ["http://stub:9000"]
     caddy_stream_close_delay: 10s
     caddy_bound_hosts: []
     caddy_routes:
       - { name: scoped, host: gatedopen.guard.test, upstream: "http://stub:8080", any_source: true, sources: ["{{ _outside }}/32"], paths: ["/api/*"] }
       - { name: readonly, host: readonly.guard.test, upstream: "http://stub:8080", sources: ["{{ _inside }}/32"], paths: ["/api/read"], methods: [GET] }
+      - { name: itsown, host: readonly.guard.test, upstream: "http://stub:8080", sources: ["{{ _confined }}"], paths: ["/api/its"], methods: [GET] }
+      - { name: itsother, host: open.guard.test, upstream: "http://stub:8080", sources: ["{{ _confined }}", "{{ _inside }}/32"], paths: ["/a/*", "/b"] }
       - { name: readonlyrest, host: readonly.guard.test, upstream: "http://stub:8080", authentik_gated: true }
       - { name: onlyget, host: onlyget.guard.test, upstream: "http://stub:8080", methods: [GET] }
       - { name: onlygetrest, host: onlyget.guard.test, upstream: "http://stub:8080", authentik_gated: true }
@@ -205,6 +209,36 @@
       changed_when: false
       failed_when: false
 
+    - name: Ask as a confined source for its own routes, then for all others
+      ansible.builtin.command: >-
+        docker run --rm --network {{ _net }} --ip {{ item.ip | default(_confined) }} curlimages/curl:8.11.1
+        -sk -o /dev/null -w '%{http_code}' -X {{ item.method | default('GET') }} {{ item.header | default('') }}
+        --resolve {{ item.host }}.guard.test:443:{{ _caddy_ip }} https://{{ item.host }}.guard.test{{ item.path }}
+      loop:
+        - { host: readonly, path: "/api/its?query=up", status: "200" }
+        - { host: open, path: /a/one, status: "200" }
+        - { host: open, path: /b, status: "200" }
+        - { host: readonly, path: /api/its, method: POST, status: "403" }
+        - { host: readonly, path: /api/read, status: "403" }
+        - { host: readonly, path: /, status: "403" }
+        - { host: open, path: /, status: "403" }
+        - { host: guarded, path: /, status: "403" }
+        - { host: guarded, path: /api/its, status: "403" }
+        - { host: guarded, path: /page.html, status: "403" }
+        - { host: gated, path: /, status: "403" }
+        - { host: gated, path: /outpost.goauthentik.io/start, status: "403" }
+        - { host: gatedopen, path: /api/status, status: "403" }
+        - { host: moved, path: /, status: "403" }
+        - { host: unrouted, path: /, status: "403" }
+        # It can't pass for somebody else by saying so.
+        - { host: guarded, path: /, header: "-H X-Forwarded-For:{{ _inside }}", status: "403" }
+        # Nobody else is held to that list.
+        - { host: open, path: /a/one, ip: "{{ _outside }}", status: "200" }
+        - { host: readonly, path: /api/its, ip: "{{ _inside }}", status: "401" }
+      register: _by_confined
+      changed_when: false
+      failed_when: false
+
     - name: Remove the containers
       ansible.builtin.shell: >-
         docker rm -f caddy-guard-caddy caddy-guard-stub;
@@ -253,6 +287,15 @@
       loop_control:
         label: "{{ item.item.method }} {{ item.item.path }}"
 
+    - name: Assert a confined source gets its own routes and nothing else
+      ansible.builtin.assert:
+        that: item.stdout == item.item.status
+        fail_msg: "{{ item.item | to_json }}: {{ item.stdout }}"
+        quiet: true
+      loop: "{{ _by_confined.results }}"
+      loop_control:
+        label: "{{ item.item.method | default('GET') }} {{ item.item.host }}{{ item.item.path }}"
+
     - name: Assert old paths redirect, the target serves, and guard and login hold
       ansible.builtin.assert:
         that: item.stdout == item.item.answer
@@ -272,6 +315,7 @@
     caddy_acme_email: test@guard.test
     caddy_l4_proxies: []
     caddy_allowed_sources: []
+    caddy_confined_sources: []
     caddy_authentik_upstreams: []
     caddy_stream_close_delay: 10s
     caddy_bound_hosts: []
