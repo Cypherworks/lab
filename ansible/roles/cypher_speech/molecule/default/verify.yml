@@ -97,6 +97,7 @@
       - {says: cypher_speech_clients, change: {cypher_speech_clients: []}}
       - {says: cypher_speech_clients, change: {cypher_speech_clients: [192.0.2.0/24]}}
       - {says: cypher_speech_tls_cert, change: {cypher_speech_tls_cert: ""}}
+      - {says: cypher_speech_learns, change: {cypher_speech_learns: "off, please"}}
       - {says: warm.safetensors, change: {cypher_speech_voice: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/few"}}
       - {says: usual.safetensors, change: {cypher_speech_voice: /nowhere}}
   tasks:
@@ -197,7 +198,8 @@
         argv:
           - ansible-playbook
           - --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }}
-          - "--extra-vars={{ {'cypher_speech_learns': false} | to_json }}"
+          # As text, which is what a command line gives.
+          - --extra-vars=cypher_speech_learns=false
           - "{{ playbook_dir }}/converge.yml"
       changed_when: true
 

@@ -21,6 +21,9 @@
       says: cypher_speech_clients must list each address in full, with no ranges.
     - ok: "{{ cypher_speech_tls_cert | length > 0 and cypher_speech_tls_key | length > 0 }}"
       says: Set cypher_speech_tls_cert and cypher_speech_tls_key.
+    # A command line gives text, and any text would count as a yes.
+    - ok: "{{ cypher_speech_learns | string | lower in ['true', 'false', 'yes', 'no'] }}"
+      says: cypher_speech_learns must be true or false.
   loop_control:
     label: "{{ item.says }}"
 
