@@ -27,7 +27,7 @@
   loop_control:
     label: "{{ item.says }}"
 
-- name: Look for his voice on the control node
+- name: Look for Cypher's voice on the control node
   delegate_to: localhost
   become: false
   ansible.builtin.stat:
@@ -36,7 +36,7 @@
   loop: "{{ _cypher_speech_moods }}"
   register: _cypher_speech_here
 
-- name: Look for his voice on this host
+- name: Look for Cypher's voice on this host
   become: true
   ansible.builtin.stat:
     path: /var/lib/cypher-speech/voice/{{ item }}.safetensors

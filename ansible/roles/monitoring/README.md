@@ -98,7 +98,7 @@ Each `*_targets` list holds `{target: "ip:port", instance: "hostname"}` mappings
 | `monitoring_redis_targets` | `[]` | redis endpoints (`:6379`) via redis_exporter. |
 | `monitoring_speedtest_targets` | `[]` | speedtest-tracker native `/prometheus` (`:8080`). |
 | `monitoring_incidents_targets` | `[]` | The incident trackers' `/metrics` (`:8080`): `incidents_opened_total`. |
-| `monitoring_cypher_targets` | `[]` | Cypher's `/metrics` (`:8080`): how he and his agents are. His `access.monitoring` has to name the host that reads it. |
+| `monitoring_cypher_targets` | `[]` | Cypher's `/metrics` (`:8080`): how she and her agents are. Her `access.monitoring` has to name the host that reads it. |
 | `monitoring_blackbox_targets` | `[]` | Plain list of https URLs for cert-expiry probes; the URL becomes the `instance` label. |
 | `monitoring_blackbox_verify_certs` | `false` | Probe `monitoring_blackbox_targets` again with verification, as job `blackbox-https-verified`; its cert series are dropped. `CertUntrusted` fires when a site answers the expiry probe but fails this one for an hour: a wrong name, an expired cert or an unknown issuer. |
 | `monitoring_blackbox_verify_interval` | `"5m"` | How often job `blackbox-https-verified` runs. |

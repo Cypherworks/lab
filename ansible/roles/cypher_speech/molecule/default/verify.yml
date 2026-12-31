@@ -50,7 +50,7 @@
         done; true
       changed_when: false
 
-    - name: Try to read his voice as somebody else
+    - name: Try to read her voice as somebody else
       ansible.builtin.command: runuser -u nobody -- cat /var/lib/cypher-speech/voice/usual.safetensors
       register: _read
       changed_when: false
@@ -127,7 +127,7 @@
     _folder: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
     _play: ansible-playbook --inventory={{ lookup('ansible.builtin.env', 'MOLECULE_INVENTORY_FILE') }} {{ playbook_dir }}/converge.yml
   tasks:
-    - name: Deploy from a machine that doesn't have his voice
+    - name: Deploy from a machine that doesn't have her voice
       ansible.builtin.command: "{{ _play }} --extra-vars=cypher_speech_voice="
       register: _without
       changed_when: false

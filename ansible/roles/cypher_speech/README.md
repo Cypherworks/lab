@@ -1,6 +1,6 @@
 # cypher_speech
 
-The service that says Cypher's lines in a voice of his own, in a container that
+The service that says Cypher's lines in a voice of her own, in a container that
 can reach nothing. Cypher's page asks it for a sentence at a time and gets a
 sound back. The `cypher` role installs the rest of Cypher.
 
@@ -11,7 +11,7 @@ sound back. The `cypher` role installs the rest of Cypher.
   through Incus. The firewall allows no SSH unless you list it.
 - Git, tar and [uv](https://docs.astral.sh/uv/) on the control node, which can
   be another kind of machine. uv fetches Python 3.13 there if it's missing.
-- His voice: a folder with a file for each mood.
+- Her voice: a folder with a file for each mood.
 - The user `cypher-speech`, and a certificate and key that it can read, already
   on the host. The certificate names the address that Cypher calls.
 - Another way out for the host's own updates. The role installs Python before
@@ -26,7 +26,7 @@ sound back. The `cypher` role installs the rest of Cypher.
 | `cypher_speech_source_version` | `""` | The full commit. Branches and tags are refused. |
 | `cypher_speech_platform` | `x86_64-manylinux_2_28` | The kind of machine to gather packages for, as uv names it. |
 | `cypher_speech_python` | `"3.13"` | Debian's own Python version. |
-| `cypher_speech_voice` | `""` | A folder on the control node with his eight files. If it's empty, those on the host stay. |
+| `cypher_speech_voice` | `""` | A folder on the control node with her eight files. If it's empty, those on the host stay. |
 | `cypher_speech_token` | `""` | What Cypher signs in with, of at least 32 characters. |
 | `cypher_speech_clients` | `[]` | Each IPv4 address that may ask. Nobody else reaches the port. |
 | `cypher_speech_port` | `8444` | The port. |
@@ -51,7 +51,7 @@ gets the finished result and never needs the internet. A version that's already
 there isn't built again, and older ones are removed.
 
 The service runs as a user of its own that can't connect to anything. It says a
-word in each mood before it listens, so a run that ends well means that he can
+word in each mood before it listens, so a run that ends well means that she can
 speak. The role restarts it if it's older than anything it reads, a renewed
 certificate included. It reads the certificate only when it starts, so whatever
 renews that in between has to restart `cypher-speech` too.
@@ -85,7 +85,7 @@ and the authority behind the certificate.
 
 ## Notes
 
-- Whoever has the voice files can make anything sound like him. The role lets
+- Whoever has the voice files can make anything sound like her. The role lets
   only root and the service read them.
 - systemd's `MemoryDenyWriteExecute` stays off, as PyTorch writes code while it
   runs.

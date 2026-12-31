@@ -22,7 +22,7 @@
       - "{{ cypher_speech_tls_cert }}"
       - "{{ cypher_speech_tls_key }}"
 
-# It listens once it has said something in each of his moods.
+# It listens once it has said something in each of her moods.
 - name: Wait until it can speak
   block:
     - name: Wait for its port

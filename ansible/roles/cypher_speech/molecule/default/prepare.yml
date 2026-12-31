@@ -1,5 +1,5 @@
 ---
-# What a deployment brings with it: a commit to build, his voice, and the
+# What a deployment brings with it: a commit to build, her voice, and the
 # service's certificate.
 - name: Prepare the control node
   hosts: localhost

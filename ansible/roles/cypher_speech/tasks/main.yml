@@ -86,7 +86,7 @@
   vars:
     _ours: "{{ ['/models/english.yaml'] + cypher_speech_model | map(attribute='name') | map('regex_replace', '^', '/models/') | list }}"
 
-- name: Make the folders for his voice and the token
+- name: Make the folders for her voice and the token
   become: true
   ansible.builtin.file:
     path: "{{ item }}"
@@ -96,7 +96,7 @@
     mode: "0750"
   loop: [/var/lib/cypher-speech, /var/lib/cypher-speech/voice, /etc/cypher-speech]
 
-- name: Install his voice
+- name: Install her voice
   become: true
   ansible.builtin.copy:
     src: "{{ cypher_speech_voice }}/{{ item }}.safetensors"

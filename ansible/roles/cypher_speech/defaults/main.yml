@@ -1,5 +1,5 @@
 ---
-# cypher_speech: the service that says Cypher's lines in a voice of his own,
+# cypher_speech: the service that says Cypher's lines in a voice of her own,
 # in a container that can reach nothing. The program and its packages are put
 # together on the control node, from a pinned commit and its lock file.
 # Addresses, the token and the voice come from the consuming inventory.
@@ -53,7 +53,7 @@ cypher_speech_model:
 # /var/lib/cypher-speech-owner, which only the service can read.
 cypher_speech_learns: false
 
-# In seconds. It tries all of his moods before it listens.
+# In seconds. It tries all of her moods before it listens.
 cypher_speech_starts_within: 180
 
 # What the host itself needs, as strict_firewall's rules: updates, metrics.

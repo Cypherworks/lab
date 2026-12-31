@@ -1,7 +1,7 @@
 ---
-# Cypher serves his own vitals on /metrics to monitoring alone, scraped as
-# a job of his own so rules can tell when he or an agent is down. Renders the
-# role's scrape config with and without him. From ansible/:
+# Cypher serves her own vitals on /metrics to monitoring alone, scraped as
+# a job of her own so rules can tell when she or an agent is down. Renders the
+# role's scrape config with and without her. From ansible/:
 #
 #   ansible-playbook -i localhost, roles/monitoring/tests/cypher_job.yml
 - name: Verify the scrape job for Cypher
@@ -23,24 +23,24 @@
 
     - name: Render, check, and clean up
       block:
-        - name: Render the scrape config without him
+        - name: Render the scrape config without her
           ansible.builtin.template:
             src: ../templates/scrape.yml.j2
             dest: "{{ _scratch.path }}/off-scrape.yml"
             mode: "0644"
 
-        - name: Point the role at him
+        - name: Point the role at her
           ansible.builtin.set_fact:
             monitoring_cypher_targets:
               - { target: "198.51.100.31:8080", instance: cypher }
 
-        - name: Render the scrape config with him
+        - name: Render the scrape config with her
           ansible.builtin.template:
             src: ../templates/scrape.yml.j2
             dest: "{{ _scratch.path }}/scrape.yml"
             mode: "0644"
 
-        - name: Assert he is scraped under cypher at /metrics
+        - name: Assert she is scraped under cypher at /metrics
           vars:
             _config: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/scrape.yml') | from_yaml }}"
             _off: "{{ lookup('ansible.builtin.file', _scratch.path ~ '/off-scrape.yml') | from_yaml }}"

@@ -4,7 +4,7 @@
 # driver, with create.yml here, because each needs an address of its own.
 #
 # files/source stands in for the speech service, whose repository CI can't
-# read. The real one needs its model, about 400 MB of packages and his voice:
+# read. The real one needs its model, about 400 MB of packages and her voice:
 #
 #   CYPHER_TEST_REPO=~/cypher-ai CYPHER_TEST_VERSION=<commit> \
 #     CYPHER_TEST_VOICE=~/voice-files molecule test
