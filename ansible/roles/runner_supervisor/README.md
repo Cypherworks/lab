@@ -110,12 +110,14 @@ Exit code 3 means a VM's reset kept failing and it's left stopped.
 `RestartPreventExitStatus=3` keeps systemd from looping on it; `systemctl
 restart runner-supervisor@<vm>` retries once the cause is fixed.
 
-Stopping or restarting an instance drains it: an idle VM is deregistered
-and stopped, a busy one is stopped once its job ends. A converge that
-restarts the instances can therefore wait for a running job. Forgejo
-doesn't cancel a task whose runner is deleted, so a job handed out in the
-instant between the last poll and a drain's delete is left running in the
-UI until Forgejo's zombie-task timeout ends it.
+Stopping or restarting an instance drains it: an idle VM is stopped and its
+runner deleted, a busy one is stopped once its job ends. A converge that
+restarts the instances can therefore wait for a running job. The VM stops
+first, because a runner that's still up asks for work every two seconds and
+Forgejo refuses one that's deleted. Forgejo doesn't cancel a task whose
+runner is deleted, so a job handed out in the instant between the last poll
+and a drain's stop is left running in the UI until Forgejo's zombie-task
+timeout ends it.
 
 Forgejo deletes an ephemeral runner as soon as its job reports a result, so
 the instance takes a runner that's gone as the end of the job. A busy

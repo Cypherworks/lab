@@ -1,7 +1,7 @@
 // Command runner-supervisor keeps one Docker runner VM taking one job per
 // boot: it restores the VM to its golden snapshot, registers it as a
 // single-job Forgejo runner, and resets it when the job ends. Run one per VM.
-// SIGTERM drains: an idle VM is deregistered and stopped, a busy one is
+// SIGTERM drains: an idle VM is stopped and deregistered, a busy one is
 // stopped once its job ends. Once a week, between jobs, it patches the
 // golden snapshot. See lab-deploy docs/docker-runner-reset.md.
 package main

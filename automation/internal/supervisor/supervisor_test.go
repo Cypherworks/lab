@@ -77,6 +77,7 @@ type fakeForge struct {
 	listed    []runners.Runner
 	listErr   error
 	nextID    int64
+	onDelete  func()
 }
 
 func (g *fakeForge) Register(_ context.Context, name string, labels []string) (runners.Runner, string, error) {
@@ -103,6 +104,9 @@ func (g *fakeForge) Get(_ context.Context, id int64) (runners.Runner, error) {
 }
 
 func (g *fakeForge) Delete(_ context.Context, id int64) error {
+	if g.onDelete != nil {
+		g.onDelete()
+	}
 	if g.delFails > 0 {
 		g.delFails--
 		return errors.New("DELETE: HTTP 502")
@@ -540,6 +544,63 @@ func TestDrainWhileIdleDeletesTheRunnerAndStopsTheVM(t *testing.T) {
 	}
 	if last := inc.ops[len(inc.ops)-1]; last != "stop docker-runner-1" {
 		t.Fatalf("last op = %q, want the VM stopped", last)
+	}
+}
+
+// A runner that's still up keeps asking for work, and would be refused.
+func TestTheVMStopsBeforeItsRunnerIsDeleted(t *testing.T) {
+	cases := map[string]func(*fakeForge, *fakeIncus, *fakeClock, context.CancelFunc){
+		"drained while idle": func(forge *fakeForge, _ *fakeIncus, clk *fakeClock, cancel context.CancelFunc) {
+			forge.polls = []poll{online(false)}
+			clk.onTick = cancel
+		},
+		"never came online": func(forge *fakeForge, _ *fakeIncus, _ *fakeClock, _ context.CancelFunc) {
+			forge.polls = []poll{{runner: runners.Runner{Status: "offline"}}}
+		},
+		"past the lifetime cap": func(forge *fakeForge, _ *fakeIncus, _ *fakeClock, _ context.CancelFunc) {
+			forge.polls = []poll{online(true)}
+		},
+		"failed hand-off": func(_ *fakeForge, inc *fakeIncus, _ *fakeClock, _ context.CancelFunc) {
+			inc.fails["/usr/local/sbin/start-forgejo-runner"] = 1
+		},
+	}
+	for name, arrange := range cases {
+		t.Run(name, func(t *testing.T) {
+			v, forge, inc, clk := newVM(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			forge.onDelete = func() {
+				if inc.running {
+					t.Error("deleted the runner while its VM was running")
+				}
+			}
+			arrange(forge, inc, clk, cancel)
+			if err := v.Cycle(ctx); err != nil && !errors.Is(err, ErrDrained) {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+				t.Fatalf("deleted = %v", forge.deleted)
+			}
+		})
+	}
+}
+
+func TestTheRunnerIsDeletedEvenIfTheVMWillNotStop(t *testing.T) {
+	v, forge, inc, _ := newVM(t)
+	forge.polls = []poll{online(true)}
+	inc.before = func(op string) {
+		if op == "stop" && len(forge.minted) == 1 {
+			inc.fails["stop"] = 1
+		}
+	}
+	if err := v.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !inc.running {
+		t.Fatal("the VM stopped, so this tested nothing")
+	}
+	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v", forge.deleted)
 	}
 }
 

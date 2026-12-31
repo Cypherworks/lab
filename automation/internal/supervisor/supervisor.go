@@ -498,15 +498,15 @@ func (v *VM) exec(ctx context.Context, stdin io.Reader, command ...string) error
 	return v.Incus.Exec(ctx, v.Name, stdin, command...)
 }
 
-// finish deregisters the runner and stops the VM, even while draining.
+// finish stops the VM, then deletes the runner, which would go on polling.
 func (v *VM) finish(ctx context.Context, id int64) {
 	ctx = context.WithoutCancel(ctx)
 	v.setState(Resetting)
+	v.stop(ctx)
 	if err := v.Forge.Delete(ctx, id); err != nil {
 		v.log().Warn("delete failed, retrying next cycle", "runner", id, "err", err)
 		v.undeleted = append(v.undeleted, id)
 	}
-	v.stop(ctx)
 }
 
 func (v *VM) retryDeletes(ctx context.Context) {
