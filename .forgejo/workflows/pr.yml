@@ -11,6 +11,11 @@ on:
   push:
     branches: [main]
 
+# Only a newer push to a pull request cancels a run; a merge never does.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   already-passed:
     # Says yes on main if the commit passed all this in its pull request.

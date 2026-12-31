@@ -12,6 +12,11 @@ on:
   push:
     branches: [main]
 
+# Only a newer push to a pull request cancels a run; a merge never does.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   already-passed:
     # Says yes on main if the commit passed all this in its pull request.
@@ -78,6 +83,9 @@ jobs:
       - name: checkov
         # Hard-fails on any non-skipped finding; skips live in .checkov.yaml.
         run: checkov -d . --compact -o cli -o sarif --output-file-path console,results.sarif
+        env:
+          # Else it takes Forgejo for GitHub and asks for what it can't read.
+          CKV_GITHUB_CONFIG_FETCH_DATA: "False"
       - uses: actions/upload-artifact@c6a3b2bd78b3985e4b2f15397fec357f0fd808de # v3.2.2-node20
         if: always()
         with:
