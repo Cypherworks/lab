@@ -217,6 +217,7 @@ func (v *VM) Cleanup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	ctx = context.WithoutCancel(ctx)
 	mine := regexp.MustCompile(`^` + regexp.QuoteMeta(v.Name) + `-\d{8}T\d{6}Z$`)
 	if slices.ContainsFunc(all, func(r runners.Runner) bool { return mine.MatchString(r.Name) }) {
 		v.stop(ctx)

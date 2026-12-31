@@ -115,7 +115,7 @@ func (c *Client) DeleteSnapshot(ctx context.Context, vm, name string) error {
 	return c.run(ctx, "snapshot", "delete", c.target(vm), name)
 }
 
-// Running reports whether Incus has vm running.
+// Running reports whether vm is up, whatever state the guest claims.
 func (c *Client) Running(ctx context.Context, vm string) (bool, error) {
 	path := c.Remote + ":/1.0/instances/" + vm + "/state?project=" + c.Project
 	out, err := c.Run(ctx, nil, "query", path)
@@ -131,7 +131,7 @@ func (c *Client) Running(ctx context.Context, vm string) (bool, error) {
 	if state.Status == "" {
 		return false, errors.New("state of " + vm + " has no status")
 	}
-	return state.Status == "Running", nil
+	return state.Status != "Stopped", nil
 }
 
 // Exec runs command in vm as root, with stdin if given.

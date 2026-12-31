@@ -85,6 +85,18 @@ func TestStopOfAStoppedVMSendsNoStop(t *testing.T) {
 	}
 }
 
+// A guest can name itself Ready, so that can't be a way out of a stop.
+func TestStopStopsAVMThatCallsItselfReady(t *testing.T) {
+	r, c := newClient()
+	r.out["query"] = `{"status": "Ready", "status_code": 113}`
+	if err := c.Stop(context.Background(), "docker-runner-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 2 || r.calls[1].args[0] != "stop" {
+		t.Fatalf("calls = %v, want the state query and a stop", r.calls)
+	}
+}
+
 func TestStopFailuresSurface(t *testing.T) {
 	r, c := newClient()
 	r.out["query"] = `{"status": "Running"}`

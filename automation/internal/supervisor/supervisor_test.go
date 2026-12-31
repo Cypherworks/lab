@@ -103,7 +103,10 @@ func (g *fakeForge) Get(_ context.Context, id int64) (runners.Runner, error) {
 	return p.runner, p.err
 }
 
-func (g *fakeForge) Delete(_ context.Context, id int64) error {
+func (g *fakeForge) Delete(ctx context.Context, id int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if g.onDelete != nil {
 		g.onDelete()
 	}
@@ -628,6 +631,21 @@ func TestTheRunnerIsDeletedEvenIfStoppingTheVMHangs(t *testing.T) {
 		t.Fatal("a stop that hangs kept the runner's registration alive")
 	}
 	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v", forge.deleted)
+	}
+}
+
+func TestCleanupDeletesARunnerEvenIfItIsToldToEndMeanwhile(t *testing.T) {
+	v, forge, inc, _ := newVM(t)
+	inc.running = true
+	forge.listed = []runners.Runner{{ID: 7, Name: "docker-runner-1-20261122T090000Z"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	inc.before = func(string) { cancel() }
+	if err := v.Cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(forge.deleted, []int64{7}) {
 		t.Fatalf("deleted = %v", forge.deleted)
 	}
 }
