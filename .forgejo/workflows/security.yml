@@ -12,7 +12,7 @@ on:
   push:
     branches: [main]
 
-# Only a newer push to a pull request cancels a run; a merge never does.
+# A pull request's newer run cancels its older one. A merge cancels nothing.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

@@ -25,9 +25,11 @@ def workflows():
 
 
 def runs_on_main(workflow):
-    # YAML 1.1 reads the key "on" as true.
-    push = workflow[True].get("push") if isinstance(workflow[True], dict) else None
-    return bool(push and "branches" in push)
+    # YAML 1.1 reads the key "on" as true. A push of tags alone isn't main.
+    on = workflow[True]
+    if not isinstance(on, dict):
+        return "push" in on
+    return "push" in on and "tags" not in (on["push"] or {})
 
 
 class RefusalTests(unittest.TestCase):

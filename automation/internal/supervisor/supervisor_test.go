@@ -144,10 +144,14 @@ func (f *fakeIncus) fail(op string) error {
 	return nil
 }
 
-func (f *fakeIncus) Stop(_ context.Context, vm string) error {
+func (f *fakeIncus) Stop(ctx context.Context, vm string) error {
 	f.ops = append(f.ops, "stop "+vm)
 	if err := f.fail("stop"); err != nil {
 		return err
+	}
+	if f.hang["stop"] {
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	f.running = false
 	return nil
@@ -600,6 +604,47 @@ func TestTheRunnerIsDeletedEvenIfTheVMWillNotStop(t *testing.T) {
 		t.Fatal("the VM stopped, so this tested nothing")
 	}
 	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v", forge.deleted)
+	}
+}
+
+func TestTheRunnerIsDeletedEvenIfStoppingTheVMHangs(t *testing.T) {
+	v, forge, inc, _ := newVM(t)
+	v.Timing.Exec = 20 * time.Millisecond
+	forge.polls = []poll{online(true)}
+	inc.before = func(op string) {
+		if op == "stop" && len(forge.minted) == 1 {
+			inc.hang = map[string]bool{"stop": true}
+		}
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- v.Cycle(context.Background()) }()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stop that hangs kept the runner's registration alive")
+	}
+	if !reflect.DeepEqual(forge.deleted, []int64{101}) {
+		t.Fatalf("deleted = %v", forge.deleted)
+	}
+}
+
+func TestCleanupStopsTheVMBeforeItDeletesALiveRunner(t *testing.T) {
+	v, forge, inc, _ := newVM(t)
+	inc.running = true
+	forge.listed = []runners.Runner{{ID: 7, Name: "docker-runner-1-20261122T090000Z"}}
+	forge.onDelete = func() {
+		if inc.running {
+			t.Error("deleted the runner while its VM was running")
+		}
+	}
+	if err := v.Cleanup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(forge.deleted, []int64{7}) {
 		t.Fatalf("deleted = %v", forge.deleted)
 	}
 }

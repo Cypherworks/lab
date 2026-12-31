@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -210,13 +211,16 @@ func (v *VM) Cycle(ctx context.Context) (err error) {
 	return v.watch(ctx, runner.ID, started)
 }
 
-// Cleanup deletes every runner this VM's loop minted and may have left.
+// Cleanup stops the VM and deletes any runner that an earlier loop left it.
 func (v *VM) Cleanup(ctx context.Context) error {
 	all, err := v.Forge.List(ctx)
 	if err != nil {
 		return err
 	}
 	mine := regexp.MustCompile(`^` + regexp.QuoteMeta(v.Name) + `-\d{8}T\d{6}Z$`)
+	if slices.ContainsFunc(all, func(r runners.Runner) bool { return mine.MatchString(r.Name) }) {
+		v.stop(ctx)
+	}
 	var errs []error
 	for _, r := range all {
 		if mine.MatchString(r.Name) {
@@ -534,9 +538,11 @@ func (v *VM) pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// stop stops the VM, ignoring ctx's cancellation; failures are logged.
+// stop stops the VM even if ctx is cancelled, but only waits so long for it.
 func (v *VM) stop(ctx context.Context) {
-	if err := v.Incus.Stop(context.WithoutCancel(ctx), v.Name); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), v.Timing.Exec)
+	defer cancel()
+	if err := v.Incus.Stop(ctx, v.Name); err != nil {
 		v.log().Error("stop failed", "err", err)
 	}
 }
