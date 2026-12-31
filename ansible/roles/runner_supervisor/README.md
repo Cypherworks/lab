@@ -118,7 +118,8 @@ Forgejo refuses one that's deleted. Forgejo doesn't cancel a task whose
 runner is deleted, so a job handed out between the last poll (up to 15
 seconds before) and a drain's stop is left running in the UI until Forgejo's
 zombie-task timeout ends it. A stop gets a minute, and the runner is deleted
-even if the VM won't stop.
+even if the VM won't stop. The instance then reports `failed`, not `drained`,
+and exits 1.
 
 Forgejo deletes an ephemeral runner as soon as its job reports a result, so
 the instance takes a runner that's gone as the end of the job. A busy

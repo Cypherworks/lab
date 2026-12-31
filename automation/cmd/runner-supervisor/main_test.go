@@ -170,7 +170,11 @@ func TestTheLoopsEndMapsToItsExitCode(t *testing.T) {
 	if code := exitCode(supervisor.ErrDrained, log); code != 0 {
 		t.Fatalf("drained: exit = %d, want 0", code)
 	}
-	for _, want := range []string{"VM left stopped", "drained"} {
+	stuck := fmt.Errorf("docker-runner-1: %w: timed out", supervisor.ErrNotStopped)
+	if code := exitCode(stuck, log); code != 1 {
+		t.Fatalf("not stopped: exit = %d, want 1", code)
+	}
+	for _, want := range []string{"VM left stopped", "drained", "VM may still be running"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Fatalf("logs lack %q:\n%s", want, logs.String())
 		}

@@ -113,6 +113,9 @@ var ErrFailed = errors.New("reset kept failing")
 // ErrDrained means the loop was told to stop and has stopped the VM.
 var ErrDrained = errors.New("drained")
 
+// ErrNotStopped means the loop was told to stop but couldn't stop the VM.
+var ErrNotStopped = errors.New("VM may still be running")
+
 // Timing holds the loop's intervals, deadlines and backoffs.
 type Timing struct {
 	Poll             time.Duration
@@ -169,14 +172,21 @@ type VM struct {
 	resetsFailed int
 	undeleted    []int64
 	refreshFail  time.Time
+	stopErr      error
 }
 
 // Cycle runs one reset, registration and job, and leaves the VM stopped.
 func (v *VM) Cycle(ctx context.Context) (err error) {
 	defer func() {
-		if errors.Is(err, ErrDrained) {
-			v.setState(Drained)
+		if !errors.Is(err, ErrDrained) {
+			return
 		}
+		if v.stopErr != nil {
+			v.setState(Failed)
+			err = fmt.Errorf("%s: %w: %v", v.Name, ErrNotStopped, v.stopErr)
+			return
+		}
+		v.setState(Drained)
 	}()
 	v.retryDeletes(ctx)
 	if v.refreshDue() {
@@ -543,8 +553,9 @@ func (v *VM) pause(ctx context.Context, d time.Duration) error {
 func (v *VM) stop(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), v.Timing.Exec)
 	defer cancel()
-	if err := v.Incus.Stop(ctx, v.Name); err != nil {
-		v.log().Error("stop failed", "err", err)
+	v.stopErr = v.Incus.Stop(ctx, v.Name)
+	if v.stopErr != nil {
+		v.log().Error("stop failed", "err", v.stopErr)
 	}
 }
 

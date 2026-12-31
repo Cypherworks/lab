@@ -106,6 +106,10 @@ func exitCode(err error, log *slog.Logger) int {
 		log.Error("VM left stopped", "err", err)
 		return exitFailed
 	}
+	if errors.Is(err, supervisor.ErrNotStopped) {
+		log.Error("drain failed", "err", err)
+		return 1
+	}
 	log.Info("drained", "err", err)
 	return 0
 }

@@ -635,6 +635,26 @@ func TestTheRunnerIsDeletedEvenIfStoppingTheVMHangs(t *testing.T) {
 	}
 }
 
+func TestADrainWhoseVMWillNotStopIsNotCalledDrained(t *testing.T) {
+	v, forge, inc, clk := newVM(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	forge.polls = []poll{online(false)}
+	clk.onTick = cancel
+	inc.before = func(op string) {
+		if op == "stop" && len(forge.minted) == 1 {
+			inc.fails["stop"] = 1
+		}
+	}
+	err := v.Cycle(ctx)
+	if !errors.Is(err, ErrNotStopped) || errors.Is(err, ErrDrained) {
+		t.Fatalf("err = %v, want ErrNotStopped", err)
+	}
+	if v.State() != Failed {
+		t.Fatalf("state = %v, want failed", v.State())
+	}
+}
+
 func TestCleanupDeletesARunnerEvenIfItIsToldToEndMeanwhile(t *testing.T) {
 	v, forge, inc, _ := newVM(t)
 	inc.running = true
